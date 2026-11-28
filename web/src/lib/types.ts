@@ -19,6 +19,8 @@ export interface EngagementData {
   task_credentials: Record<string, unknown>[]
   hints: Hint[]
   hints_active?: number
+  agent_hints?: Hint[]
+  agent_hints_active?: number
   stats?: {
     nodes: number
     findings: number

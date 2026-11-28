@@ -539,7 +539,7 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 		m  map[string]any
 		at time.Time
 	}
-	var hints []queuedHint
+	var hints, agentHints []queuedHint
 	for _, n := range nodes {
 		payload := map[string]any{}
 		if len(n.Payload) > 0 {
@@ -561,7 +561,13 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 			if exp, _ := payload["expires_at"].(string); hintExpired(exp, asOf) {
 				break
 			}
-			hints = append(hints, queuedHint{m, hintQueuedAt(payload, n.CreatedAt)})
+			m["origin"] = n.Origin
+			q := queuedHint{m, hintQueuedAt(payload, n.CreatedAt)}
+			if n.Origin == tools.OriginWebUI {
+				hints = append(hints, q)
+			} else {
+				agentHints = append(agentHints, q)
+			}
 		case KindIntent:
 			switch n.State {
 			case "open":
@@ -592,9 +598,15 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 
 	ov.FrontierOpen = len(ov.OpenIntents)
 	ov.HintsActive = len(hints)
-	slices.SortStableFunc(hints, func(a, b queuedHint) int { return a.at.Compare(b.at) })
+	ov.AgentHintsActive = len(agentHints)
+	byQueue := func(a, b queuedHint) int { return a.at.Compare(b.at) }
+	slices.SortStableFunc(hints, byQueue)
+	slices.SortStableFunc(agentHints, byQueue)
 	for _, h := range hints[:min(len(hints), tools.MaxOverviewHints)] {
 		ov.Hints = append(ov.Hints, h.m)
+	}
+	for _, h := range agentHints[:min(len(agentHints), tools.MaxOverviewHints)] {
+		ov.AgentHints = append(ov.AgentHints, h.m)
 	}
 
 	var doneTotal int

@@ -721,5 +721,5 @@ For continuous autonomous operation:
 ```
 
 Claude runs the prompt every 5 minutes: checking the graph, dispatching work,
-recording results. You can watch it run, steer it with `add_hint`, or walk
-away and review the findings later.
+recording results. You can watch it run, steer it with a hint from the web
+UI, or walk away and review the findings later.

@@ -48,7 +48,7 @@ Claude calls `graph_overview` to orient, then drives the engagement: inserting a
 /loop 5m Continue the pentest: call graph_overview, assess progress, dispatch subagents for open intents, prove goals when evidence exists.
 ```
 
-Claude runs autonomously on a 5-minute loop. You can steer it with `add_hint` or walk away and review findings later.
+Claude runs autonomously on a 5-minute loop. You can steer it with a hint from the web UI or walk away and review findings later.
 
 ## Key flags
 
