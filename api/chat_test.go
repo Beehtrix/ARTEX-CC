@@ -20,6 +20,17 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
 )
 
+func TestMain(m *testing.M) {
+	cache, err := os.MkdirTemp("", "artex-api-cache-*")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("XDG_CACHE_HOME", cache) //nolint:errcheck,gosec // keeps runner workspaces out of the real cache dir
+	code := m.Run()
+	os.RemoveAll(cache) //nolint:errcheck,gosec
+	os.Exit(code)
+}
+
 func newTestChatStore(t *testing.T) *ChatStore {
 	t.Helper()
 	return NewChatStore(NewFileStore(t.TempDir()))

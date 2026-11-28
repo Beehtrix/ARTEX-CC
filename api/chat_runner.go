@@ -47,6 +47,7 @@ type Runner struct {
 	claudeBin string
 	mcpConfig string
 	dataDir   string
+	workRoot  string
 	maxConvs  int
 	settings  func() LLMSettings
 	signer    *identity.Signer
@@ -98,13 +99,53 @@ func NewRunner(claudeBin, mcpConfig, dataDir string, maxConversations int) *Runn
 	if maxConversations <= 0 {
 		maxConversations = defaultMaxConversations
 	}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
+	var workRoot string
+	if cache, err := os.UserCacheDir(); err == nil {
+		workRoot = filepath.Join(cache, "artex-cc", "workspaces")
+	}
 	return &Runner{
 		claudeBin: claudeBin,
 		mcpConfig: mcpConfig,
 		dataDir:   dataDir,
+		workRoot:  workRoot,
 		maxConvs:  maxConversations,
 		processes: make(map[string]*runningConv),
 	}
+}
+
+// workspace returns the conversation's own working directory. It sits
+// outside the data directory because Claude Code lets read-only tools reach
+// the working directory without asking, and the data directory holds the
+// identity key, the bearer token and every conversation's identity token.
+func (r *Runner) workspace(id string) (string, error) {
+	if r.workRoot == "" {
+		return "", errors.New("no user cache directory for conversation workspaces")
+	}
+	dir := filepath.Join(r.workRoot, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // id is a UUID-validated conversation id
+		return "", err
+	}
+	return dir, nil
+}
+
+// dataDirDenySettings denies Claude Code's file tools the data directory,
+// which also covers an operator's own allow rules. Bash is only checked on a
+// best-effort basis, so this is not a boundary against a shell.
+func dataDirDenySettings(dataDir string) (string, error) {
+	dirs := []string{dataDir}
+	if real, err := filepath.EvalSymlinks(dataDir); err == nil && real != dataDir {
+		dirs = append(dirs, real)
+	}
+	var deny []string
+	for _, d := range dirs {
+		pattern := "/" + filepath.ToSlash(d) + "/**"
+		deny = append(deny, "Read("+pattern+")", "Edit("+pattern+")")
+	}
+	data, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny}})
+	return string(data), err
 }
 
 type mcpConfigFile struct {
@@ -282,6 +323,14 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if model == "" {
 		model = settings.DefaultModel
 	}
+	workDir, err := r.workspace(id)
+	if err != nil {
+		return fmt.Errorf("create conversation workspace: %w", err)
+	}
+	denySettings, err := dataDirDenySettings(r.dataDir)
+	if err != nil {
+		return err
+	}
 	mcpConfig := r.mcpConfig
 	if r.signer != nil {
 		if mcpConfig, err = r.conversationMCPConfig(id); err != nil {
@@ -304,6 +353,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--mcp-config", mcpConfig,
 		"--strict-mcp-config",
 		"--allowedTools", "mcp__artex__*",
+		"--settings", denySettings,
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -348,7 +398,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(runCtx, r.claudeBin, args...) //nolint:gosec // claudeBin is the operator's --claude-bin setting
-	cmd.Dir = r.dataDir
+	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(), env...)
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }

@@ -116,6 +116,12 @@ Besides the engagement views, the UI includes:
 
 Screenshots use a seeded demo engagement against reserved `*.example` names and documentation IP ranges.
 
+## Chat isolation
+
+Each conversation's `claude` process runs in its own working directory under the user cache directory (`~/.cache/artex-cc/workspaces/<conversation id>/` on Linux, `/root/.cache/...` in the Docker image), not in the data directory. Claude Code lets read-only tools reach the working directory without asking, and the data directory holds `identity.key`, `mcp-config.json` and every conversation's identity token. The runner also passes deny rules for `Read` and `Edit` on the data directory, which take precedence over allow rules in your own Claude Code settings.
+
+This is not an OS boundary: the agents run as the same user as the server. Claude Code checks `Bash` against those deny rules only on a best-effort basis, so if your Claude Code settings allow `Bash`, an agent can still read the data directory and act as any identity. Keep `Bash` disallowed for the runner, or run the server as a user whose data directory the agents' shell cannot reach, if agents may follow instructions from untrusted target content.
+
 ## Reopening work
 
 When an intent was marked done but the work was wrong, or a goal was met on weak evidence, select it in the graph and click **Reopen** in the node drawer. It works on intents that are done or stopped and on goals that are met, and asks for a reason of up to 2000 characters. The intent goes back to open with its claim cleared, and the next agent sees the reason in `graph_overview`, `list_changes` and `start_intent` until it completes or cancels the intent. Nothing is deleted: the old result and who completed or canceled the intent move into a `history` entry on the node, and the facts and findings it yielded stay. The graph dims them, and the node drawer, the findings list and the report mark them superseded. A superseded fact or finding no longer counts as proof, so a met goal whose live proofs all came from reopened intents reopens too, and a completed engagement goes back to running when any goal reopens. The UI calls `POST /api/nodes/{id}/reopen` with a JSON body `{"reason": "..."}`.
