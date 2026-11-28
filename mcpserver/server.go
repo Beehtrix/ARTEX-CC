@@ -355,7 +355,12 @@ same engagement, coordinate through the graph:
 - Claims belong to your identity when your client sends an X-Artex-Identity
   header, otherwise to your MCP session. In the web UI chat your identity is
   chat/<conversation id>, sent for you. An identity keeps its claims across
-  reconnects and server restarts. If
+  reconnects and server restarts. When a session ends explicitly (an HTTP
+  client deletes its MCP session, or a stdio client closes its input), its
+  claims lapse at once, and so do its identity's unless another session or
+  client still uses that identity. A session that only goes idle keeps its
+  claims until the lease runs out. A lapsed claim carries no note, so
+  release_intent what you hold before you stop. If
   start_intent says the connection has no session (HTTP clients on protocol
   2026-07-28 without an identity), pick an owner once, a random hex string,
   and pass it as owner on every start_intent, complete_intent, cancel_intent,
