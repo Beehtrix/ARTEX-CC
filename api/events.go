@@ -55,6 +55,9 @@ var changeEvents = map[string]string{
 	"cancel_intent":   eventGraphChanged,
 	"release_intent":  eventGraphChanged,
 
+	"request_wrapup": eventWrapupChanged,
+	"clear_wrapup":   eventWrapupChanged,
+
 	"traffic_replay": eventTrafficChanged,
 	"traffic_clear":  eventTrafficChanged,
 
