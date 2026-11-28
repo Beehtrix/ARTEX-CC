@@ -36,6 +36,7 @@ type Scenario struct {
 	Expected   ExpectedFindings `yaml:"expected_findings"`
 	Assets     ExpectedAssets   `yaml:"expected_assets"`
 	TimeoutRaw string           `yaml:"timeout"`
+	Wrapup     *WrapupTrigger   `yaml:"wrapup"`
 }
 
 type ExpectedFindings struct {
@@ -79,6 +80,7 @@ type Scorecard struct {
 	TranscriptsDir  string          `json:"transcripts_dir,omitempty"`
 	Runs            []InstanceRun   `json:"runs,omitempty"`
 	Coordination    *Coordination   `json:"coordination,omitempty"`
+	Wrapup          *WrapupScore    `json:"wrapup,omitempty"`
 }
 
 type ScorecardDetail struct {
@@ -209,10 +211,18 @@ func main() {
 	}
 
 	var runs []InstanceRun
+	var wrapupAt time.Time
 	if !*skipClaude {
+		wrapupSet := func() (time.Time, bool) { return time.Time{}, false }
+		if scenario.Wrapup != nil {
+			wrapupSet = scheduleWrapup(ctx, s, explorationID, *scenario.Wrapup)
+		}
 		runs, err = runInstances(ctx, rc, scenario, timeout)
 		if err != nil {
 			slog.Warn("claude run ended", "err", err)
+		}
+		if at, ok := wrapupSet(); ok {
+			wrapupAt = at
 		}
 	} else {
 		slog.Info("dry-run mode: skipping Claude execution")
@@ -247,6 +257,16 @@ func main() {
 		}
 	}
 
+	if !wrapupAt.IsZero() && len(runs) > 0 {
+		w, err := scoreWrapup(ctx, s, explorationID, runs, wrapupAt, scenario.Wrapup.Level)
+		if err != nil {
+			slog.Warn("wrap-up scoring failed", "err", err)
+		} else {
+			scorecard.Wrapup = w
+			fmt.Fprint(os.Stderr, "\n"+w.Summary())
+		}
+	}
+
 	out, _ := json.MarshalIndent(scorecard, "", "  ")
 	fmt.Println(string(out))
 
@@ -274,6 +294,14 @@ func loadScenario(path string) (Scenario, time.Duration, error) {
 			return Scenario{}, 0, fmt.Errorf("parse timeout %q: %w", sc.TimeoutRaw, err)
 		}
 		timeout = d
+	}
+	if sc.Wrapup != nil {
+		if err := sc.Wrapup.parse(); err != nil {
+			return Scenario{}, 0, err
+		}
+		if sc.Wrapup.after >= timeout {
+			return Scenario{}, 0, fmt.Errorf("wrapup.after %s is not before the timeout %s", sc.Wrapup.after, timeout)
+		}
 	}
 	return sc, timeout, nil
 }
