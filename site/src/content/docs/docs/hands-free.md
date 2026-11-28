@@ -66,6 +66,25 @@ That check for other users of an identity is made per `serve` process: a process
 
 Intents that were already running before claims were introduced have no lease, so any session can start, complete or cancel them right away.
 
+## Wrap-up
+
+A loop that runs into a usage limit stops mid-step: claims stay held until their lease lapses, target changes may stay unrestored, and the next session starts without a note. Wrap-up asks every agent on the engagement to finish cleanly instead, before the limit hits or whenever you want the run to end.
+
+Each engagement has one wrap-up state, kept in PostgreSQL so every `serve` process on the database sees it (stdio runs one per session). Its level is `none`, `soft` or `hard`. While it is `soft` or `hard`, every ARTEX tool result ends with a second text block, a short notice of under 300 characters that names the level and the checklist:
+
+1. Stop starting work.
+2. Persist facts, findings and coverage.
+3. Restore target changes, or say why not.
+4. End each held intent: `complete_intent`, `cancel_intent`, or `release_intent` with a resume note.
+5. `log_activity` with action `wrapup`.
+6. Stop.
+
+The notice repeats on every call on purpose, since subagents share their parent's MCP session and each needs to see it. Each server caches the state for about five seconds, so a change reaches agents within that time. At `hard`, `start_intent` and `add_intent` are also refused with the same message, while everything on the checklist keeps working: the fact, finding and coverage writers, `record_target_restore`, `complete_intent`, `cancel_intent`, `release_intent` and `log_activity`. `graph_overview` shows a `wrapup` block (level, reason, window, utilization, `resets_at` and the checklist) while it is set and a `last_wrapup` block for a day after it is cleared, and `list_changes` reports each change under `wrapup`.
+
+Start one by hand with **Wrap up now** on the web UI's Tasks page (`POST /api/wrapup` with `{"level": "soft" | "hard", "reason": "..."}`), or by telling the agent, which calls `request_wrapup`. A manual wrap-up stays until you clear it, with **Clear wrap-up**, `POST /api/wrapup` with `{"level": "none"}`, or `clear_wrapup`; automatic sources never override or clear it. `GET /api/wrapup` returns the current state.
+
+Wrap-up is on by default but does nothing without a signal: nothing changes until something sets the state. For now only the manual triggers above set it. Automatic sources (the web UI runner's usage-limit readings, a statusline bridge for interactive sessions, a spend budget) are planned; they set it from a usage window (`five_hour`, `seven_day`) or a spend figure (`spend`, `budget`), and an automatic state ends by itself once its `resets_at` passes. `ARTEX_WRAPUP=off` ignores automatic signals and any automatic state already stored, while manual requests still work. Usage limits are account-wide, not per engagement.
+
 ## Stopping
 
 Interrupt the loop in Claude Code. Nothing is lost: facts, findings and credentials are persisted the moment they are recorded. When you are done, `goal_met` marks the engagement complete and `generate_report` writes the report.
