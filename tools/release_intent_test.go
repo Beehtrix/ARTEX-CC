@@ -63,8 +63,8 @@ func TestReleaseIntentHandsTheNoteToTheNextClaimant(t *testing.T) {
 	if !strings.HasPrefix(first, "intent 10 is now running; claimed by "+OwnerLabel("sess-b")+" until ") {
 		t.Errorf("first line = %q, want the claim line unchanged", first)
 	}
-	if extra["resume_note"] != "jpg bypass works, try php next" {
-		t.Errorf("extra = %v, want the resume note", extra)
+	if extra["resume_note"] != "jpg bypass works, try php next" || extra["released_by"] != OwnerLabel("sess-a") || extra["released_at"] != "2026-11-28T10:00:00Z" {
+		t.Errorf("extra = %v, want the resume note with who released it and when", extra)
 	}
 	if r, _ := start.Run(ctxB, json.RawMessage(`{"node_id": 10}`)); r.IsError || strings.Contains(r.Content, "\n") {
 		t.Errorf("renewal = %q, want the claim line alone", r.Content)

@@ -86,6 +86,11 @@ func makeStartIntent(store Store, explorationID int64) Tool {
 			}
 			if note, _ := node.Payload["resume_note"].(string); note != "" && !claim.Renewed {
 				extra["resume_note"] = note
+				for _, k := range []string{"released_by", "released_at"} {
+					if v, ok := node.Payload[k]; ok {
+						extra[k] = v
+					}
+				}
 			}
 			if !claim.Renewed && claim.PreviousOwner != claim.Owner {
 				inheritChanges(ctx, store, explorationID, id, claim.PreviousOwner, extra)

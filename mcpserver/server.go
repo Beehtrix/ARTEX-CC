@@ -346,8 +346,9 @@ same engagement, coordinate through the graph:
   with a note saying what is done, what is left and where you stopped. Do
   not cancel_intent it, which ends it for good, and do not leave the claim
   to lapse, which blocks the intent for the rest of the lease and reopens
-  it with no note. The next start_intent on it prints your note as
-  resume_note: read it before you start, and pick up from there.
+  it with no note. Every new claim of it prints your note as resume_note,
+  with released_by and released_at, until it is completed or cancelled:
+  read it before you start, check how old it is, and pick up from there.
 - An intent the user reopened is open again and carries reopen_reason,
   which start_intent also prints. Read it before redoing the work: the old
   result is in its history, and the facts and findings it yielded carry
