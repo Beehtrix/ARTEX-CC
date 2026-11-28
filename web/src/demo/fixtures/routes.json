@@ -1485,7 +1485,7 @@
   },
   {
    "name": "graph_overview",
-   "description": "The task board: goals and their states, open/running/done intents, recent facts, findings, credentials, coverage, and unrestored_target_changes (see record_target_change). unowned_target_changes, when present, names the unrestored changes nobody holds a live claim on; handle its over_threshold ids first. Call this FIRST at the start of every planning cycle to understand what has been done, what is in progress, and what needs doing next. After subagents complete work, call it again to see their results and plan the next round. Includes strategic hints from the human/main agent that must be incorporated when generating intents.",
+   "description": "The task board: goals and their states, open/running/done intents, recent facts, findings, credentials, coverage, and unrestored_target_changes (see record_target_change). unowned_target_changes, when present, names the unrestored changes nobody holds a live claim on; handle its over_threshold ids first. Call this FIRST at the start of every planning cycle to understand what has been done, what is in progress, and what needs doing next. After subagents complete work, call it again to see their results and plan the next round. Includes strategic hints from the human/main agent that must be incorporated when generating intents: the newest 10 active ones, with hints_active counting them all. Call ack_hint on each hint once you have acted on it so it stops being listed.",
    "read_only": true,
    "category": "graph",
    "schema": {
@@ -1637,7 +1637,7 @@
   },
   {
    "name": "add_hint",
-   "description": "Attach a strategic hint to the exploration graph; the planner reads it the next time it generates intents.\nBatch preferred: put multiple hints in the hints array in a single submission. Returns an ids array. For a single hint, omit hints and pass the top-level text.",
+   "description": "Attach a strategic hint to the exploration graph; the planner reads it the next time it generates intents.\nBatch preferred: put multiple hints in the hints array in a single submission. Returns an ids array. For a single hint, omit hints and pass the top-level text. A hint stays in graph_overview until an agent acks it with ack_hint, or until its optional expires_at passes.",
    "read_only": false,
    "category": "graph",
    "schema": {
@@ -1649,6 +1649,10 @@
       },
       "type": "array"
      },
+     "expires_at": {
+      "description": "[single] RFC 3339 time after which graph_overview stops listing the hint (optional)",
+      "type": "string"
+     },
      "hints": {
       "description": "[Prefer this] array of hints to add",
       "items": {
@@ -1659,6 +1663,10 @@
           "type": "integer"
          },
          "type": "array"
+        },
+        "expires_at": {
+         "description": "RFC 3339 time after which graph_overview stops listing the hint (optional)",
+         "type": "string"
         },
         "text": {
          "description": "hint content",
@@ -1677,6 +1685,28 @@
       "type": "string"
      }
     },
+    "type": "object"
+   }
+  },
+  {
+   "name": "ack_hint",
+   "description": "Mark a hint consumed once you have incorporated it: planned the intents it asks for, or decided it does not apply. graph_overview then stops listing it; the user still sees it, with who consumed it and when, and can reactivate it. note says briefly what you did with it. Fails if the hint is already consumed.",
+   "read_only": false,
+   "category": "graph",
+   "schema": {
+    "properties": {
+     "node_id": {
+      "description": "hint node id",
+      "type": "integer"
+     },
+     "note": {
+      "description": "what you did with the hint, at most 2000 characters (optional)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "node_id"
+    ],
     "type": "object"
    }
   },
