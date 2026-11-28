@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -209,7 +210,7 @@ func (r *Runner) SetClaimReleaser(fn func(ctx context.Context, holder string) (i
 	r.release = fn
 }
 
-func (r *Runner) releaseClaims(id string) {
+func (r *Runner) releaseClaims(id, reason string) {
 	if r.release == nil || r.signer == nil {
 		return
 	}
@@ -219,9 +220,9 @@ func (r *Runner) releaseClaims(id string) {
 	n, err := r.release(ctx, holder)
 	switch {
 	case err != nil:
-		slog.Warn("releasing intent claims of an exited conversation", "conversation", id, "err", err)
+		slog.Warn("releasing intent claims of a conversation", "conversation", id, "reason", reason, "err", err)
 	case n > 0:
-		slog.Info("released intent claims of an exited conversation", "conversation", id, "claims", n)
+		slog.Info("released intent claims of a conversation", "conversation", id, "reason", reason, "claims", n)
 	}
 }
 
@@ -367,6 +368,14 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		return fmt.Errorf("start claude: %w", err)
 	}
 	started = true
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health == nil {
+			c.Health = &ChatHealth{}
+		}
+		c.Health.RequestedModel, c.Health.Model, c.Health.ModelMismatch = model, "", false
+	}); err != nil {
+		slog.Error("storing requested model", "conversation", id, "err", err)
+	}
 
 	rc := &runningConv{
 		cmd:       cmd,
@@ -455,7 +464,7 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 	}
 	err := rc.cmd.Wait()
 	rc.exited.Store(true)
-	r.releaseClaims(id)
+	r.releaseClaims(id, "exited")
 	if r.afterExit != nil {
 		r.afterExit(id)
 	}
@@ -495,12 +504,78 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 			slog.Error("storing session id", "conversation", id, "err", err)
 		}
 	}
+	rateLimitChanged, stuck := r.observe(id, parsed)
+	if rateLimitChanged {
+		r.emit(id, ChatEvent{Kind: ChatKindRateLimit, RateLimit: parsed.rateLimit})
+	}
 	for _, ev := range parsed.events {
 		r.emit(id, ev)
 	}
-	if parsed.turnDone {
-		r.setStatus(id, ChatStatusIdle)
+	if stuck {
+		r.releaseClaims(id, "stuck")
 	}
+}
+
+// stuckErrorResults is how many error results in a row mark a conversation
+// as stuck, so its intent claims are released before the process exits.
+const stuckErrorResults = 3
+
+// observe folds a line's degraded-agent signals into the conversation's
+// health and, at the end of a turn, its status. It reports whether the rate
+// limit status changed and whether the conversation is now stuck.
+func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool) {
+	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.result == nil {
+		return false, false
+	}
+	var status string
+	_, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health == nil {
+			c.Health = &ChatHealth{}
+		}
+		h := c.Health
+		if p.model != "" {
+			h.Model = p.model
+			h.ModelMismatch = modelMismatch(h.RequestedModel, p.model)
+		}
+		if rl := p.rateLimit; rl != nil {
+			rateLimitChanged = h.RateLimit == nil || h.RateLimit.Status != rl.Status || h.RateLimit.RateLimitType != rl.RateLimitType
+			h.RateLimit = rl
+		}
+		if p.retry != nil {
+			h.APIRetries++
+			h.LastRetryError = p.retry.APIError
+		}
+		if p.refusal != "" {
+			h.Refusal = p.refusal
+		}
+		res := p.result
+		if res == nil {
+			status = c.Status
+			return
+		}
+		h.APIRetries, h.LastRetryError = 0, ""
+		if res.IsError {
+			h.ErrorResults++
+			h.TerminalReason, h.APIError = res.TerminalReason, res.APIError
+		} else {
+			h.ErrorResults = 0
+			h.TerminalReason, h.APIError, h.Refusal = "", "", ""
+		}
+		c.Status = ChatStatusIdle
+		if res.APIError == "usage_limit_reached" {
+			c.Status = ChatStatusLimited
+		}
+		status = c.Status
+		stuck = c.Status == ChatStatusLimited || h.ErrorResults >= stuckErrorResults
+	})
+	if err != nil {
+		if !errors.Is(err, ErrConversationNotFound) {
+			slog.Error("updating conversation health", "conversation", id, "err", err)
+		}
+		return false, false
+	}
+	r.publishStatus(id, status)
+	return rateLimitChanged, stuck
 }
 
 func (r *Runner) emit(id string, ev ChatEvent) {
@@ -510,6 +585,9 @@ func (r *Runner) emit(id string, ev ChatEvent) {
 func (r *Runner) setStatus(id, status string) {
 	var changed bool
 	_, err := r.store.Update(id, func(c *Conversation) {
+		if status == ChatStatusIdle && c.Status == ChatStatusLimited {
+			return
+		}
 		changed = c.Status != status
 		c.Status = status
 	})
@@ -555,8 +633,12 @@ func emitChatEvent(store *ChatStore, hub *Hub, id string, ev ChatEvent) {
 
 type parsedLine struct {
 	sessionID string
+	model     string
+	rateLimit *ChatRateLimit
+	retry     *ChatEvent
+	refusal   string
+	result    *ChatEvent
 	events    []ChatEvent
-	turnDone  bool
 }
 
 type claudeLine struct {
@@ -564,14 +646,21 @@ type claudeLine struct {
 	Subtype   string `json:"subtype"`
 	SessionID string `json:"session_id"`
 	Message   struct {
-		Content json.RawMessage `json:"content"`
+		Content     json.RawMessage `json:"content"`
+		StopReason  string          `json:"stop_reason"`
+		StopDetails json.RawMessage `json:"stop_details"`
 	} `json:"message"`
-	IsError      bool    `json:"is_error"`
-	Result       string  `json:"result"`
-	DurationMS   int64   `json:"duration_ms"`
-	NumTurns     int     `json:"num_turns"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	Usage        struct {
+	RateLimitInfo  json.RawMessage `json:"rate_limit_info"`
+	TerminalReason string          `json:"terminal_reason"`
+	APIError       string          `json:"api_error"`
+	APIErrorStatus *int            `json:"api_error_status"`
+	APIErrorType   string          `json:"api_error_type"`
+	IsError        bool            `json:"is_error"`
+	Result         string          `json:"result"`
+	DurationMS     int64           `json:"duration_ms"`
+	NumTurns       int             `json:"num_turns"`
+	TotalCostUSD   float64         `json:"total_cost_usd"`
+	Usage          struct {
 		InputTokens         int `json:"input_tokens"`
 		OutputTokens        int `json:"output_tokens"`
 		CacheReadTokens     int `json:"cache_read_input_tokens"`
@@ -599,10 +688,27 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 	var out parsedLine
 	switch l.Type {
 	case "system":
-		if l.Subtype == "init" {
+		switch l.Subtype {
+		case "init":
 			out.sessionID = l.SessionID
+			var init struct {
+				Model string `json:"model"`
+			}
+			if json.Unmarshal(line, &init) == nil {
+				out.model = init.Model
+			}
+		case "api_retry":
+			out.retry = parseAPIRetry(line)
+			if out.retry != nil {
+				out.events = append(out.events, *out.retry)
+			}
 		}
+	case "rate_limit_event":
+		out.rateLimit = parseRateLimitInfo(l.RateLimitInfo)
 	case "assistant", "user":
+		if l.Type == "assistant" && l.Message.StopReason == "refusal" {
+			out.refusal = refusalCategory(l.Message.StopDetails)
+		}
 		var blocks []claudeBlock
 		if json.Unmarshal(l.Message.Content, &blocks) != nil {
 			return out, nil
@@ -623,11 +729,13 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 		}
 	case "result":
 		out.sessionID = l.SessionID
-		out.turnDone = true
-		out.events = append(out.events, ChatEvent{
-			Kind:    ChatKindResult,
-			Text:    l.Result,
-			IsError: l.IsError,
+		ev := ChatEvent{
+			Kind:           ChatKindResult,
+			Text:           l.Result,
+			IsError:        l.IsError,
+			TerminalReason: l.TerminalReason,
+			APIError:       l.APIError,
+			APIErrorType:   l.APIErrorType,
 			Usage: &ChatUsage{
 				InputTokens:         l.Usage.InputTokens,
 				OutputTokens:        l.Usage.OutputTokens,
@@ -637,9 +745,102 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 				DurationMS:          l.DurationMS,
 				NumTurns:            l.NumTurns,
 			},
-		})
+		}
+		if l.APIErrorStatus != nil {
+			ev.APIErrorStatus = *l.APIErrorStatus
+		}
+		out.result = &ev
+		out.events = append(out.events, ev)
 	}
 	return out, nil
+}
+
+// parseRateLimitInfo reads a rate_limit_event's rate_limit_info. Several of
+// its fields are undocumented, so a field of an unexpected shape is dropped
+// rather than failing the line.
+func parseRateLimitInfo(raw json.RawMessage) *ChatRateLimit {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	var rl ChatRateLimit
+	if json.Unmarshal(fields["status"], &rl.Status) != nil || rl.Status == "" {
+		return nil
+	}
+	_ = json.Unmarshal(fields["rateLimitType"], &rl.RateLimitType)
+	var util float64
+	if json.Unmarshal(fields["utilization"], &util) == nil {
+		rl.Utilization = &util
+	}
+	rl.ResetsAt = epochField(fields["resetsAt"])
+	var windows map[string]json.RawMessage
+	if json.Unmarshal(fields["unifiedWindows"], &windows) == nil {
+		for name, w := range windows {
+			var wf map[string]json.RawMessage
+			var cw ChatRateWindow
+			if json.Unmarshal(w, &wf) != nil || json.Unmarshal(wf["utilization"], &cw.Utilization) != nil {
+				continue
+			}
+			cw.ResetsAt = epochField(wf["resetsAt"])
+			_ = json.Unmarshal(wf["status"], &cw.Status)
+			if rl.Windows == nil {
+				rl.Windows = make(map[string]ChatRateWindow)
+			}
+			rl.Windows[name] = cw
+		}
+	}
+	return &rl
+}
+
+func epochField(raw json.RawMessage) int64 {
+	var f float64
+	if json.Unmarshal(raw, &f) != nil {
+		return 0
+	}
+	return int64(f)
+}
+
+func parseAPIRetry(line []byte) *ChatEvent {
+	var r struct {
+		Attempt      int    `json:"attempt"`
+		MaxRetries   int    `json:"max_retries"`
+		RetryDelayMS int64  `json:"retry_delay_ms"`
+		ErrorStatus  *int   `json:"error_status"`
+		Error        string `json:"error"`
+	}
+	if json.Unmarshal(line, &r) != nil {
+		return nil
+	}
+	ev := ChatEvent{
+		Kind:     ChatKindAPIRetry,
+		Text:     fmt.Sprintf("API retry %d/%d in %s", r.Attempt, r.MaxRetries, time.Duration(r.RetryDelayMS)*time.Millisecond),
+		APIError: r.Error,
+	}
+	if r.ErrorStatus != nil {
+		ev.APIErrorStatus = *r.ErrorStatus
+	}
+	return &ev
+}
+
+func refusalCategory(raw json.RawMessage) string {
+	var d struct {
+		Category string `json:"category"`
+	}
+	if json.Unmarshal(raw, &d) == nil && d.Category != "" {
+		return d.Category
+	}
+	return "unspecified"
+}
+
+func modelMismatch(requested, actual string) bool {
+	trim := func(m string) string {
+		m, _, _ = strings.Cut(strings.ToLower(m), "[")
+		return m
+	}
+	if requested == "" || actual == "" {
+		return false
+	}
+	return !strings.Contains(trim(actual), trim(requested))
 }
 
 func flattenContent(raw json.RawMessage) string {

@@ -5,6 +5,7 @@ import "encoding/json"
 const (
 	ChatStatusIdle    = "idle"
 	ChatStatusRunning = "running"
+	ChatStatusLimited = "limited"
 )
 
 const (
@@ -15,18 +16,50 @@ const (
 	ChatKindToolResult = "tool_result"
 	ChatKindResult     = "result"
 	ChatKindError      = "error"
+	ChatKindRateLimit  = "rate_limit"
+	ChatKindAPIRetry   = "api_retry"
 )
 
 type Conversation struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Model        string `json:"model,omitempty"`
-	Agent        string `json:"agent,omitempty"`
-	SystemPrompt string `json:"system_prompt,omitempty"`
-	SessionID    string `json:"session_id,omitempty"`
-	Status       string `json:"status"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	ID           string      `json:"id"`
+	Title        string      `json:"title"`
+	Model        string      `json:"model,omitempty"`
+	Agent        string      `json:"agent,omitempty"`
+	SystemPrompt string      `json:"system_prompt,omitempty"`
+	SessionID    string      `json:"session_id,omitempty"`
+	Status       string      `json:"status"`
+	Health       *ChatHealth `json:"health,omitempty"`
+	CreatedAt    string      `json:"created_at"`
+	UpdatedAt    string      `json:"updated_at"`
+}
+
+// ChatHealth holds the degraded-agent signals the runner reads from
+// claude's stream-json output.
+type ChatHealth struct {
+	RequestedModel string         `json:"requested_model,omitempty"`
+	Model          string         `json:"model,omitempty"`
+	ModelMismatch  bool           `json:"model_mismatch,omitempty"`
+	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
+	APIRetries     int            `json:"api_retries,omitempty"`
+	LastRetryError string         `json:"last_retry_error,omitempty"`
+	TerminalReason string         `json:"terminal_reason,omitempty"`
+	APIError       string         `json:"api_error,omitempty"`
+	ErrorResults   int            `json:"error_results,omitempty"`
+	Refusal        string         `json:"refusal,omitempty"`
+}
+
+type ChatRateLimit struct {
+	Status        string                    `json:"status"`
+	RateLimitType string                    `json:"rate_limit_type,omitempty"`
+	Utilization   *float64                  `json:"utilization,omitempty"`
+	ResetsAt      int64                     `json:"resets_at,omitempty"`
+	Windows       map[string]ChatRateWindow `json:"windows,omitempty"`
+}
+
+type ChatRateWindow struct {
+	Utilization float64 `json:"utilization"`
+	ResetsAt    int64   `json:"resets_at,omitempty"`
+	Status      string  `json:"status,omitempty"`
 }
 
 type CreateConversationRequest struct {
@@ -65,5 +98,12 @@ type ChatEvent struct {
 	Input    json.RawMessage `json:"input,omitempty"`
 	IsError  bool            `json:"is_error,omitempty"`
 	Usage    *ChatUsage      `json:"usage,omitempty"`
-	Time     string          `json:"time"`
+
+	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
+	TerminalReason string         `json:"terminal_reason,omitempty"`
+	APIError       string         `json:"api_error,omitempty"`
+	APIErrorStatus int            `json:"api_error_status,omitempty"`
+	APIErrorType   string         `json:"api_error_type,omitempty"`
+
+	Time string `json:"time"`
 }
