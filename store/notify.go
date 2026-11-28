@@ -28,6 +28,9 @@ type Change struct {
 	ExplorationID int64  `json:"exploration_id"`
 	NodeID        int64  `json:"node_id,omitempty"`
 	Origin        string `json:"origin"`
+	// Alert, when set, is an operator alert for web UI processes to show as
+	// is, an SSE payload encoded by the api package.
+	Alert json.RawMessage `json:"alert,omitempty"`
 }
 
 // NewChangeOrigin returns a random identifier for this process, used to drop
