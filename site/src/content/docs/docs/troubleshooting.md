@@ -65,9 +65,12 @@ A browser write (POST, PUT, PATCH, DELETE) must come from an `Origin` that match
 
 `ARTEX_ALLOWED_HOSTS` is set in the environment, often exported from a shell profile for an HTTP server, and stdio MCP clients inherit it. Unset it for stdio configs (for example `"env": {"ARTEX_ALLOWED_HOSTS": ""}` in the MCP server entry), or set it only in the environment of the HTTP `serve`.
 
-## Login works on localhost but not over HTTP on a LAN IP
+## Login does not stick over plain HTTP
 
-The password is accepted, but the next page asks for it again. The session cookie is marked `Secure`, because `ARTEX_COOKIE_SECURE=true` is set or allowed hosts are configured, and the browser is on plain HTTP. Browsers drop a `Secure` cookie on plain-HTTP origins such as `http://<lan-ip>:9400`, and some also drop it on `http://localhost`. Serve the UI over HTTPS, for example through a reverse proxy, or unset `ARTEX_COOKIE_SECURE` so ARTEX marks the cookie `Secure` only over TLS. Setting `ARTEX_COOKIE_SECURE=false` also works, but then the cookie can leak over plain HTTP.
+The password is accepted, but the next page asks for it again. The session cookie is marked `Secure` and the browser reached the UI over plain HTTP, such as `http://<lan-ip>:9400`, so it drops the cookie. The fix depends on why the cookie is `Secure`:
+
+- **You set `ARTEX_COOKIE_SECURE=true`:** unset it.
+- **Allowed hosts are set** (`--allowed-host` or `ARTEX_ALLOWED_HOSTS`): reach the UI through the HTTPS reverse proxy host, such as `https://artex.example.com`, not the LAN IP or plain HTTP.
 
 ## Claude repeats work or forgets what it did
 
