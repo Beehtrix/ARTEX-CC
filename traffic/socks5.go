@@ -42,7 +42,6 @@ const (
 	DefaultSOCKS5IdleTimeout        = 2 * time.Minute
 	DefaultSOCKS5HandshakeTimeout   = 10 * time.Second
 	DefaultSOCKS5DialTimeout        = 30 * time.Second
-	DefaultSOCKS5PaceTimeout        = paceWaitMax
 	DefaultSOCKS5UDPMaxDatagrams    = 1000
 	DefaultSOCKS5UDPMaxBytes        = 4 * 1024 * 1024
 	DefaultSOCKS5UDPIdleTimeout     = 2 * time.Minute
@@ -93,8 +92,6 @@ type SOCKS5Config struct {
 	HandshakeTimeout time.Duration
 	// DialTimeout bounds the outbound TCP dial.
 	DialTimeout time.Duration
-	// PaceTimeout bounds waiting on the egress governor before refusing the dial.
-	PaceTimeout time.Duration
 	// DialContext opens the outbound TCP connection after policy checks.
 	// Defaults to net.Dialer{}.DialContext.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -159,9 +156,6 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = DefaultSOCKS5DialTimeout
-	}
-	if c.PaceTimeout <= 0 {
-		c.PaceTimeout = DefaultSOCKS5PaceTimeout
 	}
 	if c.DialContext == nil {
 		var d net.Dialer
