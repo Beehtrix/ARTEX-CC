@@ -800,19 +800,19 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	trace := t.spillTrace(lines)
 
 	// A rewritten exchange is logged by host, step and rule ids only: its URL
-	// may carry a value a rule wrote.
+	// and the error text may carry a value a rule wrote.
 	rewritten, ruleIDs := appliedRules(lines)
-	fail := func(step string) {
+	fail := func(step string, err error) {
 		if rewritten {
 			slog.Error("failed to record rewritten exchange", "host", host, "step", step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("failed to record exchange", "host", host, "url", redactedURL(rq.url), "step", step)
+		slog.Error("failed to record exchange", "host", host, "url", redactedURL(rq.url), "step", step, "err", err)
 	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
-		fail("beginning transaction")
+		fail("beginning transaction", err)
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
@@ -820,7 +820,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	// An id can repeat (seconds plus a rolling counter); the trace of the
 	// exchange it replaces must not stay attached to this one.
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		fail("clearing rewrite trace")
+		fail("clearing rewrite trace", err)
 		return
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
@@ -830,19 +830,19 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
 		len(rq.body), len(rs.body))
 	if err != nil {
-		fail("writing index")
+		fail("writing index", err)
 		return
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
-		fail("fetching rowid")
+		fail("fetching rowid", err)
 		return
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		fail("writing body")
+		fail("writing body", err)
 		return
 	}
 
@@ -851,7 +851,7 @@ VALUES(?,?,?,?,?,?,?)`,
 			continue
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			fail("registering blob reference")
+			fail("registering blob reference", err)
 			return
 		}
 	}
@@ -859,7 +859,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	if err := writeTrace(tx, id, lines, trace); err != nil {
 		var re *recordError
 		errors.As(err, &re)
-		fail(re.step)
+		fail(re.step, re.err)
 		return
 	}
 
@@ -869,13 +869,13 @@ VALUES(?,?,?,?,?,?,?)`,
 		// recorded views are indexed, never a value a rule wrote.
 		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
 		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			fail("writing full-text index")
+			fail("writing full-text index", err)
 			return
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		fail("committing")
+		fail("committing", err)
 		return
 	}
 	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))

@@ -70,7 +70,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	if err := t.insertExchange(id, now.Unix(), host, method, templatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
 		var re *recordError
 		errors.As(err, &re)
-		slog.Error("failed to ingest external exchange", "host", host, "url", redactedURL(u), "step", re.step)
+		slog.Error("failed to ingest external exchange", "host", host, "url", redactedURL(u), "step", re.step, "err", re.err)
 		return err
 	}
 	return nil

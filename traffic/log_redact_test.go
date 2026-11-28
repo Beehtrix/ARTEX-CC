@@ -41,6 +41,15 @@ func assertRedacted(t *testing.T, out, msg string) {
 	}
 }
 
+func assertStepError(t *testing.T, out string) {
+	t.Helper()
+	for _, want := range []string{`step="writing index"`, "err=", "no such table: exchanges"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q: %s", want, out)
+		}
+	}
+}
+
 func dropExchanges(t *testing.T, tr *Traffic) {
 	t.Helper()
 	if _, err := tr.DB().Exec(`DROP TABLE exchanges`); err != nil {
@@ -65,6 +74,7 @@ func TestRecordLogsRedactedURL(t *testing.T) {
 		buf := captureLogs(t)
 		tr.recordViews(view, responseView{status: 200, header: http.Header{}}, nil)
 		assertRedacted(t, buf.String(), "failed to record exchange")
+		assertStepError(t, buf.String())
 	})
 
 	t.Run("stream failed", func(t *testing.T) {
@@ -74,6 +84,7 @@ func TestRecordLogsRedactedURL(t *testing.T) {
 		f := &mproxy.Flow{Request: &mproxy.Request{Method: "GET", URL: u, Proto: "HTTP/1.1", Header: http.Header{}}}
 		(&sink{t: tr}).startStream(f, "websocket")
 		assertRedacted(t, buf.String(), "failed to record stream")
+		assertStepError(t, buf.String())
 	})
 
 	t.Run("external failed", func(t *testing.T) {
@@ -84,5 +95,6 @@ func TestRecordLogsRedactedURL(t *testing.T) {
 			t.Fatal("RecordExternal succeeded without an exchanges table")
 		}
 		assertRedacted(t, buf.String(), "failed to ingest external exchange")
+		assertStepError(t, buf.String())
 	})
 }
