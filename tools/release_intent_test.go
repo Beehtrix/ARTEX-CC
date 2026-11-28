@@ -15,7 +15,7 @@ func (m *intentMockStore) ReleaseIntent(_ context.Context, _, id int64, holder, 
 		return fmt.Errorf("node %d: %w", id, ErrNodeNotFound)
 	}
 	c, held := m.claims[id]
-	if n.State != "running" || !held || c.Owner != holder || !c.ExpiresAt.After(time.Now()) {
+	if n.State != "running" || !held || c.Owner != holder {
 		return fmt.Errorf("intent %d: %w", id, ErrNotClaimHolder)
 	}
 	n.State = "open"
@@ -105,6 +105,23 @@ func TestReleaseIntentRefusals(t *testing.T) {
 	}
 	if r, _ := release.Run(ctxA, json.RawMessage(fmt.Sprintf(`{"node_id": 10, "note": %q}`, strings.Repeat("é", maxResumeNote)))); r.IsError {
 		t.Errorf("note at the limit refused: %s", r.Content)
+	}
+}
+
+func TestReleaseIntentParentCannotReleaseASubdividedClaim(t *testing.T) {
+	t.Parallel()
+	ms := newIntentMockStore()
+	ms.nodes[10] = &Node{ID: 10, Kind: KindIntent, State: "open"}
+	start, release := releaseRegistry(ms)
+	if r, _ := start.Run(testSessionCtx, json.RawMessage(`{"node_id": 10, "owner": "sub"}`)); r.IsError {
+		t.Fatalf("start: %s", r.Content)
+	}
+	r, _ := release.Run(testSessionCtx, json.RawMessage(`{"node_id": 10, "note": "n"}`))
+	if !r.IsError || !strings.Contains(r.Content, "pass the same owner") {
+		t.Errorf("parent release = %q, want a refusal asking for the owner", r.Content)
+	}
+	if r, _ := release.Run(testSessionCtx, json.RawMessage(`{"node_id": 10, "note": "n", "owner": "sub"}`)); r.IsError {
+		t.Errorf("release with the claiming owner: %s", r.Content)
 	}
 }
 

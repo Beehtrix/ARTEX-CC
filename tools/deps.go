@@ -319,8 +319,8 @@ var ErrHintConsumed = errors.New("hint is already consumed")
 var ErrHintActive = errors.New("hint is active")
 
 // ErrNotClaimHolder means release_intent was called by someone other than
-// the holder of the intent's live claim.
-var ErrNotClaimHolder = errors.New("only the holder of an intent's live claim can release it")
+// the intent's claim holder.
+var ErrNotClaimHolder = errors.New("only the intent's claim holder can release it; if you claimed with an owner argument, pass the same owner")
 
 // NodeFilter holds query parameters for listing exploration nodes.
 type NodeFilter struct {

@@ -313,7 +313,7 @@ func makeReleaseIntent(store Store, explorationID int64) Tool {
 		Description: "Hand a running intent you hold back to open, with a note for whoever claims it next. " +
 			"Call this when you must stop before finishing (usage limit, context running out, the user stops you, shutdown) instead of cancelling it, which ends it for good, or leaving the claim to lapse, which blocks the intent until the lease runs out and reopens it with no note. " +
 			"The note should say what you did, what is left and where you stopped; the next start_intent prints it as resume_note, and graph_overview and list_changes show it until the intent is completed or cancelled. " +
-			"Refused unless you hold the intent's live claim, with the same owner if you claimed with one. " +
+			"Refused unless you hold the intent's claim, with the same owner if you claimed with one; a claim of yours that lapsed counts until someone else takes the intent over. " +
 			"Target changes you recorded and did not restore pass to the next claimant of the intent, which inherits them.",
 		Schema: obj(map[string]any{
 			"node_id": intp("intent node id"),

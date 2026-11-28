@@ -91,6 +91,10 @@ func TestReleaseIntentRefusesAllButTheHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	lapseClaim(t, s, lapsed, time.Minute)
+	sub := addIntent(t, s, expID, "subdivided")
+	if _, err := s.ClaimIntent(ctx, sub, "sess-a/owner:x", time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	open := addIntent(t, s, expID, "open")
 	done := doneIntent(t, s, expID, "r")
 	fact, err := s.AddFact(ctx, expID, 0, map[string]any{"text": "f"}, nil)
@@ -107,8 +111,8 @@ func TestReleaseIntentRefusesAllButTheHolder(t *testing.T) {
 	}{
 		{"other holder", expID, held, "sess-b", "is claimed by"},
 		{"subdivided owner of the holder", expID, held, "sess-a/owner:x", "is claimed by"},
-		{"lapsed own claim", expID, lapsed, "sess-a", "lapsed"},
-		{"lapsed claim of another", expID, lapsed, "sess-b", "no live claim"},
+		{"parent of the subdivided holder", expID, sub, "sess-a", "is claimed by"},
+		{"lapsed claim of another", expID, lapsed, "sess-b", "no claim of yours"},
 		{"open intent", expID, open, "sess-a", `"open"`},
 		{"done intent", expID, done, "sess-a", `"done"`},
 	} {
@@ -126,8 +130,45 @@ func TestReleaseIntentRefusesAllButTheHolder(t *testing.T) {
 	if owner, exp := claimExpiry(t, s, held); owner != "sess-a" || !exp.Time.After(time.Now()) {
 		t.Errorf("refused releases changed the claim: %q until %v", owner, exp.Time)
 	}
+	if owner, _ := claimExpiry(t, s, sub); owner != "sess-a/owner:x" {
+		t.Errorf("subdivided claim owner = %q after the parent's refused release", owner)
+	}
 	if n, _ := s.NodeDetail(ctx, lapsed); n.State != "running" || n.Payload["resume_note"] != nil {
 		t.Errorf("lapsed intent = %s %v", n.State, n.Payload)
+	}
+}
+
+func TestReleaseIntentOfALapsedOwnClaim(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "release-lapsed")
+	intent := addIntent(t, s, expID, "slow work")
+	if _, err := s.ClaimIntent(ctx, intent, "sess-a", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	change := recordOn(t, s, expID, intent, `C:\slow.conf`)
+	lapseClaim(t, s, intent, time.Minute)
+	if _, err := s.ExecContext(ctx, `UPDATE exploration_nodes SET created_at = now() - interval '1 hour' WHERE id = $1`, intent); err != nil {
+		t.Fatal(err)
+	}
+	_, expired := claimExpiry(t, s, intent)
+	lapsedSince := changeByID(t, s, expID, change.ID).UnownedSince
+
+	if err := s.ReleaseIntent(ctx, expID, intent, "sess-a", "h-a", "back after the lease"); err != nil {
+		t.Fatalf("ReleaseIntent of a lapsed own claim: %v", err)
+	}
+	n, err := s.NodeDetail(ctx, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasedAt, err := time.Parse(time.RFC3339Nano, fmt.Sprint(n.Payload["released_at"]))
+	if n.State != "open" || n.Payload["resume_note"] != "back after the lease" || err != nil || !releasedAt.Equal(expired.Time) {
+		t.Fatalf("released intent = %s %v, want released_at at the lapse %v", n.State, n.Payload, expired.Time)
+	}
+	c := changeByID(t, s, expID, change.ID)
+	if c.Unowned != "intent_open" || c.UnownedSince == nil || lapsedSince == nil || !c.UnownedSince.Equal(*lapsedSince) {
+		t.Errorf("unowned %q since %v, want one window since the lapse at %v", c.Unowned, c.UnownedSince, lapsedSince)
 	}
 }
 

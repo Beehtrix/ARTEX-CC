@@ -13,12 +13,13 @@ import (
 
 const maxReleaseHistory = 5
 
-// ReleaseIntent hands a running intent back to open when holder has its live
-// claim. note becomes the payload resume_note for the next claimant, beside
+// ReleaseIntent hands a running intent back to open when holder has its
+// claim, live or lapsed but not taken over. note becomes the payload resume_note for the next claimant, beside
 // released_by and released_at, and the release is appended to the payload
 // history, which keeps at most maxReleaseHistory release entries. Its
 // unrestored target changes are unowned from released_at until the next
-// claim. The exploration row is locked first, as reopening and target change
+// claim, so for a lapsed claim released_at is when it lapsed, which keeps
+// one unowned window from the lapse to the next claim. The exploration row is locked first, as reopening and target change
 // adoption lock it.
 func (s *Store) ReleaseIntent(ctx context.Context, explorationID, nodeID int64, holder, by, note string) error {
 	tx, err := s.BeginTx(ctx, nil)
@@ -51,10 +52,8 @@ func (s *Store) ReleaseIntent(ctx context.Context, explorationID, nodeID int64, 
 	case live && owner != holder:
 		return fmt.Errorf("intent %d is claimed by %s until %s: %w",
 			nodeID, tools.OwnerLabel(owner), expires.Time.UTC().Format(time.RFC3339), tools.ErrNotClaimHolder)
-	case !live && owner == holder:
-		return fmt.Errorf("your claim on intent %d lapsed; call start_intent to renew it first: %w", nodeID, tools.ErrNotClaimHolder)
-	case !live:
-		return fmt.Errorf("intent %d has no live claim of yours: %w", nodeID, tools.ErrNotClaimHolder)
+	case owner != holder:
+		return fmt.Errorf("intent %d has no claim of yours: %w", nodeID, tools.ErrNotClaimHolder)
 	}
 
 	payload := map[string]json.RawMessage{}
@@ -68,6 +67,10 @@ func (s *Store) ReleaseIntent(ctx context.Context, explorationID, nodeID int64, 
 		}
 	}
 	at := now.UTC().Format(time.RFC3339Nano)
+	releasedAt := at
+	if !live && expires.Valid {
+		releasedAt = expires.Time.UTC().Format(time.RFC3339Nano)
+	}
 	entry, err := json.Marshal(map[string]string{"released_by": by, "resume_note": note, "at": at})
 	if err != nil {
 		return err
@@ -95,7 +98,7 @@ func (s *Store) ReleaseIntent(ctx context.Context, explorationID, nodeID int64, 
 		}
 		kept = append(kept, e)
 	}
-	for k, v := range map[string]any{"history": kept, "resume_note": note, "released_by": by, "released_at": at} {
+	for k, v := range map[string]any{"history": kept, "resume_note": note, "released_by": by, "released_at": releasedAt} {
 		if payload[k], err = json.Marshal(v); err != nil {
 			return err
 		}
