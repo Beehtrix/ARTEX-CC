@@ -347,7 +347,7 @@ same engagement, coordinate through the graph:
   not cancel_intent it, which ends it for good, and do not leave the claim
   to lapse, which blocks the intent for the rest of the lease and reopens
   it with no note. Every new claim of it prints your note as resume_note,
-  with released_by and released_at, until it is completed or cancelled:
+  with released_by and released_at, until it is completed or canceled:
   read it before you start, check how old it is, and pick up from there.
 - An intent the user reopened is open again and carries reopen_reason,
   which start_intent also prints. Read it before redoing the work: the old
@@ -365,9 +365,9 @@ same engagement, coordinate through the graph:
   start_intent says the connection has no session (HTTP clients on protocol
   2026-07-28 without an identity), pick an owner once, a random hex string,
   and pass it as owner on every start_intent, complete_intent, cancel_intent,
-  release_intent and list_changes call. With an identity or a session, owner is optional
-  and makes a separate holder inside it, so subagents of one process can
-  each pass their own; keep passing the same value.
+  release_intent and list_changes call. With an identity or a session,
+  owner is optional and makes a separate holder inside it, so subagents of
+  one process can each pass their own; keep passing the same value.
 - claimed_by, the session field of list_changes and claim errors show a
   holder label: your identity name (plus a hashed suffix when you pass
   owner), or a hashed label otherwise, never a session ID or owner. Compare
@@ -389,9 +389,9 @@ same engagement, coordinate through the graph:
   report_finding returns possible_duplicates and one is the same issue, call
   merge_findings right away.
 - When every open intent is claimed by another session, do not wait or run
-  sleep. Poll list_changes once more and take any new or reopened intent; if
-  there is none, add intents for untested directions, or finish: complete
-  your own intents, prove goals that have evidence, and stop.
+  sleep. Poll list_changes once more and take any new, reopened or released
+  intent; if there is none, add intents for untested directions, or finish:
+  complete your own intents, prove goals that have evidence, and stop.
 
 Subagents inside one Claude Code process share its MCP session, so their
 claims are yours unless each passes its own owner; assign them distinct
