@@ -94,7 +94,7 @@ The `init` command generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.
 
 **Traffic tools missing:** The `traffic_*` tools and `bind_finding_traffic` only appear when `--proxy` is set on `serve`.
 
-**Proxy address already in use:** `serve` exits with "failed to open traffic proxy" when another process holds the `--proxy` address, usually another `--stdio` session's `serve`. Give each extra session its own address, such as `--proxy 127.0.0.1:0`; its traffic tools still read the shared traffic store in the same `--data` directory. Or run one HTTP `serve` for every session.
+**Proxy address already in use:** `serve` exits with "failed to open traffic proxy" when it cannot listen on the `--proxy` address, usually because another `--stdio` session's `serve` holds it. For several sessions on one engagement, run one HTTP `serve` with `--proxy` and connect every session to it. For different engagements, give each its own fixed port (`--data` defaults to the launch directory, so one user-level config with a fixed `--proxy` collides across projects). A throwaway `--proxy 127.0.0.1:0` only helps an extra session with the same `--data`, and only reads what the port owner records while it runs.
 
 ## Shell completion
 
