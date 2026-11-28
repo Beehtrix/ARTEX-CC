@@ -331,6 +331,13 @@ same engagement, coordinate through the graph:
   first, so the intent records who closed it (completed_by, cancelled_by).
   That is no substitute for start_intent: work you do without claiming
   looks free to every other session, which may do it too.
+- If you must stop before finishing an intent you hold (usage limit,
+  context running out, the user stops you, shutdown), call release_intent
+  with a note saying what is done, what is left and where you stopped. Do
+  not cancel_intent it, which ends it for good, and do not leave the claim
+  to lapse, which blocks the intent for the rest of the lease and reopens
+  it with no note. The next start_intent on it prints your note as
+  resume_note: read it before you start, and pick up from there.
 - An intent the user reopened is open again and carries reopen_reason,
   which start_intent also prints. Read it before redoing the work: the old
   result is in its history, and the facts and findings it yielded carry
@@ -341,8 +348,8 @@ same engagement, coordinate through the graph:
   reconnects and server restarts. If
   start_intent says the connection has no session (HTTP clients on protocol
   2026-07-28 without an identity), pick an owner once, a random hex string,
-  and pass it as owner on every start_intent, complete_intent, cancel_intent
-  and list_changes call. With an identity or a session, owner is optional
+  and pass it as owner on every start_intent, complete_intent, cancel_intent,
+  release_intent and list_changes call. With an identity or a session, owner is optional
   and makes a separate holder inside it, so subagents of one process can
   each pass their own; keep passing the same value.
 - claimed_by, the session field of list_changes and claim errors show a
@@ -407,7 +414,8 @@ your context fills up:
   2. start_intent claims an intent for your session for 30 minutes. Running
      intents show claimed_by and claim_expires_at; leave those to their
      owner. Once a claim expires the intent is listed as open again with
-     claim_expired, and any session may start it.
+     claim_expired, and any session may start it. An intent another session
+     released carries its resume_note.
   3. Continue from where the graph says you left off.
 
 You never lose work. Facts, findings, and assets are persisted the moment they
@@ -429,10 +437,10 @@ const requireIdentityGuide = `
 ## Identity required for claims
 
 This server requires a verified identity for intent claims. start_intent,
-complete_intent, cancel_intent and ack_hint are refused, and list_changes omits
-my_claims, unless your client sends an X-Artex-Identity header. An owner
-argument or an MCP session does not count. If you get that refusal, stop
-claiming and ask the operator to configure your MCP client with a token from
-artex-cc identity issue (--format claude-json prints a ready config). The
-other tools work without an identity.
+complete_intent, cancel_intent, release_intent and ack_hint are refused, and
+list_changes omits my_claims, unless your client sends an X-Artex-Identity
+header. An owner argument or an MCP session does not count. If you get that
+refusal, stop claiming and ask the operator to configure your MCP client with
+a token from artex-cc identity issue (--format claude-json prints a ready
+config). The other tools work without an identity.
 `
