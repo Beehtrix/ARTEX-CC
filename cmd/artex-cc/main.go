@@ -612,24 +612,11 @@ func cmdServe(args []string) {
 			slog.Warn("publishing change failed", "tool", name, "err", err)
 		}
 	}))
-	srvOpts = append(srvOpts, mcpserver.WithReleaseNotifier(func(holder string, claims int64) {
-		al := api.ClaimsReleased{Holder: holder, Count: claims, Reason: api.ReleaseSessionEnded}.Alert()
-		if restAPI != nil {
-			restAPI.NotifyAlert(al)
-		}
-		raw, err := al.Encode()
-		if err != nil {
-			return
-		}
-		taskID, expID := srv.ActiveEngagement()
-		c := store.NewChange(changeOrigin, api.EventClaimsReleased, taskID, expID, nil)
-		c.Alert = raw
-		pubCtx, pubCancel := context.WithTimeout(ctx, 2*time.Second)
-		defer pubCancel()
-		if err := s.PublishChange(pubCtx, c); err != nil {
-			slog.Warn("publishing alert failed", "type", al.Type, "err", err)
-		}
-	}))
+	alerts := alertRelay{web: restAPI, origin: changeOrigin, engagement: func() (int64, int64) { return srv.ActiveEngagement() }, publish: s.PublishChange}
+	srvOpts = append(srvOpts, mcpserver.WithReleaseNotifier(alerts.sessionReleased))
+	if runner != nil {
+		runner.SetAlertPublisher(alerts.publishAlert)
+	}
 	srvOpts = append(srvOpts, mcpserver.WithVersion(strings.TrimPrefix(version, "v")))
 	srv = mcpserver.New(reg, srvOpts...)
 	if t != nil {
@@ -645,15 +632,11 @@ func cmdServe(args []string) {
 	if restAPI != nil {
 		webExploration := func() int64 { return engCfg.ExplorationID }
 		go store.ListenChanges(ctx, dsn, changeOrigin, webExploration, func(c store.Change) {
-			if len(c.Alert) > 0 {
-				restAPI.RelayAlert(c.Alert)
-				return
-			}
-			restAPI.NotifyChange(c.Tool)
+			handleRemoteChange(restAPI, c)
 		})
-		if !*stdio {
-			go restAPI.WatchUnownedChanges(ctx)
-		}
+	}
+	if watchesUnowned(restAPI, *stdio) {
+		go restAPI.WatchUnownedChanges(ctx)
 	}
 	if *stdio {
 		slog.Info("serving", "transport", "stdio")
