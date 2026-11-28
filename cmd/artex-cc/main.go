@@ -117,6 +117,21 @@ func requireIdentity(flagSet, stdio bool, env string) (bool, error) {
 	return on, nil
 }
 
+// cookieSecure resolves ARTEX_COOKIE_SECURE. Unset returns nil, leaving the
+// decision to the request. An unparsable value is an error so a typo cannot
+// silently fall back to the default.
+func cookieSecure(env string) (*bool, error) {
+	v := strings.TrimSpace(env)
+	if v == "" {
+		return nil, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return nil, fmt.Errorf("ARTEX_COOKIE_SECURE=%q is not a boolean (use 1/true or 0/false)", env)
+	}
+	return &b, nil
+}
+
 // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
 // hold several comma-separated hosts; flags win over the env var. stdio is
 // refused because it has no HTTP listener to put behind a proxy.
@@ -354,6 +369,11 @@ func cmdServe(args []string) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+	secureCookie, err := cookieSecure(os.Getenv("ARTEX_COOKIE_SECURE"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 
 	var listenToken string
 	if !*stdio && !*webUI {
@@ -519,6 +539,9 @@ func cmdServe(args []string) {
 	var webIdentity *identity.Signer
 	if *webUI {
 		apiOpts := webAPIOptions(*dataDir, *authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts, reg.Tools(), *claudeBin)
+		if secureCookie != nil {
+			apiOpts = append(apiOpts, api.WithCookieSecure(*secureCookie))
+		}
 		tokenBytes := make([]byte, 32)
 		if _, err := rand.Read(tokenBytes); err != nil {
 			slog.Error("generating mcp token failed", "err", err)
