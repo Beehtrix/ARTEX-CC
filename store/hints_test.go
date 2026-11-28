@@ -17,7 +17,7 @@ func addTestHint(t *testing.T, s *Store, expID int64, text, expiresAt string) in
 	if expiresAt != "" {
 		payload["expires_at"] = expiresAt
 	}
-	id, err := s.AddNode(context.Background(), expID, KindHint, payload, 0, tools.StateHintActive, "human", nil)
+	id, err := s.AddNode(context.Background(), expID, KindHint, payload, 0, tools.StateHintActive, tools.OriginWebUI, nil)
 	if err != nil {
 		t.Fatalf("AddNode hint: %v", err)
 	}

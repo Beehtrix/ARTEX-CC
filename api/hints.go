@@ -44,7 +44,7 @@ func (a *API) handleAddHint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	id, err := tools.AddHint(r.Context(), a.store, a.explorationID, body.Text, body.ExpiresAt, "web-ui", nil)
+	id, err := tools.AddHint(r.Context(), a.store, a.explorationID, body.Text, body.ExpiresAt, tools.OriginWebUI, nil)
 	if errors.Is(err, tools.ErrInvalidHint) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

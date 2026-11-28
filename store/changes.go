@@ -132,6 +132,9 @@ func (s *Store) changedNodes(ctx context.Context, ids []int64) (map[int64]map[st
 		delete(m, "history")
 		m["id"] = n.ID
 		m["state"] = n.State
+		if n.Kind == KindHint {
+			m["origin"] = n.Origin
+		}
 		if n.Kind == KindIntent && n.State == "running" {
 			if n.claimLive(now) {
 				m["claimed_by"] = tools.OwnerLabel(n.Owner)

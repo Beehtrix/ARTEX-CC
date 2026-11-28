@@ -24,6 +24,7 @@ type explorationMockStore struct {
 	gotAppend     bool
 	intentsResult *IntentsResult
 	gotIntents    []IntentInput
+	gotOrigins    []string
 }
 
 func (m *explorationMockStore) AddGoals(ctx context.Context, explorationID int64, goals []GoalInput, appendGoals bool) (*GoalsResult, error) {
@@ -53,7 +54,8 @@ func (m *explorationMockStore) GraphOverview(_ context.Context, _ int64) (*Overv
 	}, nil
 }
 
-func (m *explorationMockStore) AddNode(_ context.Context, _ int64, _ string, _ map[string]any, _ int, _, _ string, _ []int64) (int64, error) {
+func (m *explorationMockStore) AddNode(_ context.Context, _ int64, _ string, _ map[string]any, _ int, _, origin string, _ []int64) (int64, error) {
+	m.gotOrigins = append(m.gotOrigins, origin)
 	return m.addNodeID, m.addNodeErr
 }
 
@@ -509,6 +511,30 @@ func TestAddHintBatch(t *testing.T) {
 	}
 	if r.IsError {
 		t.Fatalf("expected success, got error: %s", r.Content)
+	}
+}
+
+func TestAddHintRecordsAgentOrigin(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		ctx  context.Context
+		want string
+	}{
+		{context.Background(), OriginAgent},
+		{WithIdentity(context.Background(), "recon-1"), "agent:recon-1"},
+		{WithIdentity(context.Background(), OriginWebUI), "agent:web-ui"},
+	} {
+		ms := newExplorationMockStore()
+		reg := NewRegistry()
+		RegisterExplorationTools(reg, ms, 1)
+		tool, _ := reg.Lookup("add_hint")
+		r, err := tool.Run(c.ctx, json.RawMessage(`{"hints": [{"text": "a"}, {"text": "b"}]}`))
+		if err != nil || r.IsError {
+			t.Fatalf("add_hint: %v %s", err, r.Content)
+		}
+		if len(ms.gotOrigins) != 2 || ms.gotOrigins[0] != c.want || ms.gotOrigins[1] != c.want {
+			t.Errorf("identity %q: origins = %v, want %q", IdentityName(c.ctx), ms.gotOrigins, c.want)
+		}
 	}
 }
 

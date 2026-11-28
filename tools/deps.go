@@ -252,6 +252,8 @@ type Overview struct {
 	Goals             []map[string]any `json:"goals,omitempty"`
 	Hints             []map[string]any `json:"hints,omitempty"`
 	HintsActive       int              `json:"hints_active"`
+	AgentHints        []map[string]any `json:"agent_hints,omitempty"`
+	AgentHintsActive  int              `json:"agent_hints_active,omitempty"`
 	OpenIntents       []map[string]any `json:"open_intents,omitempty"`
 	RunningIntents    []map[string]any `json:"running_intents,omitempty"`
 	RecentDone        []map[string]any `json:"recent_done_intents,omitempty"`
@@ -570,6 +572,11 @@ const (
 
 	StateHintActive   = "active"
 	StateHintConsumed = "consumed"
+
+	// OriginWebUI marks hints the operator added through the web UI, the only
+	// hints graph_overview presents as operator direction.
+	OriginWebUI = "web-ui"
+	OriginAgent = "agent"
 
 	RelDerivedFrom = "derived_from"
 	RelYields      = "yields"

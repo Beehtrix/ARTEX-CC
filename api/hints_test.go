@@ -47,6 +47,9 @@ func TestHandleAddHint_PersistsActiveHint(t *testing.T) {
 	if len(hints) != 1 || hints[0].State != tools.StateHintActive || hints[0].Payload["text"] != "check /admin" {
 		t.Fatalf("hints = %+v, want one active hint", hints)
 	}
+	if hints[0].Origin != tools.OriginWebUI {
+		t.Errorf("origin = %q, want %q", hints[0].Origin, tools.OriginWebUI)
+	}
 }
 
 func hintRequest(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
