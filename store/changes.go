@@ -36,6 +36,10 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			WHERE cs.company_id IN (
 				SELECT company_id FROM task_scope WHERE task_id = $2 AND kind = 'company'
 				UNION SELECT company_id FROM tasks WHERE id = $2 AND company_id IS NOT NULL)
+			UNION ALL
+			SELECT 'wrapup', w.exploration_id, w.updated_at, w.created_at
+			FROM engagement_wrapup w
+			WHERE w.exploration_id = $1
 		) c
 		WHERE (changed_at, kind, id) > ($3::timestamptz, $4::text, $5::bigint)
 		ORDER BY changed_at, kind, id
@@ -69,6 +73,7 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			scopeIDs = append(scopeIDs, k.id)
 		case "company_scope":
 			companyScopeIDs = append(companyScopeIDs, k.id)
+		case "wrapup":
 		default:
 			nodeIDs = append(nodeIDs, k.id)
 		}
@@ -107,6 +112,10 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			fields = assets[k.id]
 		case "scope", "company_scope":
 			fields = scope[scopeKey{k.kind, k.id}]
+		case "wrapup":
+			if fields, err = s.changedWrapup(ctx, explorationID); err != nil {
+				return nil, err
+			}
 		default:
 			fields = nodes[k.id]
 		}
@@ -126,6 +135,29 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 		})
 	}
 	return out, nil
+}
+
+// changedWrapup is the wrap-up state as agents act on it, so a state that
+// automatic wrap-up being off hides reads as none here too.
+func (s *Store) changedWrapup(ctx context.Context, explorationID int64) (map[string]any, error) {
+	w, err := s.GetWrapup(ctx, explorationID)
+	if err != nil {
+		return nil, err
+	}
+	w = tools.EffectiveWrapup(w, time.Now())
+	m := map[string]any{"level": w.Level, "reason": w.Reason, "window": w.Window, "source": w.Source}
+	if w.Utilization != nil {
+		m["utilization"] = *w.Utilization
+	}
+	if w.ResetsAt != nil {
+		m["resets_at"] = w.ResetsAt.Format(time.RFC3339)
+	}
+	if w.Active() {
+		m["checklist"] = tools.WrapupChecklist
+	} else if w.LastLevel != "" {
+		m["last_level"] = w.LastLevel
+	}
+	return m, nil
 }
 
 func (s *Store) changedNodes(ctx context.Context, ids []int64) (map[int64]map[string]any, error) {

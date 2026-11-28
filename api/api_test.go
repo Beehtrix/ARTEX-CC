@@ -47,6 +47,9 @@ type mockStore struct {
 	addConstraintID   int64
 	addConstraintErr  error
 	targetChanges     []tools.TargetChange
+	wrapup            *tools.Wrapup
+	wrapupErr         error
+	signals           []tools.WrapupSignal
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -1457,4 +1460,30 @@ func TestHandleAssetDetail_StoreError(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status: want 500, got %d", rec.Code)
 	}
+}
+
+func (m *mockStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
+	if m.wrapupErr != nil {
+		return nil, m.wrapupErr
+	}
+	if m.wrapup == nil {
+		return &tools.Wrapup{Level: tools.WrapupNone}, nil
+	}
+	w := *m.wrapup
+	return &w, nil
+}
+
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.Wrapup, error) {
+	if m.wrapupErr != nil {
+		return nil, m.wrapupErr
+	}
+	m.signals = append(m.signals, sig)
+	if sig.Level == tools.WrapupNone {
+		if m.wrapup != nil && m.wrapup.Active() {
+			m.wrapup.LastLevel, m.wrapup.Level, m.wrapup.ClearedBy = m.wrapup.Level, tools.WrapupNone, sig.Source
+		}
+	} else {
+		m.wrapup = &tools.Wrapup{Level: sig.Level, Reason: sig.Reason, Source: sig.Source, Window: sig.Window}
+	}
+	return m.GetWrapup(context.Background(), 0)
 }
