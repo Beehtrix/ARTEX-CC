@@ -79,8 +79,8 @@ func TestExportEngagementData(t *testing.T) {
 	// exportScope
 	mock.ExpectQuery("FROM task_scope ts").
 		WithArgs(int64(1)).
-		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net", "value", "company_id", "company_name", "source", "reason"}).
-			AddRow("root_domain", "example.com", "", "", nil, "", "agent", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net", "value", "company_id", "company_name", "source", "reason", "pending", "auto_approved"}).
+			AddRow("root_domain", "example.com", "", "", nil, "", "agent", "", false, false))
 
 	// exportCompanies
 	mock.ExpectQuery("SELECT id, name, COALESCE\\(logo").

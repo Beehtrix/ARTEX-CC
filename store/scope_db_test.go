@@ -287,7 +287,7 @@ func TestLoadCompanyScopeRulesDB(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectQuery(`FROM company_scope WHERE company_id IN \((.|\n)*kind = 'company'(.|\n)*FROM tasks`).
+	mock.ExpectQuery(`FROM company_scope WHERE NOT pending AND company_id IN \((.|\n)*kind = 'company' AND NOT pending(.|\n)*FROM tasks`).
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}).
 			AddRow("domain", "corp.example.com", "").
@@ -310,25 +310,40 @@ func TestAddTaskScopeValidationErrors(t *testing.T) {
 	s, _ := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	if err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", ""); err == nil {
 		t.Error("expected error for taskID 0")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "root_domain", "", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "root_domain", "", "", ""); err == nil {
 		t.Error("expected error for empty value")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "unknown_kind", "value", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "unknown_kind", "value", "", ""); err == nil {
 		t.Error("expected error for unknown kind")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", ""); err == nil {
 		t.Error("expected error for invalid IP")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "cidr", "not-cidr", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "cidr", "not-cidr", "", ""); err == nil {
 		t.Error("expected error for invalid CIDR")
 	}
+}
+
+// expectTaskScopeInsert expects AddTaskScope's transaction; restrictCheck is
+// whether it asks if the task is already restricted.
+func expectTaskScopeInsert(mock sqlmock.Sqlmock, restrictCheck bool) {
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks WHERE id = \\$1 FOR NO KEY UPDATE").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	if restrictCheck {
+		mock.ExpectQuery("SELECT\\s+EXISTS").
+			WillReturnRows(sqlmock.NewRows([]string{"restricted"}).AddRow(false))
+	}
+	mock.ExpectQuery("INSERT INTO task_scope").
+		WillReturnRows(sqlmock.NewRows([]string{"pending"}).AddRow(false))
+	mock.ExpectCommit()
 }
 
 func TestAddTaskScopeRootDomain(t *testing.T) {
@@ -336,10 +351,9 @@ func TestAddTaskScopeRootDomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "root_domain", "example.com", "recon", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "root_domain", "example.com", "recon", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -349,10 +363,9 @@ func TestAddTaskScopeSubdomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "subdomain", "sub.example.com", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "subdomain", "sub.example.com", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -362,10 +375,9 @@ func TestAddTaskScopeIP(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "ip", "10.0.0.1", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "ip", "10.0.0.1", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -375,10 +387,9 @@ func TestAddTaskScopeCIDR(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "cidr", "10.0.0.0/24", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "cidr", "10.0.0.0/24", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -388,10 +399,9 @@ func TestAddTaskScopeKeyword(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, false)
 
-	if err := s.AddTaskScope(ctx, 1, "keyword", "some keyword", "", "manual"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "keyword", "some keyword", "", "manual"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -405,10 +415,9 @@ func TestAddTaskScopeCompanyByID(t *testing.T) {
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(5)))
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "company", "5", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "company", "5", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -422,10 +431,9 @@ func TestAddTaskScopeCompanyByName(t *testing.T) {
 		WithArgs("acme corp").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "company", "Acme Corp", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "company", "Acme Corp", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -439,7 +447,7 @@ func TestAddTaskScopeCompanyNotFound(t *testing.T) {
 		WithArgs(int64(999)).
 		WillReturnError(sql.ErrNoRows)
 
-	err := s.AddTaskScope(ctx, 1, "company", "999", "", "agent")
+	_, err := s.AddTaskScope(ctx, 1, "company", "999", "", "agent")
 	if err == nil {
 		t.Fatal("expected error for company not found")
 	}

@@ -135,6 +135,15 @@ privilege escalation. The most complex asset graph in this plan.
 Credential management across 3+ sets of credentials, traffic capture and
 analysis, multi-host asset tracking, scope expansion mid-engagement.
 
+Since 0.7.2, an agent's `add_task_scope` entry that widens an already
+restricted scope is pending until the operator approves it on the web UI's
+Scope tab. For a hands-free run, either approve the new hosts as they come
+up, or initialize with `--agent-scope-auto-approve` (or serve with
+`ARTEX_AGENT_SCOPE_AUTO_APPROVE=1`) so they are enforced at once and marked
+auto-approved. That opt-in deliberately reopens the risk that a prompt
+injection in target content widens the scope, which is acceptable on an HTB
+box but not on a real engagement.
+
 ### Setup
 
 ```
@@ -147,7 +156,8 @@ Initialize with given credentials:
 artex-cc init \
   --pg "postgres://localhost/ccartex_htb" \
   --data ~/htb/layover \
-  --goal "HTB validation: Layover (Medium, Linux) - multi-host lateral movement"
+  --goal "HTB validation: Layover (Medium, Linux) - multi-host lateral movement" \
+  --agent-scope-auto-approve
 ```
 
 ### Tool sequence
@@ -158,7 +168,7 @@ artex-cc init \
 | Recon | `insert_assets` (multiple hosts), `enrich_domain`, `enrich_service` |
 | Credential mgmt | `save_task_credential` (3+ times as creds are discovered), `list_task_credentials` |
 | Traffic analysis | `traffic_search`, `traffic_get`, `traffic_blob`, `traffic_stats`, `traffic_timeline` |
-| Scope expansion | `add_task_scope` (add new hosts as lateral movement progresses), `check_scope` |
+| Scope expansion | `add_task_scope` (add new hosts as lateral movement progresses; auto-approved with the opt-in, else pending until approved on the Scope tab), `check_scope`, `list_changes` (`scope` entries with `auto_approved`) |
 | Lateral movement | `add_intent` with `parent_ids` linking to discovery facts, `record_fact` per hop |
 | Findings | `report_finding` (Craft CMS RCE, CUPS privesc), `bind_finding_traffic` |
 | Wrap-up | `prove_goal`, `generate_report`, `export_engagement` |
@@ -168,6 +178,8 @@ artex-cc init \
 - `list_task_credentials` returns 3+ distinct credentials.
 - `list_assets` shows hosts from at least two different IPs.
 - `check_scope` correctly gates replay and enrichment against the defined scope.
+- Every host an agent added mid-engagement shows as auto-approved on the
+  Scope tab and in `list_changes`.
 - `traffic_stats` and `traffic_timeline` return meaningful aggregates.
 - `export_engagement` produces a JSON archive that can be re-imported.
 

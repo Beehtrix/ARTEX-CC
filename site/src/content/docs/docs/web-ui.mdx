@@ -106,6 +106,20 @@ When several agents work one engagement, the Dashboard's Active Intents card sho
 
 The chat header shows a conversation's health from `claude`'s stream-json output: a usage meter for the subscription windows, and badges for a usage or rate limit, API retries, a turn that stopped on an error, a refusal, and a model other than the one requested. A turn that hits the usage limit marks the conversation **limited** until the next message is sent. A limited conversation, or one whose last three turns ended in errors, drops its intent claims at once, as one whose `claude` process exits does, so other agents can take its intents over without waiting out the lease. Its process keeps running, and sending another message lets it claim again.
 
+## Scope
+
+The **Scope** tab on the Tasks page lists the engagement's scope entries and the domain, IP and CIDR lines of each company the scope names, with who added them and why. You can add entries there directly; they take effect at once.
+
+An agent can set the first host scope of an engagement with `add_task_scope`, since that only narrows an engagement that otherwise allows every target. Once the scope is restricted, a new `company`, `root_domain`, `subdomain`, `ip` or `cidr` entry from an agent, and new domain, IP or CIDR lines `add_company_scope` (or `import_engagement`) adds to a company the scope already covers, are listed under **Pending approval** and are not enforced. **Approve** enforces one, **Decline** deletes it. Assets inside the approved scope, such as a subdomain of an approved root domain, need no new entry. The UI calls `GET /api/scope`, `POST /api/scope` with `{"kind", "value", "reason"}`, `POST /api/scope/{task|company}/{id}/approve` and `DELETE /api/scope/{task|company}/{id}`.
+
+### Agent scope auto-approve
+
+For an unattended run where nobody is watching the Scope tab, you can let agents widen the scope without approval: create the engagement with `artex-cc init --agent-scope-auto-approve` (stored as `"agent_scope_auto_approve": true` in `.artex.json`), or set `ARTEX_AGENT_SCOPE_AUTO_APPROVE=1` for `serve`, which overrides the engagement setting either way. `serve` logs a warning at startup when it is on.
+
+With it on, an agent's widening entry is enforced at once, as it was before approval existed, but it is still recorded as the agent's: the Scope tab marks it **auto-approved**, and `list_changes` reports it under `scope` or `company_scope` with `source: "agent"` and `auto_approved: true`. Your own entries and the first host entry of an engagement are never marked. Entries that were already pending stay pending until you approve them or an agent adds them again.
+
+This deliberately reopens the risk that approval closes. Target content can carry a prompt injection that tells an agent to add a host you do not own, and with auto-approve on, the agent's scope addition takes effect with nobody checking it, so `insert_assets`, the enrich tools, `traffic_replay` and `capture_command_output` will act on that host. Use it only against targets where that is acceptable, such as a lab, and review the auto-approved entries afterwards.
+
 Besides the engagement views, the UI includes:
 
 - **Chat** with a Claude subprocess runner (uses the `claude` CLI, see `--claude-bin`), with agents and presets.

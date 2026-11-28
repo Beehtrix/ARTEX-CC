@@ -175,7 +175,7 @@ func main() {
 	slog.Info("engagement created", "task_id", taskID, "exploration_id", explorationID)
 
 	for _, sc := range scenario.Scope {
-		if err := s.AddTaskScope(ctx, taskID, scopeKind(sc), sc, "eval scenario", "manual"); err != nil {
+		if _, err := s.AddTaskScope(ctx, taskID, scopeKind(sc), sc, "eval scenario", "manual"); err != nil {
 			log.Fatalf("add scope %q: %v", sc, err)
 		}
 	}

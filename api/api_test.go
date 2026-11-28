@@ -144,8 +144,13 @@ func (m *mockStore) AddConstraint(_ context.Context, _ int64, _ string, _ string
 func (m *mockStore) ListConstraints(_ context.Context, _ int64) ([]tools.Constraint, error) {
 	return m.listConstraints, m.listConstraintErr
 }
-func (m *mockStore) AddTaskScope(context.Context, int64, string, string, string, string) error {
-	return nil
+func (m *mockStore) ListScopeEntries(context.Context, int64) ([]tools.ScopeEntry, error) {
+	return nil, nil
+}
+func (m *mockStore) ApproveScopeEntry(context.Context, int64, string, int64) error { return nil }
+func (m *mockStore) DeleteScopeEntry(context.Context, int64, string, int64) error  { return nil }
+func (m *mockStore) AddTaskScope(context.Context, int64, string, string, string, string) (bool, error) {
+	return false, nil
 }
 func (m *mockStore) ListTaskScope(context.Context, int64) ([]int64, error) { return nil, nil }
 func (m *mockStore) ListScopeRules(context.Context, int64) ([]tools.ScopeRule, error) {

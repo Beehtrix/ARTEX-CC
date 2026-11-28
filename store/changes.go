@@ -26,6 +26,16 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			SELECT 'asset', a.id, a.updated_at, a.created_at
 			FROM assets a
 			WHERE $2::bigint = ANY(a.task_ids)
+			UNION ALL
+			SELECT 'scope', ts.id, ts.updated_at, ts.created_at
+			FROM task_scope ts
+			WHERE ts.task_id = $2
+			UNION ALL
+			SELECT 'company_scope', cs.id, cs.updated_at, cs.created_at
+			FROM company_scope cs
+			WHERE cs.company_id IN (
+				SELECT company_id FROM task_scope WHERE task_id = $2 AND kind = 'company'
+				UNION SELECT company_id FROM tasks WHERE id = $2 AND company_id IS NOT NULL)
 		) c
 		WHERE (changed_at, kind, id) > ($3::timestamptz, $4::text, $5::bigint)
 		ORDER BY changed_at, kind, id
@@ -43,7 +53,7 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 		created time.Time
 	}
 	var keys []key
-	var nodeIDs, findingIDs, assetIDs []int64
+	var nodeIDs, findingIDs, assetIDs, scopeIDs, companyScopeIDs []int64
 	for rows.Next() {
 		var k key
 		if err := rows.Scan(&k.kind, &k.id, &k.at, &k.created); err != nil {
@@ -55,6 +65,10 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			findingIDs = append(findingIDs, k.id)
 		case "asset":
 			assetIDs = append(assetIDs, k.id)
+		case "scope":
+			scopeIDs = append(scopeIDs, k.id)
+		case "company_scope":
+			companyScopeIDs = append(companyScopeIDs, k.id)
 		default:
 			nodeIDs = append(nodeIDs, k.id)
 		}
@@ -78,6 +92,10 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 	if err != nil {
 		return nil, err
 	}
+	scope, err := s.changedScope(ctx, taskID, scopeIDs, companyScopeIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	out := make([]tools.Change, 0, len(keys))
 	for _, k := range keys {
@@ -87,6 +105,8 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			fields = findings[k.id]
 		case "asset":
 			fields = assets[k.id]
+		case "scope", "company_scope":
+			fields = scope[scopeKey{k.kind, k.id}]
 		default:
 			fields = nodes[k.id]
 		}
@@ -226,6 +246,50 @@ func (s *Store) changedAssets(ctx context.Context, ids []int64) (map[int64]map[s
 	for _, a := range assets {
 		t := assetToTools(a)
 		out[a.ID] = map[string]any{"id": t.ID, "type": t.Type, "label": t.Label, "data": t.Data}
+	}
+	return out, nil
+}
+
+type scopeKey struct {
+	kind string
+	id   int64
+}
+
+// changedScope returns the fields list_changes shows for task scope entries
+// and company scope lines: source and auto_approved show which ones an agent
+// added and which of those the auto-approve opt-in enforced unreviewed.
+func (s *Store) changedScope(ctx context.Context, taskID int64, scopeIDs, companyScopeIDs []int64) (map[scopeKey]map[string]any, error) {
+	out := map[scopeKey]map[string]any{}
+	if len(scopeIDs) == 0 && len(companyScopeIDs) == 0 {
+		return out, nil
+	}
+	entries, err := s.ListScopeEntries(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	want := map[scopeKey]bool{}
+	for _, id := range scopeIDs {
+		want[scopeKey{"scope", id}] = true
+	}
+	for _, id := range companyScopeIDs {
+		want[scopeKey{"company_scope", id}] = true
+	}
+	for _, e := range entries {
+		k := scopeKey{"scope", e.ID}
+		if e.Table == "company" {
+			k.kind = "company_scope"
+		}
+		if !want[k] {
+			continue
+		}
+		m := map[string]any{"id": e.ID, "kind": e.Kind, "value": e.Value, "source": e.Source, "pending": e.Pending}
+		if e.Company != "" {
+			m["company"] = e.Company
+		}
+		if e.AutoApproved {
+			m["auto_approved"] = true
+		}
+		out[k] = m
 	}
 	return out, nil
 }

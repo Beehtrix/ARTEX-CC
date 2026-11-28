@@ -21,7 +21,7 @@ type Store interface {
 	// Companies
 	ListCompanies(ctx context.Context) ([]Company, error)
 	GetOrCreateCompany(ctx context.Context, name, logo string) (int64, error)
-	AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, skipped, invalid int, errors []string, err error)
+	AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, pending, invalid int, errors []string, err error)
 
 	// Findings
 	AddFinding(ctx context.Context, f FindingInput) (findingID, nodeID int64, err error)
@@ -56,10 +56,13 @@ type Store interface {
 	ListConstraints(ctx context.Context, explorationID int64) ([]Constraint, error)
 
 	// Task scope
-	AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) error
+	AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (pending bool, err error)
 	ListTaskScope(ctx context.Context, taskID int64) ([]int64, error)
 	ListScopeRules(ctx context.Context, taskID int64) ([]ScopeRule, error)
 	IsInScope(ctx context.Context, taskID int64, target string) (bool, string, string, error)
+	ListScopeEntries(ctx context.Context, taskID int64) ([]ScopeEntry, error)
+	ApproveScopeEntry(ctx context.Context, taskID int64, table string, id int64) error
+	DeleteScopeEntry(ctx context.Context, taskID int64, table string, id int64) error
 
 	// Credentials
 	SaveCredential(ctx context.Context, taskID int64, cred CredentialInput) (int64, error)
@@ -195,6 +198,23 @@ type ScopeRule struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ScopeEntry is one row of a task's scope or of the scope of a company the
+// task covers, as the operator reviews it. Table is "task" or "company".
+type ScopeEntry struct {
+	ID      int64  `json:"id"`
+	Table   string `json:"table"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+	Company string `json:"company,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Pending bool   `json:"pending"`
+	// AutoApproved marks an agent entry the auto-approve opt-in enforced
+	// without the operator's approval.
+	AutoApproved bool      `json:"auto_approved,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
 // FindingInput holds the parameters for creating a finding.
 type FindingInput struct {
 	TaskID        int64   `json:"task_id"`
@@ -301,6 +321,10 @@ type ReopenResult struct {
 
 // ErrNodeNotFound means the node does not exist in the engagement.
 var ErrNodeNotFound = errors.New("node not found")
+
+// ErrScopeEntryNotFound means the scope entry is not part of the task's
+// scope or of the scope of a company the task names.
+var ErrScopeEntryNotFound = errors.New("scope entry not found")
 
 // ErrNotReopenable means the node is not a done or stopped intent or a met goal.
 var ErrNotReopenable = errors.New("only done or stopped intents and met goals can be reopened")

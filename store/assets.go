@@ -640,7 +640,7 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 				(ts.kind = 'cidr' AND try_inet(a.ip) <<= ts.net) OR
 				(ts.kind = 'company' AND a.company_id = ts.company_id)
 			)
-			WHERE ts.task_id = $1` + typeFilter + `
+			WHERE ts.task_id = $1 AND NOT ts.pending` + typeFilter + `
 		)
 		SELECT %s
 		FROM assets a

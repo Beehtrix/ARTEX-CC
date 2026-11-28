@@ -26,6 +26,9 @@ type EngagementConfig struct {
 	ExplorationID int64  `json:"exploration_id"`
 	Goal          string `json:"goal,omitempty"`
 	Description   string `json:"description,omitempty"`
+	// AgentScopeAutoApprove enforces an agent's scope widening at once
+	// instead of holding it for the operator's approval.
+	AgentScopeAutoApprove bool `json:"agent_scope_auto_approve,omitempty"`
 }
 
 func Default() Config {

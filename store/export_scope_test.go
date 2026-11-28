@@ -30,7 +30,7 @@ func TestExportImportScopeAndCompanies(t *testing.T) {
 		t.Fatalf("AddCompanyScope: invalid=%d errs=%v err=%v", invalid, errs, err)
 	}
 	for _, sc := range [][2]string{{"root_domain", root}, {"cidr", "192.168.77.0/24"}, {"company", companyName}} {
-		if err := s.AddTaskScope(ctx, taskID, sc[0], sc[1], "", "manual"); err != nil {
+		if _, err := s.AddTaskScope(ctx, taskID, sc[0], sc[1], "", "manual"); err != nil {
 			t.Fatalf("AddTaskScope(%s): %v", sc[0], err)
 		}
 	}

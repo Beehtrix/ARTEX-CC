@@ -589,10 +589,10 @@ func TestTaskScope(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "task-scope")
 
-	if err := s.AddTaskScope(ctx, taskID, "root_domain", "scope-test.example.com", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "scope-test.example.com", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope root_domain: %v", err)
 	}
-	if err := s.AddTaskScope(ctx, taskID, "ip", "10.10.10.1", "recon found it", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "ip", "10.10.10.1", "recon found it", "manual"); err != nil {
 		t.Fatalf("AddTaskScope ip: %v", err)
 	}
 
@@ -635,19 +635,19 @@ func TestTaskScopeValidation(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "task-scope-validate")
 
-	if err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", "agent"); err == nil {
 		t.Error("expected error for task_id=0")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "root_domain", "", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "", "", "agent"); err == nil {
 		t.Error("expected error for empty value")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "unknown_kind", "value", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "unknown_kind", "value", "", "agent"); err == nil {
 		t.Error("expected error for unknown kind")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "ip", "not-an-ip", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "ip", "not-an-ip", "", "agent"); err == nil {
 		t.Error("expected error for invalid IP")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "cidr", "not-a-cidr", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "cidr", "not-a-cidr", "", "agent"); err == nil {
 		t.Error("expected error for invalid CIDR")
 	}
 }
@@ -658,7 +658,7 @@ func TestDeleteTaskScope(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "delete-scope")
 
-	_ = s.AddTaskScope(ctx, taskID, "root_domain", "delete-me.example.com", "", "agent")
+	_, _ = s.AddTaskScope(ctx, taskID, "root_domain", "delete-me.example.com", "", "agent")
 	ids, _ := s.ListTaskScope(ctx, taskID)
 	if len(ids) < 1 {
 		t.Fatal("expected at least 1 scope entry")

@@ -27,17 +27,35 @@ type TaskScope struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) error {
+// taskScopeRestrictedSQL is true when task $1 already enforces a host scope.
+const taskScopeRestrictedSQL = `
+	EXISTS (SELECT 1 FROM task_scope WHERE task_id = $1 AND NOT pending
+		AND kind IN ('company','root_domain','subdomain','ip','cidr'))
+	OR EXISTS (SELECT 1 FROM tasks WHERE id = $1 AND company_id IS NOT NULL)`
+
+// companyScopeEnforcedSQL is true when company $1's host lines are part of
+// some task's enforced scope.
+const companyScopeEnforcedSQL = `
+	EXISTS (SELECT 1 FROM task_scope WHERE company_id = $1 AND kind = 'company' AND NOT pending)
+	OR EXISTS (SELECT 1 FROM tasks WHERE company_id = $1)`
+
+// AddTaskScope records a scope entry and reports whether it is pending. An
+// agent entry that would widen a task already restricted to a host scope is
+// pending: listed for the operator to approve, but not enforced, unless the
+// agent scope auto-approve opt-in is on, which enforces it at once and marks
+// it auto_approved. Entries from other sources take effect at once and
+// approve a matching pending one.
+func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (bool, error) {
 	if source == "" {
 		source = "agent"
 	}
 	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason}
 	if taskID <= 0 {
-		return fmt.Errorf("task_id is required")
+		return false, fmt.Errorf("task_id is required")
 	}
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return fmt.Errorf("value must not be empty")
+		return false, fmt.Errorf("value must not be empty")
 	}
 
 	switch kind {
@@ -46,17 +64,17 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		if id, err := strconv.ParseInt(value, 10, 64); err == nil {
 			err = s.QueryRowContext(ctx, `SELECT id FROM companies WHERE id = $1`, id).Scan(&companyID)
 			if err == sql.ErrNoRows {
-				return fmt.Errorf("company not found: %s", value)
+				return false, fmt.Errorf("company not found: %s", value)
 			} else if err != nil {
-				return err
+				return false, err
 			}
 		} else {
 			nkey := companyNKey(value)
 			err := s.QueryRowContext(ctx, `SELECT id FROM companies WHERE nkey = $1`, nkey).Scan(&companyID)
 			if err == sql.ErrNoRows {
-				return fmt.Errorf("company not found: %s", value)
+				return false, fmt.Errorf("company not found: %s", value)
 			} else if err != nil {
-				return err
+				return false, err
 			}
 		}
 		ts.CompanyID = &companyID
@@ -67,32 +85,32 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 			root = d
 		}
 		if root == "" || strings.Contains(d, "*") {
-			return fmt.Errorf("invalid root domain: %s", value)
+			return false, fmt.Errorf("invalid root domain: %s", value)
 		}
 		ts.Domain = root
 	case "subdomain":
 		d := DomainKey(stripHostPort(value))
 		if base := strings.TrimPrefix(d, "*."); base == "" || strings.Contains(base, "*") {
-			return fmt.Errorf("invalid subdomain: %s", value)
+			return false, fmt.Errorf("invalid subdomain: %s", value)
 		}
 		ts.Domain = d
 	case "ip":
 		cidr := ipToHostCIDR(stripHostPort(value))
 		if cidr == "" {
-			return fmt.Errorf("invalid IP address: %s", value)
+			return false, fmt.Errorf("invalid IP address: %s", value)
 		}
 		ts.Net = cidr
 		ts.Kind = "ip"
 	case "cidr":
 		_, _, err := net.ParseCIDR(strings.TrimSpace(value))
 		if err != nil {
-			return fmt.Errorf("invalid CIDR: %s", value)
+			return false, fmt.Errorf("invalid CIDR: %s", value)
 		}
 		ts.Net = strings.TrimSpace(value)
 	case "icp", "keyword":
 		ts.Value = value
 	default:
-		return fmt.Errorf("unknown scope kind: %s", kind)
+		return false, fmt.Errorf("unknown scope kind: %s", kind)
 	}
 
 	var domainVal, netVal, companyVal, valueVal any
@@ -109,13 +127,39 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		valueVal = ts.Value
 	}
 
-	_, err := s.ExecContext(ctx, `
-		INSERT INTO task_scope (task_id, kind, company_id, domain, net, value, source, reason)
-		VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''))
-		ON CONFLICT DO NOTHING`,
-		taskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Source, ts.Reason,
-	)
-	return err
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id = $1 FOR NO KEY UPDATE`, taskID).Scan(&taskID); err == sql.ErrNoRows {
+		return false, fmt.Errorf("task %d not found", taskID)
+	} else if err != nil {
+		return false, err
+	}
+	pending, autoApproved := false, false
+	if source == "agent" && ts.Kind != "icp" && ts.Kind != "keyword" {
+		if err := tx.QueryRowContext(ctx, `SELECT `+taskScopeRestrictedSQL, taskID).Scan(&pending); err != nil {
+			return false, err
+		}
+		if pending && s.agentScopeAutoApprove {
+			pending, autoApproved = false, true
+		}
+	}
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO task_scope (task_id, kind, company_id, domain, net, value, source, reason, pending, auto_approved)
+		VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''), $9, $10)
+		ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+		DO UPDATE SET pending = task_scope.pending AND EXCLUDED.pending,
+			auto_approved = EXCLUDED.source = 'agent'
+				AND (task_scope.auto_approved OR (task_scope.pending AND EXCLUDED.auto_approved)),
+			updated_at = CASE WHEN task_scope.pending AND NOT EXCLUDED.pending THEN now() ELSE task_scope.updated_at END
+		RETURNING pending`,
+		taskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Source, ts.Reason, pending, autoApproved,
+	).Scan(&pending); err != nil {
+		return false, err
+	}
+	return pending, tx.Commit()
 }
 
 func (s *Store) ListTaskScope(ctx context.Context, taskID int64) ([]int64, error) {
@@ -138,7 +182,7 @@ func (s *Store) ListTaskScope(ctx context.Context, taskID int64) ([]int64, error
 // scopeCompanyIDsSQL selects the companies whose company_scope applies to task
 // $1: every task_scope company entry plus the task's own company_id.
 const scopeCompanyIDsSQL = `
-	SELECT company_id FROM task_scope WHERE task_id = $1 AND kind = 'company'
+	SELECT company_id FROM task_scope WHERE task_id = $1 AND kind = 'company' AND NOT pending
 	UNION SELECT company_id FROM tasks WHERE id = $1 AND company_id IS NOT NULL`
 
 // ListScopeRules returns the task's own scope entries followed by the scope of
@@ -150,13 +194,13 @@ func (s *Store) ListScopeRules(ctx context.Context, taskID int64) ([]tools.Scope
 				COALESCE(ts.domain, ts.net::text, ts.value, c.name, '') AS value,
 				COALESCE(ts.reason, '') AS reason
 			FROM task_scope ts LEFT JOIN companies c ON c.id = ts.company_id
-			WHERE ts.task_id = $1
+			WHERE ts.task_id = $1 AND NOT ts.pending
 			UNION ALL
 			SELECT 1, cs.id, cs.kind,
 				COALESCE(cs.domain, cs.net::text, cs.value, cs.raw),
 				COALESCE(cs.reason, '')
 			FROM company_scope cs
-			WHERE cs.company_id IN (`+scopeCompanyIDsSQL+`)
+			WHERE NOT cs.pending AND cs.company_id IN (`+scopeCompanyIDsSQL+`)
 		) r ORDER BY src, id`, taskID)
 	if err != nil {
 		return nil, err
@@ -171,6 +215,83 @@ func (s *Store) ListScopeRules(ctx context.Context, taskID int64) ([]tools.Scope
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// taskCompaniesSQL selects every company task $1 names, including in pending
+// entries, so the operator sees the lines an approval would bring in.
+const taskCompaniesSQL = `
+	SELECT company_id FROM task_scope WHERE task_id = $1 AND kind = 'company'
+	UNION SELECT company_id FROM tasks WHERE id = $1 AND company_id IS NOT NULL`
+
+// ListScopeEntries returns the task's scope entries and the scope lines of
+// the companies it names, pending ones included.
+func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.ScopeEntry, error) {
+	rows, err := s.QueryContext(ctx, `
+		SELECT ts.id, 'task' AS tbl, ts.kind,
+			COALESCE(ts.domain, ts.net::text, ts.value, c.name, ''),
+			COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, ''), ts.pending, ts.auto_approved, ts.created_at
+		FROM task_scope ts LEFT JOIN companies c ON c.id = ts.company_id
+		WHERE ts.task_id = $1
+		UNION ALL
+		SELECT cs.id, 'company', cs.kind,
+			COALESCE(cs.domain, cs.net::text, cs.value, cs.raw),
+			c.name, 'agent', COALESCE(cs.reason, ''), cs.pending, cs.auto_approved, cs.created_at
+		FROM company_scope cs JOIN companies c ON c.id = cs.company_id
+		WHERE cs.company_id IN (`+taskCompaniesSQL+`)
+		ORDER BY tbl DESC, id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []tools.ScopeEntry{}
+	for rows.Next() {
+		var e tools.ScopeEntry
+		if err := rows.Scan(&e.ID, &e.Table, &e.Kind, &e.Value, &e.Company, &e.Source, &e.Reason, &e.Pending, &e.AutoApproved, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ApproveScopeEntry enforces a pending entry of the task's scope or of a
+// company the task names.
+func (s *Store) ApproveScopeEntry(ctx context.Context, taskID int64, table string, id int64) error {
+	var q string
+	switch table {
+	case "task":
+		q = `UPDATE task_scope SET pending = false, updated_at = now() WHERE task_id = $1 AND id = $2`
+	case "company":
+		q = `UPDATE company_scope SET pending = false, updated_at = now() WHERE id = $2 AND company_id IN (` + taskCompaniesSQL + `)`
+	default:
+		return fmt.Errorf("unknown scope table: %s", table)
+	}
+	return scopeRowAffected(s.ExecContext(ctx, q, taskID, id))
+}
+
+// DeleteScopeEntry removes an entry of the task's scope or of a company the
+// task names; for a pending entry this is how the operator declines it.
+func (s *Store) DeleteScopeEntry(ctx context.Context, taskID int64, table string, id int64) error {
+	var q string
+	switch table {
+	case "task":
+		q = `DELETE FROM task_scope WHERE task_id = $1 AND id = $2`
+	case "company":
+		q = `DELETE FROM company_scope WHERE id = $2 AND company_id IN (` + taskCompaniesSQL + `)`
+	default:
+		return fmt.Errorf("unknown scope table: %s", table)
+	}
+	return scopeRowAffected(s.ExecContext(ctx, q, taskID, id))
+}
+
+func scopeRowAffected(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return tools.ErrScopeEntryNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteTaskScope(id, taskID int64) error {
@@ -275,7 +396,7 @@ type scopeCheckRule struct {
 func (s *Store) loadTaskScopeRules(ctx context.Context, taskID int64) ([]scopeCheckRule, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT kind, COALESCE(domain,''), COALESCE(net::text,'')
-		FROM task_scope WHERE task_id = $1`, taskID)
+		FROM task_scope WHERE task_id = $1 AND NOT pending`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +418,7 @@ func (s *Store) loadTaskScopeRules(ctx context.Context, taskID int64) ([]scopeCh
 func (s *Store) loadCompanyScopeRules(ctx context.Context, taskID int64) ([]scopeCheckRule, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT kind, COALESCE(domain,''), COALESCE(net::text,'')
-		FROM company_scope WHERE company_id IN (`+scopeCompanyIDsSQL+`)`, taskID)
+		FROM company_scope WHERE NOT pending AND company_id IN (`+scopeCompanyIDsSQL+`)`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +445,7 @@ func (s *Store) companiesWithoutHostScope(ctx context.Context, taskID int64) ([]
 		WHERE c.id IN (`+scopeCompanyIDsSQL+`)
 		  AND NOT EXISTS (
 			SELECT 1 FROM company_scope cs
-			WHERE cs.company_id = c.id AND cs.kind IN ('domain','ip','cidr'))
+			WHERE cs.company_id = c.id AND NOT cs.pending AND cs.kind IN ('domain','ip','cidr'))
 		ORDER BY c.name`, taskID)
 	if err != nil {
 		return nil, err

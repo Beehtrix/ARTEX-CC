@@ -43,7 +43,7 @@ func TestIsInScopeTaskCompanyEntry(t *testing.T) {
 	name := fmt.Sprintf("scope-company-entry-%d", taskID)
 	addScopedCompany(t, s, name, "company-entry.example", "10.20.0.0/16", "acme keyword")
 
-	if err := s.AddTaskScope(ctx, taskID, "company", name, "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "company", name, "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope company: %v", err)
 	}
 
@@ -62,7 +62,7 @@ func TestIsInScopeTaskCompanyEntryWithoutScopeFailsClosed(t *testing.T) {
 	name := fmt.Sprintf("scope-company-empty-%d", taskID)
 	addScopedCompany(t, s, name, "only a keyword")
 
-	if err := s.AddTaskScope(ctx, taskID, "company", name, "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "company", name, "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope company: %v", err)
 	}
 
@@ -71,7 +71,7 @@ func TestIsInScopeTaskCompanyEntryWithoutScopeFailsClosed(t *testing.T) {
 		t.Errorf("reason %q should name the company and add_company_scope", reason)
 	}
 
-	if err := s.AddTaskScope(ctx, taskID, "root_domain", "company-empty-extra.example", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "company-empty-extra.example", "", "manual"); err != nil {
 		t.Fatalf("AddTaskScope root_domain: %v", err)
 	}
 	assertInScope(t, s, taskID, "www.company-empty-extra.example", true)
@@ -117,10 +117,10 @@ func TestListScopeRulesExpandsCompanyEntries(t *testing.T) {
 	name := fmt.Sprintf("scope-rules-company-%d", taskID)
 	addScopedCompany(t, s, name, "rules-company.example", "10.30.0.0/24")
 
-	if err := s.AddTaskScope(ctx, taskID, "root_domain", "rules-own.example", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "rules-own.example", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope root_domain: %v", err)
 	}
-	if err := s.AddTaskScope(ctx, taskID, "company", name, "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "company", name, "", "manual"); err != nil {
 		t.Fatalf("AddTaskScope company: %v", err)
 	}
 

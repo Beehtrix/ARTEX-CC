@@ -100,14 +100,26 @@ func TestGetOrCreateCompanyWhitespace(t *testing.T) {
 	}
 }
 
+// expectCompanyScopeTx expects the start of AddCompanyScope's transaction
+// for company 1, which enforced reports as part of a task's scope or not.
+func expectCompanyScopeTx(mock sqlmock.Sqlmock, enforced bool) {
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM companies WHERE id = \\$1 FOR NO KEY UPDATE").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	mock.ExpectQuery("SELECT\\s+EXISTS").
+		WillReturnRows(sqlmock.NewRows([]string{"enforced"}).AddRow(enforced))
+}
+
 func TestAddCompanyScopeDomain(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
+	expectCompanyScopeTx(mock, false)
 	mock.ExpectExec("INSERT INTO company_scope").
-		WithArgs(int64(1), "domain", "example.com", "example.com", "recon").
+		WithArgs(int64(1), "domain", "example.com", "example.com", "recon", false, false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	added, _, invalid, errs, err := s.AddCompanyScope(ctx, 1, []string{"example.com"}, "recon")
 	if err != nil {
@@ -129,9 +141,11 @@ func TestAddCompanyScopeIP(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
+	expectCompanyScopeTx(mock, false)
 	mock.ExpectExec("INSERT INTO company_scope").
-		WithArgs(int64(1), "ip", "10.0.0.1/32", "10.0.0.1", "recon").
+		WithArgs(int64(1), "ip", "10.0.0.1/32", "10.0.0.1", "recon", false, false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	added, _, invalid, _, err := s.AddCompanyScope(ctx, 1, []string{"10.0.0.1"}, "recon")
 	if err != nil {
@@ -150,9 +164,11 @@ func TestAddCompanyScopeCIDR(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
+	expectCompanyScopeTx(mock, false)
 	mock.ExpectExec("INSERT INTO company_scope").
-		WithArgs(int64(1), "cidr", "10.0.0.0/24", "10.0.0.0/24", "net").
+		WithArgs(int64(1), "cidr", "10.0.0.0/24", "10.0.0.0/24", "net", false, false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	added, _, _, _, err := s.AddCompanyScope(ctx, 1, []string{"10.0.0.0/24"}, "net")
 	if err != nil {
@@ -165,8 +181,10 @@ func TestAddCompanyScopeCIDR(t *testing.T) {
 
 func TestAddCompanyScopeSkipsEmptyLines(t *testing.T) {
 	t.Parallel()
-	s, _ := newRegexpMockStore(t)
+	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
+	expectCompanyScopeTx(mock, false)
+	mock.ExpectCommit()
 
 	added, _, _, _, err := s.AddCompanyScope(ctx, 1, []string{"", "  ", ""}, "test")
 	if err != nil {
@@ -182,9 +200,9 @@ func TestListCompanyScopeDB(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	now := time.Now()
-	rows := sqlmock.NewRows([]string{"id", "company_id", "kind", "domain", "net", "value", "raw", "reason", "created_at"}).
-		AddRow(int64(1), int64(5), "domain", "example.com", "", "", "example.com", "recon", now).
-		AddRow(int64(2), int64(5), "ip", "", "10.0.0.1/32", "", "10.0.0.1", "", now)
+	rows := sqlmock.NewRows([]string{"id", "company_id", "kind", "domain", "net", "value", "raw", "reason", "pending", "auto_approved", "created_at"}).
+		AddRow(int64(1), int64(5), "domain", "example.com", "", "", "example.com", "recon", false, false, now).
+		AddRow(int64(2), int64(5), "ip", "", "10.0.0.1/32", "", "10.0.0.1", "", false, false, now)
 
 	mock.ExpectQuery("SELECT .+ FROM company_scope").
 		WithArgs(int64(5)).

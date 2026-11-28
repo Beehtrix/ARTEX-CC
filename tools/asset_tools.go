@@ -226,7 +226,8 @@ func makeAddCompanyScope(store Store) Tool {
 		Category: CategoryAssets,
 		Description: "Add domains/IPs/CIDRs/ICP registrations/company keywords to a company's asset scope. " +
 			"Company names are unique: if the company doesn't exist it is created; if it exists it is reused.\n" +
-			"This alone does not change what is in scope. Once the company is added to a task with add_task_scope kind=company, its domain, IP and CIDR lines are enforced as part of that task's scope; ICP and keyword lines are recorded for attribution only.\n" +
+			"This alone does not change what is in scope. Once the company is added to a task with add_task_scope kind=company, its domain, IP and CIDR lines are enforced as part of that task's scope; ICP and keyword lines are recorded for attribution only. " +
+			"While the company is part of an enforced task scope, new domain, IP and CIDR lines are pending: they are not enforced until the operator approves them in the web UI (unless the operator turned on agent scope auto-approve), and pending counts them.\n" +
 			"scope is one entry per line; the system auto-recognizes: root domain / URL / single IP / CIDR range / ICP registration / company keyword.\n" +
 			"Always give reason explaining the attribution basis.",
 		Schema: obj(map[string]any{
@@ -253,15 +254,18 @@ func makeAddCompanyScope(store Store) Tool {
 				return errResult(err.Error()), nil
 			}
 			lines := splitLines(a.Scope)
-			added, skipped, invalid, errMsgs, err := store.AddCompanyScope(ctx, companyID, lines, a.Reason)
+			added, pending, invalid, errMsgs, err := store.AddCompanyScope(ctx, companyID, lines, a.Reason)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
 			out := map[string]any{
 				"company_id": companyID,
 				"added":      added,
-				"skipped":    skipped,
+				"pending":    pending,
 				"invalid":    invalid,
+			}
+			if pending > 0 {
+				out["note"] = pendingScopeNote
 			}
 			if len(errMsgs) > 0 {
 				out["errors"] = errMsgs
@@ -271,12 +275,15 @@ func makeAddCompanyScope(store Store) Tool {
 	}
 }
 
+const pendingScopeNote = "pending entries widen an enforced scope and wait for the operator to approve them in the web UI; until then they are not in scope"
+
 func makeAddTaskScope(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "add_task_scope",
 		Category: CategoryAssets,
 		Description: "Add entries to this task's scope. Scope is enforced: insert_assets, the enrich tools, traffic_replay and capture_command_output refuse targets outside it, and check_scope tests a target against it. " +
-			"Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first one restricts the task to what is listed and later ones widen it. " +
+			"Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first one restricts the task to what is listed. " +
+			"Once the task is restricted, a new company, root_domain, subdomain, ip or cidr entry from an agent is pending: it is not enforced until the operator approves it in the web UI, unless the operator turned on agent scope auto-approve for the engagement. Assets inside the approved scope, such as a subdomain of an approved root_domain, need no new entry: record them with insert_assets. " +
 			"A company entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything; add them with add_company_scope. " +
 			"Task scope is also the denominator of list_untested_assets, which counts a company entry's assets too. icp and keyword entries are not matched or counted; plugins receive every entry plus each company's scope lines.\n" +
 			"Supported kinds: company / root_domain / subdomain / ip / cidr / icp / keyword.\n" +
@@ -313,15 +320,24 @@ func makeAddTaskScope(store Store, taskID int64) Tool {
 			}
 			var added []map[string]any
 			errs := map[string]string{}
+			anyPending := false
 			for i, e := range items {
-				err := store.AddTaskScope(ctx, taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				pending, err := store.AddTaskScope(ctx, taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
 				if err != nil {
 					errs[fmt.Sprintf("%d", i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{"kind": e.Kind, "value": e.Value})
+				entry := map[string]any{"kind": e.Kind, "value": e.Value}
+				if pending {
+					entry["pending"] = true
+					anyPending = true
+				}
+				added = append(added, entry)
 			}
 			out := map[string]any{"added": added}
+			if anyPending {
+				out["note"] = pendingScopeNote
+			}
 			if len(errs) > 0 {
 				out["errors"] = errs
 			}

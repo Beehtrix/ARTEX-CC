@@ -36,6 +36,10 @@ const schemaMigrationLockKey int64 = 7337741001
 type Store struct {
 	*sql.DB
 	credentialKey []byte // 32-byte AES-256-GCM key; nil means plaintext
+
+	// agentScopeAutoApprove enforces an agent's scope widening at once,
+	// marked auto_approved, instead of holding it pending.
+	agentScopeAutoApprove bool
 }
 
 func extractHost(dsn string) string {
@@ -86,6 +90,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 func (s *Store) Close() error { return s.DB.Close() }
 
 func (s *Store) SetCredentialKey(key []byte) { s.credentialKey = key }
+
+func (s *Store) SetAgentScopeAutoApprove(on bool) { s.agentScopeAutoApprove = on }
 
 func (s *Store) CreateEngagement(ctx context.Context, goal, description string) (taskID int64, explorationID int64, err error) {
 	explorationID, err = s.CreateExploration(description, goal)
