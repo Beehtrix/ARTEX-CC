@@ -5,12 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -351,6 +354,36 @@ func TestShutdown_NilTraffic(t *testing.T) {
 	}
 	s := &store.Store{DB: db}
 	shutdown(nil, s, time.Second)
+}
+
+func TestOpenTraffic_AddressHeld(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	addr := held.Addr().String()
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), addr)
+	if err == nil {
+		tr.Close()
+		t.Fatal("openTraffic succeeded on a held address")
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("err = %v, want EADDRINUSE", err)
+	}
+	for _, want := range []string{"--proxy " + addr, "serve --stdio", "127.0.0.1:0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %q, want it to mention %q", err, want)
+		}
+	}
+}
+
+func TestOpenTraffic_FreeAddress(t *testing.T) {
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
 }
 
 // writeHealthText additional branches

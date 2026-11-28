@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -481,8 +482,7 @@ func cmdServe(args []string) {
 
 	var t *traffic.Traffic
 	if *proxyAddr != "" {
-		trafficDir := filepath.Join(*dataDir, "traffic")
-		t, err = traffic.Open(trafficDir, *proxyAddr)
+		t, err = openTraffic(filepath.Join(*dataDir, "traffic"), *proxyAddr)
 		if err != nil {
 			slog.Error("failed to open traffic proxy", "err", err)
 			os.Exit(1)
@@ -490,6 +490,7 @@ func cmdServe(args []string) {
 		go func() {
 			if err := t.Start(); err != nil && ctx.Err() == nil {
 				slog.Error("traffic proxy failed", "err", err)
+				os.Exit(1)
 			}
 		}()
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID)
@@ -636,6 +637,17 @@ func cmdServe(args []string) {
 	}
 
 	shutdown(t, s, time.Duration(*shutdownSecs)*time.Second)
+}
+
+// openTraffic opens the traffic store and checks that the proxy address is
+// free. Concurrent stdio sessions each spawn a serve with the same --proxy, and
+// a process whose proxy never bound must not register traffic tools for it.
+func openTraffic(dir, addr string) (*traffic.Traffic, error) {
+	t, err := traffic.Open(dir, addr)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return nil, fmt.Errorf("%w: another process already holds --proxy %s, often another serve --stdio session; give this session its own address, such as --proxy 127.0.0.1:0; its traffic tools still read the traffic store shared through --data", err, addr)
+	}
+	return t, err
 }
 
 func shutdown(t *traffic.Traffic, s *store.Store, timeout time.Duration) {
