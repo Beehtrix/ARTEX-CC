@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import type { SSEEvent } from '../useSSE'
 
@@ -12,7 +13,8 @@ vi.mock('../useSSE', () => ({
   },
 }))
 
-vi.mock('sonner', () => ({ toast: { warning: vi.fn(), info: vi.fn(), success: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { warning: vi.fn(), info: vi.fn(), success: vi.fn(), error: vi.fn() } }))
+const { toast } = await import('sonner')
 
 const { useSSERefresh } = await import('../useSSERefresh')
 const { useUnreadFindings, clearUnread } = await import('../useUnreadFindings')
@@ -21,18 +23,35 @@ function setup() {
   const client = new QueryClient()
   const spy = vi.spyOn(client, 'invalidateQueries')
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </QueryClientProvider>
   )
-  renderHook(() => useSSERefresh(), { wrapper })
+  const hook = renderHook(
+    () => {
+      useSSERefresh()
+      return useLocation()
+    },
+    { wrapper },
+  )
   const unread = renderHook(() => useUnreadFindings())
   const send = (type: string, data: unknown = null) => act(() => handler!({ type, data }))
   const invalidated = () => spy.mock.calls.map((c) => (c[0]!.queryKey as string[])[0])
-  return { spy, send, invalidated, unread }
+  const location = () => hook.result.current.pathname + hook.result.current.search
+  return { spy, send, invalidated, unread, location }
+}
+
+type ToastOptions = { description?: string; id?: string; duration?: number; action: { label: string; onClick: () => void } }
+
+function lastToast(fn: unknown): [string, ToastOptions] {
+  const calls = vi.mocked(fn as (m: string, o: ToastOptions) => void).mock.calls
+  return calls[calls.length - 1] as [string, ToastOptions]
 }
 
 beforeEach(() => {
   handler = undefined
   clearUnread()
+  vi.clearAllMocks()
 })
 
 describe('useSSERefresh', () => {
@@ -63,6 +82,48 @@ describe('useSSERefresh', () => {
     send('findings_changed', { count: 2 })
     expect(invalidated()).toContain('findings')
     expect(unread.result.current).toBe(0)
+  })
+
+  it('toasts released claims with a link to the conversation', () => {
+    const { send, invalidated, location } = setup()
+    send('claims_released', { holder: 'chat/abc', count: 2, reason: 'stuck', conversation_id: 'abc' })
+    expect(invalidated()).toContain('graph')
+    const [title, opts] = lastToast(toast.warning)
+    expect(title).toBe('Released 2 intent claims held by chat/abc')
+    expect(opts.description).toMatch(/stuck/)
+    act(() => opts.action.onClick())
+    expect(location()).toBe('/chat?c=abc')
+  })
+
+  it('links a session end release to the graph', () => {
+    const { send, location } = setup()
+    send('claims_released', { holder: 'h-0011aabbccdd', count: 1, reason: 'session_ended' })
+    const [title, opts] = lastToast(toast.warning)
+    expect(title).toBe('Released 1 intent claim held by h-0011aabbccdd')
+    expect(opts.description).toBe('its MCP session ended')
+    act(() => opts.action.onClick())
+    expect(location()).toBe('/graph')
+  })
+
+  it('keeps an unowned change toast up and links to its intent', () => {
+    const { send, invalidated, location } = setup()
+    send('change_unowned_over_threshold', {
+      change_id: 7,
+      target: '10.0.0.5',
+      resource: '/etc/sudoers',
+      intent_id: 41,
+      unowned: 'claim_lapsed',
+      unowned_since: '2026-11-28T11:49:00Z',
+      threshold_minutes: 10,
+    })
+    expect(invalidated()).toEqual(['engagement'])
+    const [title, opts] = lastToast(toast.error)
+    expect(title).toBe('Change #7 on 10.0.0.5 is unowned')
+    expect(opts.description).toMatch(/over 10 minutes/)
+    expect(opts.id).toBe('unowned-change-7')
+    expect(opts.duration).toBe(Infinity)
+    act(() => opts.action.onClick())
+    expect(location()).toBe('/graph?focus=41')
   })
 
   it('ignores unknown event types', () => {

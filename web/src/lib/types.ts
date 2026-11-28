@@ -21,6 +21,8 @@ export interface EngagementData {
   hints_active?: number
   agent_hints?: Hint[]
   agent_hints_active?: number
+  unrestored_target_changes?: UnrestoredChange[]
+  unowned_target_changes?: UnownedWarning
   stats?: {
     nodes: number
     findings: number
@@ -28,6 +30,43 @@ export interface EngagementData {
     intents_done: number
     intents_total: number
   }
+}
+
+export interface UnrestoredChange {
+  id: number
+  target: string
+  resource: string
+  kind: string
+  intent_id?: number
+  unowned?: string
+  unowned_since?: string
+}
+
+export interface UnownedWarning {
+  count: number
+  change_ids: number[]
+  over_threshold?: number[]
+  threshold_minutes: number
+  oldest_unowned_since?: string
+}
+
+// Operator alerts, as the claims_released and change_unowned_over_threshold
+// SSE events carry them.
+export interface ClaimsReleasedAlert {
+  holder: string
+  count: number
+  reason: 'exited' | 'stuck' | 'session_ended' | string
+  conversation_id?: string
+}
+
+export interface ChangeUnownedAlert {
+  change_id: number
+  target: string
+  resource: string
+  intent_id?: number
+  unowned: string
+  unowned_since: string
+  threshold_minutes: number
 }
 
 export interface IntentSummary {
