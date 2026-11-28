@@ -92,6 +92,7 @@
     "text": "VPN appliance is out of scope for exploitation, fingerprint only"
    }
   ],
+  "hints_active": 2,
   "open_intents": [
    {
     "asset_ids": [
@@ -1154,6 +1155,26 @@
    "id": 2,
    "kind": "allow",
    "text": "Testing window 09:00-18:00 UTC"
+  }
+ ],
+ "/api/hints": [
+  {
+   "id": 5,
+   "kind": "hint",
+   "state": "active",
+   "payload": {
+    "text": "Client says the API team reuses seasonal passwords for service accounts"
+   },
+   "origin": "human"
+  },
+  {
+   "id": 6,
+   "kind": "hint",
+   "state": "active",
+   "payload": {
+    "text": "VPN appliance is out of scope for exploitation, fingerprint only"
+   },
+   "origin": "human"
   }
  ],
  "/api/tasks": [

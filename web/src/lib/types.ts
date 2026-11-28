@@ -18,6 +18,7 @@ export interface EngagementData {
   coverage: Record<string, unknown>
   task_credentials: Record<string, unknown>[]
   hints: GraphNode[]
+  hints_active?: number
   stats?: {
     nodes: number
     findings: number

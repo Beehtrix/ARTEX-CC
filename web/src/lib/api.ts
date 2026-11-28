@@ -1,5 +1,5 @@
 import { AUTH_REQUIRED_EVENT } from './auth'
-import type { EngagementData, GraphData, ReopenResult, Finding, FindingDetail, Asset, TrafficPage, TrafficDetail, Activity, CoverageStats, CoverageGaps, Credential, Constraint } from './types'
+import type { EngagementData, GraphData, GraphNode, ReopenResult, Finding, FindingDetail, Asset, TrafficPage, TrafficDetail, Activity, CoverageStats, CoverageGaps, Credential, Constraint } from './types'
 
 export type { Asset } from './types'
 
@@ -42,6 +42,23 @@ export async function reopenNode(id: number, reason: string): Promise<ReopenResu
     throw new Error(body?.error ?? `${res.status} ${res.statusText}`)
   }
   return res.json()
+}
+
+export function getHints() {
+  return fetchJSON<GraphNode[]>(`${BASE}/hints`)
+}
+
+export async function reactivateHint(id: number, reason: string): Promise<void> {
+  const res = await fetch(`${BASE}/hints/${id}/reactivate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  })
+  notifyUnauthorized(res)
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(body?.error ?? `${res.status} ${res.statusText}`)
+  }
 }
 
 export function getFindings() {

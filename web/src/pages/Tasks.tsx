@@ -1,15 +1,18 @@
 import { lazy, Suspense, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Crosshair, Layers, Server, Shield, Target } from 'lucide-react'
+import { Crosshair, Layers, RotateCcw, Server, Shield, Target } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, severityVariant } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog'
 import { Input } from '../components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
+import { Textarea } from '../components/ui/textarea'
 import { StatusBadge } from '../components/StatusBadge'
-import { getActivity, getEngagement } from '../lib/api'
+import { getActivity, getEngagement, getHints, reactivateHint } from '../lib/api'
+import { timeAgo } from '../lib/format'
 import type { GraphNode } from '../lib/types'
 
 const Findings = lazy(() => import('./Findings'))
@@ -173,20 +176,95 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
   )
 }
 
-function HintsTab() {
+function hintExpired(h: GraphNode): boolean {
+  const at = h.payload?.expires_at
+  return typeof at === 'string' && Date.parse(at) <= Date.now()
+}
+
+function ReactivateHintDialog({ hint, onOpenChange }: { hint: GraphNode | null; onOpenChange: (open: boolean) => void }) {
+  const qc = useQueryClient()
+  const [reason, setReason] = useState('')
+  const reactivate = useMutation({
+    mutationFn: ({ id, r }: { id: number; r: string }) => reactivateHint(id, r),
+    onSuccess: (_, { id }) => {
+      for (const key of ['hints', 'engagement', 'graph']) qc.invalidateQueries({ queryKey: [key] })
+      toast.success(`Hint #${id} is active again`)
+      setReason('')
+      onOpenChange(false)
+    },
+    onError: (err: Error) => toast.error(`Failed to reactivate: ${err.message}`),
+  })
+
+  return (
+    <Dialog open={hint !== null} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (hint) reactivate.mutate({ id: hint.id, r: reason.trim() })
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Reactivate hint #{hint?.id}?</DialogTitle>
+            <DialogDescription>
+              The hint goes back into graph_overview for agents to act on, with no expiry. Who consumed it moves into its history.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            autoFocus
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Why it still applies (optional)"
+            aria-label="Reason"
+          />
+          <DialogFooter>
+            <Button type="submit" disabled={reactivate.isPending}>
+              Reactivate
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function HintStatus({ hint }: { hint: GraphNode }) {
+  const p = hint.payload ?? {}
+  if (hint.state === 'consumed') {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Consumed by <span className="font-mono">{String(p.consumed_by ?? 'unknown')}</span>
+        {typeof p.consumed_at === 'string' && <span title={p.consumed_at}> {timeAgo(p.consumed_at)}</span>}
+        {typeof p.consume_note === 'string' && p.consume_note && <>: {p.consume_note}</>}
+      </p>
+    )
+  }
+  if (typeof p.expires_at === 'string') {
+    return (
+      <p className="text-xs text-muted-foreground" title={p.expires_at}>
+        {hintExpired(hint) ? 'Expired' : 'Expires'} {new Date(p.expires_at).toLocaleString()}
+      </p>
+    )
+  }
+  return null
+}
+
+export function HintsTab() {
   const qc = useQueryClient()
   const [text, setText] = useState('')
-  const engagement = useQuery({ queryKey: ['engagement'], queryFn: getEngagement, refetchInterval: 10_000 })
+  const [reactivating, setReactivating] = useState<GraphNode | null>(null)
+  const hintsQuery = useQuery({ queryKey: ['hints'], queryFn: getHints, refetchInterval: 10_000 })
   const add = useMutation({
     mutationFn: addHint,
     onSuccess: () => {
       setText('')
-      qc.invalidateQueries({ queryKey: ['engagement'] })
+      for (const key of ['hints', 'engagement']) qc.invalidateQueries({ queryKey: [key] })
       toast.success('Hint added')
     },
     onError: (err: Error) => toast.error(`Failed to add hint: ${err.message}`),
   })
-  const hints = engagement.data?.hints ?? []
+  const hints = hintsQuery.data ?? []
 
   return (
     <div className="space-y-4">
@@ -209,16 +287,31 @@ function HintsTab() {
             <p className="text-sm text-muted-foreground">No hints yet.</p>
           ) : (
             <ul className="divide-y divide-border">
-              {hints.map((h) => (
-                <li key={h.id} className="flex items-start justify-between gap-3 py-2 text-sm">
-                  <span className="min-w-0 text-foreground">{hintText(h)}</span>
-                  <StatusBadge domain="node" value={h.state} dot />
-                </li>
-              ))}
+              {hints.map((h) => {
+                const expired = h.state === 'active' && hintExpired(h)
+                return (
+                  <li key={h.id} className="flex items-start justify-between gap-3 py-2 text-sm">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className={h.state === 'active' && !expired ? 'text-foreground' : 'text-muted-foreground'}>{hintText(h)}</p>
+                      <HintStatus hint={h} />
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <StatusBadge domain="node" value={expired ? 'expired' : h.state} dot />
+                      {(h.state === 'consumed' || expired) && (
+                        <Button variant="outline" size="sm" onClick={() => setReactivating(h)}>
+                          <RotateCcw />
+                          Reactivate
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </CardContent>
       </Card>
+      <ReactivateHintDialog key={reactivating?.id} hint={reactivating} onOpenChange={(open) => !open && setReactivating(null)} />
     </div>
   )
 }
