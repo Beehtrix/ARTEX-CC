@@ -25,6 +25,7 @@ func TestChangeEvent(t *testing.T) {
 		"start_intent":           eventGraphChanged,
 		"complete_intent":        eventGraphChanged,
 		"cancel_intent":          eventGraphChanged,
+		"release_intent":         eventGraphChanged,
 		"traffic_replay":         eventTrafficChanged,
 		"traffic_clear":          eventTrafficChanged,
 		"add_company_scope":      eventStoreChanged,

@@ -2402,6 +2402,33 @@
    }
   },
   {
+   "name": "release_intent",
+   "description": "Hand a running intent you hold back to open, with a note for whoever claims it next. Call this when you must stop before finishing (usage limit, context running out, the user stops you, shutdown) instead of cancelling it, which ends it for good, or leaving the claim to lapse, which blocks the intent until the lease runs out and reopens it with no note. The note should say what you did, what is left and where you stopped; the next start_intent prints it as resume_note, and graph_overview and list_changes show it until the intent is completed or cancelled. Refused unless you hold the intent's live claim, with the same owner if you claimed with one. Target changes you recorded and did not restore pass to the next claimant of the intent, which inherits them.",
+   "read_only": false,
+   "category": "graph",
+   "schema": {
+    "properties": {
+     "node_id": {
+      "description": "intent node id",
+      "type": "integer"
+     },
+     "note": {
+      "description": "resume note for the next claimant: what is done, what is left, where you stopped (at most 2000 characters)",
+      "type": "string"
+     },
+     "owner": {
+      "description": "the owner you passed to start_intent, if you claimed with one",
+      "type": "string"
+     }
+    },
+    "required": [
+     "node_id",
+     "note"
+    ],
+    "type": "object"
+   }
+  },
+  {
    "name": "list_changes",
    "description": "What changed since you last looked: new or updated findings, facts, intents (with state and claim holder), goals, hints and assets, oldest first. Pass since as the changes_cursor from graph_overview, the cursor from your previous list_changes call, or an RFC 3339 timestamp. Also returns unrestored_target_changes, changes to targets that nobody has restored yet (see record_target_change), unowned_target_changes, the ids of those with no live owner, and session, your own holder label as it appears in claimed_by, and my_claims, the intents you hold with their expiry; renew one by calling start_intent again. Pass the same owner you pass to start_intent, if any; without a session or owner, session and my_claims are replaced by claims_error. When several agents share an engagement, poll this instead of re-reading graph_overview.",
    "read_only": true,

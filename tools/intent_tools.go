@@ -7,12 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func RegisterIntentTools(reg *Registry, store Store, explorationID int64) {
 	reg.Register(makeStartIntent(store, explorationID))
 	reg.Register(makeCompleteIntent(store, explorationID))
 	reg.Register(makeCancelIntent(store, explorationID))
+	reg.Register(makeReleaseIntent(store, explorationID))
 }
 
 func makeStartIntent(store Store, explorationID int64) Tool {
@@ -81,6 +83,9 @@ func makeStartIntent(store Store, explorationID int64) Tool {
 			extra := map[string]any{}
 			if reason, _ := node.Payload["reopen_reason"].(string); reason != "" {
 				extra["reopen_reason"] = reason
+			}
+			if note, _ := node.Payload["resume_note"].(string); note != "" && !claim.Renewed {
+				extra["resume_note"] = note
 			}
 			if !claim.Renewed && claim.PreviousOwner != claim.Owner {
 				inheritChanges(ctx, store, explorationID, id, claim.PreviousOwner, extra)
@@ -221,7 +226,7 @@ func makeCompleteIntent(store Store, explorationID int64) Tool {
 			}
 
 			merge := map[string]any{"completed_by": OwnerLabel(holder)}
-			clearReopenFields(merge)
+			clearHandoffFields(merge)
 			if result := strings.TrimSpace(a.Result); result != "" {
 				merge["result"] = result
 			}
@@ -285,7 +290,7 @@ func makeCancelIntent(store Store, explorationID int64) Tool {
 			}
 
 			merge := map[string]any{"cancelled_by": OwnerLabel(holder)}
-			clearReopenFields(merge)
+			clearHandoffFields(merge)
 			if reason := strings.TrimSpace(a.Reason); reason != "" {
 				merge["cancel_reason"] = reason
 			}
@@ -298,20 +303,72 @@ func makeCancelIntent(store Store, explorationID int64) Tool {
 	}
 }
 
+// maxResumeNote caps release_intent's note, like the web UI's reopen reason.
+const maxResumeNote = 2000
+
+func makeReleaseIntent(store Store, explorationID int64) Tool {
+	return Tool{
+		Name:     "release_intent",
+		Category: CategoryExploration,
+		Description: "Hand a running intent you hold back to open, with a note for whoever claims it next. " +
+			"Call this when you must stop before finishing (usage limit, context running out, the user stops you, shutdown) instead of cancelling it, which ends it for good, or leaving the claim to lapse, which blocks the intent until the lease runs out and reopens it with no note. " +
+			"The note should say what you did, what is left and where you stopped; the next start_intent prints it as resume_note, and graph_overview and list_changes show it until the intent is completed or cancelled. " +
+			"Refused unless you hold the intent's live claim, with the same owner if you claimed with one. " +
+			"Target changes you recorded and did not restore pass to the next claimant of the intent, which inherits them.",
+		Schema: obj(map[string]any{
+			"node_id": intp("intent node id"),
+			"note":    str(fmt.Sprintf("resume note for the next claimant: what is done, what is left, where you stopped (at most %d characters)", maxResumeNote)),
+			"owner":   str("the owner you passed to start_intent, if you claimed with one"),
+		}, "node_id", "note"),
+		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			var a struct {
+				NodeID json.RawMessage `json:"node_id"`
+				Note   string          `json:"note"`
+				Owner  string          `json:"owner"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return errResult("invalid input: " + err.Error()), nil
+			}
+			id := pid(a.NodeID)
+			if id <= 0 {
+				return errResult("node_id is required"), nil
+			}
+			note := strings.TrimSpace(a.Note)
+			if note == "" {
+				return errResult("note is required: say what is done, what is left and where you stopped"), nil
+			}
+			if utf8.RuneCountInString(note) > maxResumeNote {
+				return errResult(fmt.Sprintf("note is longer than %d characters", maxResumeNote)), nil
+			}
+			holder, err := ClaimOwner(ctx, a.Owner)
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+			if err := store.ReleaseIntent(ctx, explorationID, id, holder, OwnerLabel(holder), note); err != nil {
+				return errResult(err.Error()), nil
+			}
+			msg := fmt.Sprintf("intent %d released; it is open again and its next claimant sees your note", id)
+			return textResult(msg + releasedWithChangesNote(ctx, store, explorationID, id)), nil
+		},
+	}
+}
+
+// releasedWithChangesNote tells the releaser which unrestored changes now
+// wait, unowned, for the intent's next claimant.
+func releasedWithChangesNote(ctx context.Context, store Store, explorationID, intentID int64) string {
+	ids := unrestoredChangeIDs(ctx, store, explorationID, intentID)
+	if len(ids) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nIts %d unrestored target change(s) (%s) have no live owner until the intent is claimed again; the next claimant inherits them.",
+		len(ids), changeIDList(ids))
+}
+
 // closedWithChangesWarning is said once, to whoever closes an intent with
 // unrestored changes. Nothing depends on it being heeded: the changes stay
 // in unowned_target_changes and the report until they are restored.
 func closedWithChangesWarning(ctx context.Context, store Store, explorationID, intentID int64) string {
-	live, err := store.ListTargetChanges(ctx, explorationID, true)
-	if err != nil {
-		return ""
-	}
-	var ids []int64
-	for _, c := range live {
-		if c.IntentID == intentID {
-			ids = append(ids, c.ID)
-		}
-	}
+	ids := unrestoredChangeIDs(ctx, store, explorationID, intentID)
 	if len(ids) == 0 {
 		return ""
 	}
@@ -321,10 +378,26 @@ func closedWithChangesWarning(ctx context.Context, store Store, explorationID, i
 		intentID, len(ids), changeIDList(ids))
 }
 
-// clearReopenFields drops the reason a reopened intent carries for its next
-// worker; the reopen history entry keeps it.
-func clearReopenFields(merge map[string]any) {
-	for _, k := range []string{"reopened_by", "reopen_reason", "reopened_at", "closed_at"} {
+// unrestoredChangeIDs lists the intent's unrestored target changes, or none
+// when they cannot be read.
+func unrestoredChangeIDs(ctx context.Context, store Store, explorationID, intentID int64) []int64 {
+	live, err := store.ListTargetChanges(ctx, explorationID, true)
+	if err != nil {
+		return nil
+	}
+	var ids []int64
+	for _, c := range live {
+		if c.IntentID == intentID {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids
+}
+
+// clearHandoffFields drops the reopen reason and resume note an intent
+// carries for its next worker; their history entries keep them.
+func clearHandoffFields(merge map[string]any) {
+	for _, k := range []string{"reopened_by", "reopen_reason", "reopened_at", "closed_at", "resume_note", "released_by", "released_at"} {
 		merge[k] = nil
 	}
 }
@@ -333,7 +406,7 @@ func identityRequiredDesc() string {
 	if !RequireIdentity {
 		return ""
 	}
-	return " This server requires a verified X-Artex-Identity header for claims; without one, start_intent, complete_intent, cancel_intent and ack_hint are refused."
+	return " This server requires a verified X-Artex-Identity header for claims; without one, start_intent, complete_intent, cancel_intent, release_intent and ack_hint are refused."
 }
 
 // claimToClose takes the claim on an open or running intent before it is

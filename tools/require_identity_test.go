@@ -82,6 +82,10 @@ func TestClaimToolsRequireIdentity(t *testing.T) {
 			t.Errorf("%s on %d with session and owner = %q, want ErrIdentityRequired", c.tool, c.id, r.Content)
 		}
 	}
+	release, _ := reg.Lookup("release_intent")
+	if r, _ := release.Run(testSessionCtx, json.RawMessage(`{"node_id": 12, "note": "n", "owner": "f00d"}`)); !r.IsError || r.Content != ErrIdentityRequired.Error() {
+		t.Errorf("release_intent with session and owner = %q, want ErrIdentityRequired", r.Content)
+	}
 	if ms.nodes[10].State != "open" || ms.nodes[11].State != "open" || ms.nodes[12].State != "running" || len(ms.claims) != 0 {
 		t.Fatalf("refused calls changed state: %s %s %s, claims %v", ms.nodes[10].State, ms.nodes[11].State, ms.nodes[12].State, ms.claims)
 	}
