@@ -163,8 +163,20 @@ func (m *mockStore) ListConstraints(_ context.Context, _ int64) ([]Constraint, e
 	return nil, nil
 }
 
-func (m *mockStore) AddTaskScope(_ context.Context, _ int64, _, _, _, _ string) error {
+func (m *mockStore) ListScopeEntries(_ context.Context, _ int64) ([]ScopeEntry, error) {
+	return nil, nil
+}
+
+func (m *mockStore) ApproveScopeEntry(_ context.Context, _ int64, _ string, _ int64) error {
 	return nil
+}
+
+func (m *mockStore) DeleteScopeEntry(_ context.Context, _ int64, _ string, _ int64) error {
+	return nil
+}
+
+func (m *mockStore) AddTaskScope(_ context.Context, _ int64, _, _, _, _ string) (bool, error) {
+	return false, nil
 }
 
 func (m *mockStore) ListTaskScope(_ context.Context, _ int64) ([]int64, error) {

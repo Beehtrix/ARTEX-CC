@@ -432,7 +432,7 @@ func (s *Store) exportCoverage(ctx context.Context, taskID int64) ([]map[string]
 func (s *Store) exportScope(ctx context.Context, taskID int64) ([]map[string]any, error) {
 	rows, err := s.QueryContext(ctx,
 		`SELECT ts.kind, COALESCE(ts.domain, ''), COALESCE(ts.net::text, ''), COALESCE(ts.value, ''),
-			ts.company_id, COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, '')
+			ts.company_id, COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, ''), ts.pending
 		 FROM task_scope ts LEFT JOIN companies c ON c.id = ts.company_id
 		 WHERE ts.task_id = $1 ORDER BY ts.id`, taskID)
 	if err != nil {
@@ -444,10 +444,14 @@ func (s *Store) exportScope(ctx context.Context, taskID int64) ([]map[string]any
 	for rows.Next() {
 		var kind, domain, netStr, value, companyName, source, reason string
 		var companyID sql.NullInt64
-		if err := rows.Scan(&kind, &domain, &netStr, &value, &companyID, &companyName, &source, &reason); err != nil {
+		var pending bool
+		if err := rows.Scan(&kind, &domain, &netStr, &value, &companyID, &companyName, &source, &reason, &pending); err != nil {
 			return nil, err
 		}
 		m := map[string]any{"kind": kind, "source": source}
+		if pending {
+			m["pending"] = true
+		}
 		if domain != "" {
 			m["value"] = domain
 		} else if netStr != "" {
@@ -516,6 +520,9 @@ func (s *Store) exportCompanies(ctx context.Context, taskID int64) ([]map[string
 			if r.Reason != "" {
 				line["reason"] = r.Reason
 			}
+			if r.Pending {
+				line["pending"] = true
+			}
 			scope = append(scope, line)
 		}
 		if len(scope) > 0 {
@@ -563,6 +570,10 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		if oldID > 0 {
 			companyIDMap[oldID] = newID
 		}
+		var enforced bool
+		if err := tx.QueryRowContext(ctx, `SELECT `+companyScopeEnforcedSQL, newID).Scan(&enforced); err != nil {
+			return 0, 0, fmt.Errorf("import company %q: %w", name, err)
+		}
 		lines, _ := c["scope"].([]any)
 		for _, l := range lines {
 			line, _ := l.(map[string]any)
@@ -572,20 +583,23 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			if raw == "" {
 				raw = value
 			}
+			pending, _ := line["pending"].(bool)
 			var domainVal, netVal, valueVal any
 			switch kind {
 			case "domain":
 				domainVal = value
+				pending = pending || enforced
 			case "ip", "cidr":
 				netVal = value
+				pending = pending || enforced
 			default:
 				valueVal = value
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO company_scope(company_id, kind, domain, net, value, raw, reason)
-				 VALUES ($1, $2, $3, $4::cidr, $5, $6, NULLIF($7, ''))
+				`INSERT INTO company_scope(company_id, kind, domain, net, value, raw, reason, pending)
+				 VALUES ($1, $2, $3, $4::cidr, $5, $6, NULLIF($7, ''), $8)
 				 ON CONFLICT DO NOTHING`,
-				newID, kind, domainVal, netVal, valueVal, raw, exportMapString(line, "reason"),
+				newID, kind, domainVal, netVal, valueVal, raw, exportMapString(line, "reason"), pending,
 			); err != nil {
 				return 0, 0, fmt.Errorf("import company %q scope %q: %w", name, raw, err)
 			}
@@ -837,6 +851,7 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		value := exportMapString(sc, "value")
 		source := exportMapString(sc, "source")
 		reason := exportMapString(sc, "reason")
+		pending, _ := sc["pending"].(bool)
 		if kind == "" || value == "" {
 			continue
 		}
@@ -856,10 +871,10 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			valueVal = value
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason)
-			 VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''))
+			`INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, pending)
+			 VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''), $9)
 			 ON CONFLICT DO NOTHING`,
-			taskID, kind, companyVal, domainVal, netVal, valueVal, source, reason,
+			taskID, kind, companyVal, domainVal, netVal, valueVal, source, reason, pending,
 		); err != nil {
 			return 0, 0, fmt.Errorf("import scope: %w", err)
 		}

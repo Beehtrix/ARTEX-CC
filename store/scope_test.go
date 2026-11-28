@@ -369,49 +369,49 @@ func TestAddTaskScopeValidation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("zero task_id", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 0, "keyword", "test", "", "")
+		_, err := s.AddTaskScope(ctx, 0, "keyword", "test", "", "")
 		if err == nil || !strings.Contains(err.Error(), "task_id") {
 			t.Errorf("want task_id error, got %v", err)
 		}
 	})
 
 	t.Run("empty value", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "keyword", "", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "keyword", "", "", "")
 		if err == nil || !strings.Contains(err.Error(), "value must not be empty") {
 			t.Errorf("want empty value error, got %v", err)
 		}
 	})
 
 	t.Run("unknown kind", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "bogus", "test", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "bogus", "test", "", "")
 		if err == nil || !strings.Contains(err.Error(), "unknown scope kind") {
 			t.Errorf("want unknown kind error, got %v", err)
 		}
 	})
 
 	t.Run("invalid IP", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid IP") {
 			t.Errorf("want invalid IP error, got %v", err)
 		}
 	})
 
 	t.Run("invalid CIDR", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "cidr", "not-a-cidr", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "cidr", "not-a-cidr", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid CIDR") {
 			t.Errorf("want invalid CIDR error, got %v", err)
 		}
 	})
 
 	t.Run("invalid subdomain dot only", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "subdomain", ".", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "subdomain", ".", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid subdomain") {
 			t.Errorf("want invalid subdomain error, got %v", err)
 		}
 	})
 
 	t.Run("wildcard root domain", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "root_domain", "*.example.com", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "root_domain", "*.example.com", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid root domain") {
 			t.Errorf("want invalid root domain error, got %v", err)
 		}
@@ -419,7 +419,7 @@ func TestAddTaskScopeValidation(t *testing.T) {
 
 	t.Run("invalid wildcard subdomain", func(t *testing.T) {
 		for _, v := range []string{"*", "*.", "api.*.example.com", "*.*.example.com"} {
-			err := s.AddTaskScope(ctx, 1, "subdomain", v, "", "")
+			_, err := s.AddTaskScope(ctx, 1, "subdomain", v, "", "")
 			if err == nil || !strings.Contains(err.Error(), "invalid subdomain") {
 				t.Errorf("%q: want invalid subdomain error, got %v", v, err)
 			}
@@ -427,7 +427,7 @@ func TestAddTaskScopeValidation(t *testing.T) {
 	})
 
 	t.Run("default source is agent", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid IP") {
 			t.Errorf("want invalid IP error, got %v", err)
 		}

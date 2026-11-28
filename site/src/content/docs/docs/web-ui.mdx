@@ -106,6 +106,12 @@ When several agents work one engagement, the Dashboard's Active Intents card sho
 
 The chat header shows a conversation's health from `claude`'s stream-json output: a usage meter for the subscription windows, and badges for a usage or rate limit, API retries, a turn that stopped on an error, a refusal, and a model other than the one requested. A turn that hits the usage limit marks the conversation **limited** until the next message is sent. A limited conversation, or one whose last three turns ended in errors, drops its intent claims at once, as one whose `claude` process exits does, so other agents can take its intents over without waiting out the lease. Its process keeps running, and sending another message lets it claim again.
 
+## Scope
+
+The **Scope** tab on the Tasks page lists the engagement's scope entries and the domain, IP and CIDR lines of each company the scope names, with who added them and why. You can add entries there directly; they take effect at once.
+
+An agent can set the first host scope of an engagement with `add_task_scope`, since that only narrows an engagement that otherwise allows every target. Once the scope is restricted, a new `company`, `root_domain`, `subdomain`, `ip` or `cidr` entry from an agent, and new domain, IP or CIDR lines `add_company_scope` (or `import_engagement`) adds to a company the scope already covers, are listed under **Pending approval** and are not enforced. **Approve** enforces one, **Decline** deletes it. Assets inside the approved scope, such as a subdomain of an approved root domain, need no new entry. The UI calls `GET /api/scope`, `POST /api/scope` with `{"kind", "value", "reason"}`, `POST /api/scope/{task|company}/{id}/approve` and `DELETE /api/scope/{task|company}/{id}`.
+
 Besides the engagement views, the UI includes:
 
 - **Chat** with a Claude subprocess runner (uses the `claude` CLI, see `--claude-bin`), with agents and presets.

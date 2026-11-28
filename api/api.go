@@ -93,6 +93,7 @@ func (a *API) Handler() http.Handler {
 	a.registerCredentialsRoutes(mux)
 	a.registerConstraintsRoutes(mux)
 	a.registerHintsRoutes(mux)
+	a.registerScopeRoutes(mux)
 	a.registerEventsRoutes(mux)
 	a.registerLogsRoutes(mux)
 	a.registerTasksRoutes(mux)

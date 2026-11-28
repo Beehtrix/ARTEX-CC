@@ -1,9 +1,9 @@
 {
   "ack_hint": "`\"hint <id> consumed by <holder label>\"`. The holder label is your identity name or the hashed label of your session, or `agent` without either. Fails when the hint was already consumed, naming who consumed it and when.",
-  "add_company_scope": "`{company_id, added, skipped, invalid, errors?}`.",
+  "add_company_scope": "`{company_id, added, pending, invalid, errors?, note?}`. `pending` counts new domain, IP and CIDR lines that wait for operator approval because the company is already part of an enforced task scope; `note` is present when it is above 0.",
   "add_hint": "Single mode: `\"hint created: <id>\"`. Batch mode: `{ids: [...], errors?: {...}}`; `ids` holds 0 for a failed item and `errors` is keyed by item index.",
   "add_intent": "Batch mode: `{ids: [...], errors?, skipped?: [{index, summary, existing_id, existing_state}], open_intents?: [{id, summary, priority}], note?}`; `ids` holds 0 for an intent skipped as a duplicate of an open or running one. Single mode: `\"intent created: <id>\"`, or the batch shape when the intent was skipped or other unclaimed open intents exist.",
-  "add_task_scope": "`{added: [{kind, value}, ...], errors?: {...}}`; `errors` is keyed by entry index.",
+  "add_task_scope": "`{added: [{kind, value, pending?}, ...], errors?: {...}, note?}`; `errors` is keyed by entry index. An entry with `pending: true` widens an already restricted scope and is not enforced until the operator approves it in the web UI; `note` says so.",
   "bind_finding_traffic": "`\"traffic <id> bound to finding <id> as <role>\"`.",
   "cancel_intent": "`\"intent <id> cancelled\"`. The intent records the canceller's holder label as `cancelled_by`. When the intent still has unrestored target changes, a `WARNING` line follows naming them; they stay in `unowned_target_changes` until restored. Errors with the holder label and expiry if another session has a live claim on the intent.",
   "capture_command_output": "`{evidence_id, exit_code, output_preview}`.",

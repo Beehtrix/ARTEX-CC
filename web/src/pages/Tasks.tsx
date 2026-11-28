@@ -11,6 +11,8 @@ import { Input } from '../components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Textarea } from '../components/ui/textarea'
 import { StatusBadge } from '../components/StatusBadge'
+import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
+import { addScope, approveScope, deleteScope, getScope, SCOPE_KINDS, type ScopeEntry } from '../lib/api/scope'
 import { getActivity, getEngagement, getHints, reactivateHint } from '../lib/api'
 import { timeAgo } from '../lib/format'
 import type { GraphNode, Hint } from '../lib/types'
@@ -323,6 +325,114 @@ export function HintsTab() {
   )
 }
 
+function ScopeTab() {
+  const qc = useQueryClient()
+  const scope = useQuery({ queryKey: ['scope'], queryFn: getScope, refetchInterval: 10_000 })
+  const [kind, setKind] = useState<string>('root_domain')
+  const [value, setValue] = useState('')
+  const [reason, setReason] = useState('')
+  const refresh = () => qc.invalidateQueries({ queryKey: ['scope'] })
+  const add = useMutation({
+    mutationFn: addScope,
+    onSuccess: () => {
+      setValue('')
+      setReason('')
+      refresh()
+      toast.success('Scope entry added')
+    },
+    onError: (err: Error) => toast.error(`Failed to add scope entry: ${err.message}`),
+  })
+  const approve = useMutation({
+    mutationFn: approveScope,
+    onSuccess: refresh,
+    onError: (err: Error) => toast.error(`Failed to approve: ${err.message}`),
+  })
+  const remove = useMutation({
+    mutationFn: deleteScope,
+    onSuccess: refresh,
+    onError: (err: Error) => toast.error(`Failed to remove: ${err.message}`),
+  })
+  const entries = scope.data ?? []
+  const pending = entries.filter((e) => e.pending)
+  const enforced = entries.filter((e) => !e.pending)
+  const busy = approve.isPending || remove.isPending
+
+  const row = (e: ScopeEntry) => (
+    <li key={`${e.table}-${e.id}`} className="flex flex-wrap items-start justify-between gap-3 py-2 text-sm">
+      <div className="min-w-0">
+        <span className="font-mono text-foreground">{e.value}</span>{' '}
+        <span className="text-xs text-muted-foreground">
+          {e.kind}
+          {e.table === 'company' && e.company ? ` of ${e.company}` : ''}
+          {e.source ? `, ${e.source}` : ''}
+        </span>
+        {e.reason && <p className="text-xs text-muted-foreground">{e.reason}</p>}
+      </div>
+      <div className="flex shrink-0 gap-2">
+        {e.pending && (
+          <Button size="xs" disabled={busy} onClick={() => approve.mutate(e)}>
+            Approve
+          </Button>
+        )}
+        <Button size="xs" variant={e.pending ? 'destructive' : 'outline'} disabled={busy} onClick={() => remove.mutate(e)}>
+          {e.pending ? 'Decline' : 'Remove'}
+        </Button>
+      </div>
+    </li>
+  )
+
+  return (
+    <div className="space-y-4">
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(ev) => {
+          ev.preventDefault()
+          const v = value.trim()
+          if (v) add.mutate({ kind, value: v, reason: reason.trim() })
+        }}
+      >
+        <SelectRoot value={kind} onValueChange={(v) => setKind(v as string)}>
+          <SelectTrigger className="w-36" aria-label="Kind">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {SCOPE_KINDS.map((k) => (
+              <SelectItem key={k} value={k}>
+                {k}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </SelectRoot>
+        <Input className="min-w-40 flex-1" value={value} onChange={(ev) => setValue(ev.target.value)} placeholder="example.com, 10.0.0.0/24 or company name" />
+        <Input className="min-w-40 flex-1" value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder="Reason (optional)" />
+        <Button type="submit" disabled={add.isPending || !value.trim()}>
+          Add
+        </Button>
+      </form>
+      {pending.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Pending approval</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-sm text-muted-foreground">Proposed by agents. Not enforced until approved.</p>
+            <ul className="divide-y divide-border">{pending.map(row)}</ul>
+          </CardContent>
+        </Card>
+      )}
+      <Card>
+        <CardContent>
+          {enforced.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No scope entries. Every target is allowed until the first host entry is added.</p>
+          ) : (
+            <ul className="divide-y divide-border">{enforced.map(row)}</ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
 function TabFallback() {
   return <div className="h-48 animate-pulse rounded-lg bg-muted" />
 }
@@ -352,6 +462,7 @@ export default function Tasks() {
             <TabsTrigger value="coverage">Coverage</TabsTrigger>
             <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="hints">Hints</TabsTrigger>
+            <TabsTrigger value="scope">Scope</TabsTrigger>
           </TabsList>
         </div>
         <TabsContent value="overview">
@@ -379,6 +490,9 @@ export default function Tasks() {
         </TabsContent>
         <TabsContent value="hints">
           <HintsTab />
+        </TabsContent>
+        <TabsContent value="scope">
+          <ScopeTab />
         </TabsContent>
       </Tabs>
     </div>

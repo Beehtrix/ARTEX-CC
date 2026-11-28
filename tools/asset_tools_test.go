@@ -19,7 +19,7 @@ type assetMockStore struct {
 	companiesErr error
 	scopeErr     error
 	scopeAdded   int
-	scopeSkipped int
+	scopePending int
 	scopeInvalid int
 	scopeErrors  []string
 	untestedErr  error
@@ -43,7 +43,7 @@ func (m *assetMockStore) ListCompanies(_ context.Context) ([]Company, error) {
 }
 
 func (m *assetMockStore) AddCompanyScope(_ context.Context, _ int64, _ []string, _ string) (int, int, int, []string, error) {
-	return m.scopeAdded, m.scopeSkipped, m.scopeInvalid, m.scopeErrors, m.scopeErr
+	return m.scopeAdded, m.scopePending, m.scopeInvalid, m.scopeErrors, m.scopeErr
 }
 
 func (m *assetMockStore) ListUntestedAssets(_ context.Context, _ int64, _ string, _, _ int) ([]Asset, int, error) {
@@ -421,7 +421,7 @@ func TestListCompaniesInvalidJSON(t *testing.T) {
 
 func TestAddCompanyScopeHappyPath(t *testing.T) {
 	t.Parallel()
-	ms := &assetMockStore{scopeAdded: 2, scopeSkipped: 1}
+	ms := &assetMockStore{scopeAdded: 2, scopePending: 1}
 	reg := NewRegistry()
 	RegisterAssetTools(reg, ms, 1)
 
@@ -444,8 +444,8 @@ func TestAddCompanyScopeHappyPath(t *testing.T) {
 	if !strings.Contains(r.Content, `"added":2`) {
 		t.Errorf("expected added 2, got: %s", r.Content)
 	}
-	if !strings.Contains(r.Content, `"skipped":1`) {
-		t.Errorf("expected skipped 1, got: %s", r.Content)
+	if !strings.Contains(r.Content, `"pending":1`) || !strings.Contains(r.Content, `"note"`) {
+		t.Errorf("expected pending 1 with a note, got: %s", r.Content)
 	}
 }
 
@@ -535,6 +535,50 @@ func TestAddTaskScopeHappyPath(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, `"added"`) {
 		t.Errorf("expected added in result, got: %s", r.Content)
+	}
+}
+
+type pendingScopeStore struct {
+	assetMockStore
+	pendingKinds map[string]bool
+}
+
+func (m *pendingScopeStore) AddTaskScope(_ context.Context, _ int64, kind, _, _, source string) (bool, error) {
+	if source != "agent" {
+		return false, fmt.Errorf("source = %q, want agent", source)
+	}
+	return m.pendingKinds[kind], nil
+}
+
+func TestAddTaskScopeReportsPending(t *testing.T) {
+	t.Parallel()
+	ms := &pendingScopeStore{pendingKinds: map[string]bool{"root_domain": true}}
+	reg := NewRegistry()
+	RegisterAssetTools(reg, ms, 1)
+	tool, _ := reg.Lookup("add_task_scope")
+
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"entries": [
+		{"kind": "root_domain", "value": "other.example"},
+		{"kind": "keyword", "value": "acme"}
+	], "reason": "found in a CNAME"}`))
+	if err != nil || r.IsError {
+		t.Fatalf("add_task_scope: %v %s", err, r.Content)
+	}
+	var out struct {
+		Added []map[string]any `json:"added"`
+		Note  string           `json:"note"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Added) != 2 || out.Added[0]["pending"] != true || out.Added[1]["pending"] != nil || out.Note == "" {
+		t.Errorf("result = %s, want the root_domain pending with a note", r.Content)
+	}
+
+	ms.pendingKinds = nil
+	r, _ = tool.Run(context.Background(), json.RawMessage(`{"kind": "root_domain", "value": "acme.example"}`))
+	if strings.Contains(r.Content, "pending") || strings.Contains(r.Content, "note") {
+		t.Errorf("enforced entry reported as pending: %s", r.Content)
 	}
 }
 

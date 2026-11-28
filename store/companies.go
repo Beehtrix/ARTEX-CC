@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net"
 	"strings"
@@ -28,6 +29,7 @@ type ScopeRule struct {
 	Value     string    `json:"value,omitempty"`
 	Raw       string    `json:"raw"`
 	Reason    string    `json:"reason,omitempty"`
+	Pending   bool      `json:"pending,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -41,7 +43,7 @@ func (s *Store) ListCompanies(ctx context.Context) ([]tools.Company, error) {
 			COALESCE((SELECT COUNT(*) FROM assets a WHERE a.company_id = c.id), 0),
 			COALESCE(
 				(SELECT array_agg(COALESCE(cs.domain, cs.net::text, cs.value, cs.raw))
-				 FROM company_scope cs WHERE cs.company_id = c.id),
+				 FROM company_scope cs WHERE cs.company_id = c.id AND NOT cs.pending),
 				'{}'::text[]
 			)
 		FROM companies c ORDER BY c.name`)
@@ -81,7 +83,22 @@ func (s *Store) GetOrCreateCompany(ctx context.Context, name, logo string) (int6
 	return id, err
 }
 
-func (s *Store) AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, skipped, invalid int, errors []string, err error) {
+// AddCompanyScope records an agent's scope lines for a company. While the
+// company is part of an enforced task scope, its new domain, IP and CIDR
+// lines are pending until the operator approves them.
+func (s *Store) AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, pending, invalid int, errors []string, err error) {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM companies WHERE id = $1 FOR NO KEY UPDATE`, companyID).Scan(&companyID); err != nil {
+		return 0, 0, 0, nil, err
+	}
+	var enforced bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+companyScopeEnforcedSQL, companyID).Scan(&enforced); err != nil {
+		return 0, 0, 0, nil, err
+	}
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -94,26 +111,24 @@ func (s *Store) AddCompanyScope(ctx context.Context, companyID int64, lines []st
 			errors = append(errors, fmt.Sprintf("%s: %v", line, parseErr))
 			continue
 		}
-		parsed.CompanyID = companyID
-		parsed.Raw = line
-		parsed.Reason = reason
 
+		var res sql.Result
 		var insertErr error
 		switch parsed.Kind {
 		case "domain":
-			_, insertErr = s.ExecContext(ctx, `
-				INSERT INTO company_scope(company_id, kind, domain, raw, reason)
-				VALUES ($1, $2, $3, $4, NULLIF($5,''))
+			res, insertErr = tx.ExecContext(ctx, `
+				INSERT INTO company_scope(company_id, kind, domain, raw, reason, pending)
+				VALUES ($1, $2, $3, $4, NULLIF($5,''), $6)
 				ON CONFLICT (company_id, domain) DO NOTHING`,
-				companyID, parsed.Kind, parsed.Domain, line, reason)
+				companyID, parsed.Kind, parsed.Domain, line, reason, enforced)
 		case "ip", "cidr":
-			_, insertErr = s.ExecContext(ctx, `
-				INSERT INTO company_scope(company_id, kind, net, raw, reason)
-				VALUES ($1, $2, $3::cidr, $4, NULLIF($5,''))
+			res, insertErr = tx.ExecContext(ctx, `
+				INSERT INTO company_scope(company_id, kind, net, raw, reason, pending)
+				VALUES ($1, $2, $3::cidr, $4, NULLIF($5,''), $6)
 				ON CONFLICT (company_id, net) DO NOTHING`,
-				companyID, parsed.Kind, parsed.Net, line, reason)
+				companyID, parsed.Kind, parsed.Net, line, reason, enforced)
 		case "keyword":
-			_, insertErr = s.ExecContext(ctx, `
+			res, insertErr = tx.ExecContext(ctx, `
 				INSERT INTO company_scope(company_id, kind, value, raw, reason)
 				VALUES ($1, $2, $3, $4, NULLIF($5,''))
 				ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') DO NOTHING`,
@@ -124,11 +139,14 @@ func (s *Store) AddCompanyScope(ctx context.Context, companyID int64, lines []st
 			continue
 		}
 		if insertErr != nil {
-			return added, skipped, invalid, errors, insertErr
+			return added, pending, invalid, errors, insertErr
 		}
 		added++
+		if n, _ := res.RowsAffected(); n > 0 && enforced && parsed.Kind != "keyword" {
+			pending++
+		}
 	}
-	return
+	return added, pending, invalid, errors, tx.Commit()
 }
 
 func classifyScopeLine(line string) string {
@@ -147,7 +165,7 @@ func classifyScopeLine(line string) string {
 
 func (s *Store) ListCompanyScope(companyID int64) ([]ScopeRule, error) {
 	rows, err := s.Query(`
-		SELECT id, company_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,''), created_at
+		SELECT id, company_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,''), pending, created_at
 		FROM company_scope WHERE company_id = $1 ORDER BY id`, companyID)
 	if err != nil {
 		return nil, err
@@ -156,7 +174,7 @@ func (s *Store) ListCompanyScope(companyID int64) ([]ScopeRule, error) {
 	var out []ScopeRule
 	for rows.Next() {
 		var r ScopeRule
-		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason, &r.Pending, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
