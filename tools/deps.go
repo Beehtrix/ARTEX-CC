@@ -97,6 +97,7 @@ type Store interface {
 	ReopenNode(ctx context.Context, explorationID, nodeID int64, by, reason string) (*ReopenResult, error)
 	ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error
 	ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error
+	ListHints(ctx context.Context, explorationID int64) ([]Hint, error)
 
 	// Target change journal
 	RecordTargetChange(ctx context.Context, explorationID int64, in TargetChangeInput) (*TargetChangeRecord, error)
@@ -277,6 +278,13 @@ type Node struct {
 	Origin  string         `json:"origin,omitempty"`
 }
 
+// Hint is a hint node as the web UI lists it. Expired is set from the
+// database clock for an active hint whose expires_at has passed.
+type Hint struct {
+	Node
+	Expired bool `json:"expired,omitempty"`
+}
+
 // ReopenResult reports what reopening an intent or goal changed: the goals
 // that lost their only live proof and the yielded facts and findings marked
 // superseded.
@@ -293,8 +301,9 @@ var ErrNodeNotFound = errors.New("node not found")
 // ErrNotReopenable means the node is not a done or stopped intent or a met goal.
 var ErrNotReopenable = errors.New("only done or stopped intents and met goals can be reopened")
 
-// MaxOverviewHints is how many active hints graph_overview lists, keeping
-// the newest; hints_active counts them all.
+// MaxOverviewHints is how many active hints graph_overview lists, oldest
+// first (a reactivated hint counts from its reactivation); hints_active
+// counts them all.
 const MaxOverviewHints = 10
 
 // ErrNotHint means the node is not a hint.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,8 +191,114 @@ func TestOverviewCapsHints(t *testing.T) {
 	if active != total {
 		t.Errorf("hints_active = %d, want %d", active, total)
 	}
-	want := all[total-tools.MaxOverviewHints:]
+	want := all[:tools.MaxOverviewHints]
 	if fmt.Sprint(ids) != fmt.Sprint(want) {
-		t.Errorf("overview hints = %v, want the newest %v", ids, want)
+		t.Errorf("overview hints = %v, want the oldest %v", ids, want)
+	}
+
+	ctx := context.Background()
+	for _, id := range all[:2] {
+		if err := s.ConsumeHint(ctx, expID, id, "qa-alice", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ids, active := overviewHintIDs(t, s, expID); active != total-2 || fmt.Sprint(ids) != fmt.Sprint(all[2:tools.MaxOverviewHints+2]) {
+		t.Errorf("after acking two: hints %v (active %d), want %v", ids, active, all[2:tools.MaxOverviewHints+2])
+	}
+
+	if err := s.ReactivateHint(ctx, expID, all[0], "web-ui", "redo"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range all[2 : total-1] {
+		if err := s.ConsumeHint(ctx, expID, id, "qa-alice", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ids, _ := overviewHintIDs(t, s, expID); fmt.Sprint(ids) != fmt.Sprint([]int64{all[total-1], all[0]}) {
+		t.Errorf("reactivated hint queue = %v, want %d then the reactivated %d", ids, all[total-1], all[0])
+	}
+}
+
+func TestConsumeHintConcurrent(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "hint-consume-race")
+	id := addTestHint(t, s, expID, "race", "")
+
+	const n = 8
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- s.ConsumeHint(ctx, expID, id, fmt.Sprintf("agent-%d", i), "")
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	ok := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, tools.ErrHintConsumed):
+			t.Errorf("ConsumeHint: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d concurrent acks succeeded, want exactly 1", ok)
+	}
+}
+
+func TestReactivateHintTwiceKeepsBothHistoryEntries(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "hint-reactivate-twice")
+	id := addTestHint(t, s, expID, "check backups", "")
+	for i, by := range []string{"qa-alice", "qa-bob"} {
+		if err := s.ConsumeHint(ctx, expID, id, by, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReactivateHint(ctx, expID, id, "web-ui", fmt.Sprintf("round %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, _ := hintNode(t, s, id).Payload["history"].([]any)
+	if len(history) != 2 {
+		t.Fatalf("history = %v, want two entries", history)
+	}
+	for i, by := range []string{"qa-alice", "qa-bob"} {
+		e := history[i].(map[string]any)
+		if e["consumed_by"] != by || e["reason"] != fmt.Sprintf("round %d", i) {
+			t.Errorf("history[%d] = %v", i, e)
+		}
+	}
+}
+
+func TestListHintsFlagsExpired(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "hint-list")
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	expired := addTestHint(t, s, expID, "stale", past)
+	live := addTestHint(t, s, expID, "fresh", time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	used := addTestHint(t, s, expID, "used", past)
+	if err := s.ConsumeHint(ctx, expID, used, "qa-alice", ""); err != nil {
+		t.Fatal(err)
+	}
+	hints, err := s.ListHints(ctx, expID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]bool{}
+	for _, h := range hints {
+		got[h.ID] = h.Expired
+	}
+	if len(got) != 3 || !got[expired] || got[live] || got[used] {
+		t.Fatalf("expired flags = %v, want only %d", got, expired)
 	}
 }

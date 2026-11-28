@@ -195,6 +195,10 @@ func (m *mockStore) ReactivateHint(_ context.Context, _, _ int64, _, _ string) e
 	return nil
 }
 
+func (m *mockStore) ListHints(_ context.Context, _ int64) ([]Hint, error) {
+	return nil, nil
+}
+
 func (m *mockStore) ExportEngagementData(_ context.Context, _ int64) (*EngagementExport, error) {
 	return nil, nil
 }

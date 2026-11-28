@@ -23,6 +23,36 @@ func hintExpired(expiresAt string, now time.Time) bool {
 	return err == nil && !now.Before(at)
 }
 
+// hintQueuedAt orders active hints in graph_overview: a reactivated hint
+// re-enters the queue when it was reactivated, any other at its creation.
+func hintQueuedAt(payload map[string]any, created time.Time) time.Time {
+	if s, _ := payload["reactivated_at"].(string); s != "" {
+		if at, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return at
+		}
+	}
+	return created
+}
+
+// ListHints returns every hint of the exploration in id order, with Expired
+// set from the database clock.
+func (s *Store) ListHints(ctx context.Context, explorationID int64) ([]tools.Hint, error) {
+	var now time.Time
+	if err := s.QueryRowContext(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return nil, err
+	}
+	nodes, err := s.ListNodes(ctx, explorationID, KindHint, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]tools.Hint, len(nodes))
+	for i, n := range nodes {
+		exp, _ := n.Payload["expires_at"].(string)
+		out[i] = tools.Hint{Node: n, Expired: n.State == tools.StateHintActive && hintExpired(exp, now)}
+	}
+	return out, nil
+}
+
 type hintPayload map[string]json.RawMessage
 
 func (p hintPayload) str(k string) string {
@@ -39,7 +69,8 @@ func (p hintPayload) set(k, v string) {
 // ConsumeHint marks an active hint consumed by by, with an optional note, so
 // graph_overview stops listing it.
 func (s *Store) ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error {
-	return s.updateHint(ctx, explorationID, nodeID, tools.StateHintConsumed, func(state string, p hintPayload, at string, _ bool) error {
+	return s.updateHint(ctx, explorationID, nodeID, tools.StateHintConsumed, func(state string, p hintPayload, now time.Time, _ bool) error {
+		at := now.UTC().Format(time.RFC3339)
 		if state == tools.StateHintConsumed {
 			return fmt.Errorf("hint %d was consumed by %s at %s: %w", nodeID, p.str("consumed_by"), p.str("consumed_at"), tools.ErrHintConsumed)
 		}
@@ -59,7 +90,8 @@ func (s *Store) ConsumeHint(ctx context.Context, explorationID, nodeID int64, by
 // expiry. The consumption or expiry it undoes moves into a payload history
 // entry.
 func (s *Store) ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error {
-	return s.updateHint(ctx, explorationID, nodeID, tools.StateHintActive, func(state string, p hintPayload, at string, expired bool) error {
+	return s.updateHint(ctx, explorationID, nodeID, tools.StateHintActive, func(state string, p hintPayload, now time.Time, expired bool) error {
+		at := now.UTC().Format(time.RFC3339)
 		if state != tools.StateHintConsumed && !expired {
 			return fmt.Errorf("hint %d: %w", nodeID, tools.ErrHintActive)
 		}
@@ -95,7 +127,7 @@ func (s *Store) ReactivateHint(ctx context.Context, explorationID, nodeID int64,
 			delete(p, k)
 		}
 		p.set("reactivated_by", by)
-		p.set("reactivated_at", at)
+		p.set("reactivated_at", now.UTC().Format(time.RFC3339Nano))
 		if reason != "" {
 			p.set("reactivate_reason", reason)
 		}
@@ -104,7 +136,7 @@ func (s *Store) ReactivateHint(ctx context.Context, explorationID, nodeID int64,
 }
 
 func (s *Store) updateHint(ctx context.Context, explorationID, nodeID int64, newState string,
-	apply func(state string, p hintPayload, at string, expired bool) error) error {
+	apply func(state string, p hintPayload, now time.Time, expired bool) error) error {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -131,7 +163,7 @@ func (s *Store) updateHint(ctx context.Context, explorationID, nodeID int64, new
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return fmt.Errorf("payload of hint %d: %w", nodeID, err)
 	}
-	if err := apply(state, p, now.UTC().Format(time.RFC3339), hintExpired(p.str("expires_at"), now)); err != nil {
+	if err := apply(state, p, now, hintExpired(p.str("expires_at"), now)); err != nil {
 		return err
 	}
 	out, err := json.Marshal(p)
