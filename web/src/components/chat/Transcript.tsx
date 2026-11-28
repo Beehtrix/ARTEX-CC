@@ -24,7 +24,7 @@ function Thinking({ text }: { text: string }) {
 
 function Notice({ children }: { children: ReactNode }) {
   return (
-    <div role="status" className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs text-amber-600 dark:text-amber-400">
+    <div className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs text-amber-600 dark:text-amber-400">
       {children}
     </div>
   )
@@ -104,8 +104,19 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
     for (const e of events) {
       if (e.kind === 'tool_result' && e.tool_id) results.set(e.tool_id, e)
     }
+    const supersededRetries = new Set<number>()
+    let laterRetry = false
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]
+      if (e.kind === 'user' || e.kind === 'result') laterRetry = false
+      else if (e.kind === 'api_retry') {
+        if (laterRetry) supersededRetries.add(e.seq)
+        laterRetry = true
+      }
+    }
     const rows = events.filter(e => {
       if (e.kind === 'result') return false
+      if (e.kind === 'api_retry') return !supersededRetries.has(e.seq)
       if (e.kind === 'rate_limit') return e.rate_limit !== undefined && e.rate_limit.status !== 'allowed'
       if (e.kind === 'tool_result') return !e.tool_id || !toolIds.has(e.tool_id)
       return true
