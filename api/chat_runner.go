@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/config"
 	"github.com/SREsAreHumanToo/ARTEX-CC/identity"
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -47,7 +48,6 @@ type Runner struct {
 	claudeBin string
 	mcpConfig string
 	dataDir   string
-	workRoot  string
 	maxConvs  int
 	settings  func() LLMSettings
 	signer    *identity.Signer
@@ -62,6 +62,7 @@ type Runner struct {
 type runningConv struct {
 	cmd       *exec.Cmd
 	mcpConfig string
+	settings  string
 	stdin     io.WriteCloser
 	cancel    context.CancelFunc
 	sessionID string
@@ -102,50 +103,99 @@ func NewRunner(claudeBin, mcpConfig, dataDir string, maxConversations int) *Runn
 	if abs, err := filepath.Abs(dataDir); err == nil {
 		dataDir = abs
 	}
-	var workRoot string
-	if cache, err := os.UserCacheDir(); err == nil {
-		workRoot = filepath.Join(cache, "artex-cc", "workspaces")
-	}
 	return &Runner{
 		claudeBin: claudeBin,
 		mcpConfig: mcpConfig,
 		dataDir:   dataDir,
-		workRoot:  workRoot,
 		maxConvs:  maxConversations,
 		processes: make(map[string]*runningConv),
 	}
 }
 
-// workspace returns the conversation's own working directory. It sits
-// outside the data directory because Claude Code lets read-only tools reach
-// the working directory without asking, and the data directory holds the
-// identity key, the bearer token and every conversation's identity token.
+const chatWorkspacesDir = "chat-workspaces"
+
 func (r *Runner) workspace(id string) (string, error) {
-	if r.workRoot == "" {
-		return "", errors.New("no user cache directory for conversation workspaces")
-	}
-	dir := filepath.Join(r.workRoot, id)
+	dir := filepath.Join(r.dataDir, chatWorkspacesDir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // id is a UUID-validated conversation id
 		return "", err
 	}
 	return dir, nil
 }
 
-// dataDirDenySettings denies Claude Code's file tools the data directory,
-// which also covers an operator's own allow rules. Bash is only checked on a
-// best-effort basis, so this is not a boundary against a shell.
-func dataDirDenySettings(dataDir string) (string, error) {
+// workspaceDenySettings denies Claude Code's file tools everything in the
+// data directory except the conversation's own workspace. Deny rules always
+// beat allow rules, a rule matching a directory covers everything below it,
+// and character classes cannot be negated, so the rules name every other
+// entry instead of the whole tree: what ARTEX writes there, whatever else is
+// there now, and every other UUID-named workspace. They also override an
+// operator's own allow rules. Bash is only checked against them on a
+// best-effort basis, so they are not a boundary against a shell.
+func workspaceDenySettings(dataDir, id string) (string, error) {
+	owned := append(config.OwnedPaths(), "traffic")
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return "", err
+	}
+	var present []string
+	for _, e := range entries {
+		if e.Name() != chatWorkspacesDir {
+			present = append(present, e.Name())
+		}
+	}
 	dirs := []string{dataDir}
 	if real, err := filepath.EvalSymlinks(dataDir); err == nil && real != dataDir {
 		dirs = append(dirs, real)
 	}
 	var deny []string
 	for _, d := range dirs {
-		pattern := "/" + filepath.ToSlash(d) + "/**"
-		deny = append(deny, "Read("+pattern+")", "Edit("+pattern+")")
+		base := "/" + filepath.ToSlash(d)
+		patterns := otherWorkspacePatterns(base+"/"+chatWorkspacesDir, id)
+		for _, n := range owned {
+			// The ?* form covers .tmp files and the temp file a key rotation writes.
+			patterns = append(patterns, base+"/"+n, base+"/"+n+"?*")
+		}
+		for _, n := range present {
+			patterns = append(patterns, base+"/"+n)
+		}
+		for _, p := range patterns {
+			deny = append(deny, "Read("+p+")", "Edit("+p+")")
+		}
 	}
 	data, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny}})
 	return string(data), err
+}
+
+// writeWorkspaceSettings writes the deny rules to a file next to the
+// conversation MCP configs, since for a crowded data directory they can
+// outgrow the limit on a single command-line argument.
+func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
+	data, err := workspaceDenySettings(r.dataDir, id)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(r.dataDir, "chat-mcp")
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // dir is the data dir's chat-mcp
+		return "", err
+	}
+	path := filepath.Join(dir, id+".settings.json")
+	return path, os.WriteFile(path, []byte(data), 0o600) //nolint:gosec // id is a UUID-validated conversation id
+}
+
+const uuidChars = "0123456789abcdef"
+
+// otherWorkspacePatterns matches every UUID-named entry of dir except keep:
+// names that first differ from keep at some position, its strict prefixes,
+// and names extending it.
+func otherWorkspacePatterns(dir, keep string) []string {
+	var out []string
+	for i := range len(keep) {
+		class := strings.ReplaceAll(uuidChars+"-", keep[i:i+1], "")
+		out = append(out, dir+"/"+keep[:i]+"["+class+"]*")
+		if i > 0 {
+			out = append(out, dir+"/"+keep[:i])
+		}
+	}
+	return append(out, dir+"/"+keep+"?*")
 }
 
 type mcpConfigFile struct {
@@ -327,22 +377,25 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if err != nil {
 		return fmt.Errorf("create conversation workspace: %w", err)
 	}
-	denySettings, err := dataDirDenySettings(r.dataDir)
+	settingsFile, err := r.writeWorkspaceSettings(id)
 	if err != nil {
-		return err
+		return fmt.Errorf("write conversation settings: %w", err)
 	}
 	mcpConfig := r.mcpConfig
+	started := false
+	defer func() {
+		if !started {
+			os.Remove(settingsFile) //nolint:gosec // settingsFile was just written by writeWorkspaceSettings
+			if mcpConfig != r.mcpConfig {
+				os.Remove(mcpConfig) //nolint:gosec // mcpConfig was just written by conversationMCPConfig
+			}
+		}
+	}()
 	if r.signer != nil {
 		if mcpConfig, err = r.conversationMCPConfig(id); err != nil {
 			return fmt.Errorf("write conversation mcp config: %w", err)
 		}
 	}
-	started := false
-	defer func() {
-		if !started && mcpConfig != r.mcpConfig {
-			os.Remove(mcpConfig) //nolint:gosec // mcpConfig was just written by conversationMCPConfig
-		}
-	}()
 
 	args := []string{
 		"-p",
@@ -353,7 +406,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--mcp-config", mcpConfig,
 		"--strict-mcp-config",
 		"--allowedTools", "mcp__artex__*",
-		"--settings", denySettings,
+		"--settings", settingsFile,
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -433,6 +486,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	rc := &runningConv{
 		cmd:       cmd,
 		mcpConfig: mcpConfig,
+		settings:  settingsFile,
 		stdin:     stdin,
 		cancel:    cancel,
 		sessionID: conv.SessionID,
@@ -524,6 +578,7 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 		r.afterExit(id)
 	}
 	rc.cancel()
+	os.Remove(rc.settings)
 	if rc.mcpConfig != r.mcpConfig {
 		os.Remove(rc.mcpConfig)
 	}

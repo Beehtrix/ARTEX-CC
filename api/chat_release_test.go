@@ -56,7 +56,7 @@ func TestRunnerReleasesClaimsWhenClaudeExits(t *testing.T) {
 	}
 }
 
-func TestRunnerKeepsClaudeOutOfTheDataDir(t *testing.T) {
+func TestRunnerStartsClaudeInItsOwnWorkspace(t *testing.T) {
 	dataDir := t.TempDir()
 	base, err := WriteMCPConfig(dataDir, "localhost:9400", "tok")
 	if err != nil {
@@ -71,7 +71,7 @@ func TestRunnerKeepsClaudeOutOfTheDataDir(t *testing.T) {
 pwd > `+out+`/$id.cwd
 while [ $# -gt 0 ]; do
   case "$1" in
-    --settings) echo "$2" > `+out+`/$id.settings ;;
+    --settings) cat "$2" > `+out+`/$id.settings; echo "$2" > `+out+`/$id.settings-path ;;
     --mcp-config) echo "$2" > `+out+`/$id.mcp ;;
   esac
   shift
@@ -79,7 +79,6 @@ done
 `)
 	store := newTestChatStore(t)
 	r := NewRunner(bin, base, dataDir, 2)
-	r.workRoot = t.TempDir()
 	r.SetIdentitySigner(signer)
 	r.Bind(store, NewHub())
 
@@ -91,7 +90,6 @@ done
 		}
 		return strings.TrimSpace(string(b))
 	}
-	cwds := map[string]bool{}
 	for range 2 {
 		conv, err := store.Create(CreateConversationRequest{})
 		if err != nil {
@@ -103,44 +101,100 @@ done
 		waitFor(t, func() bool { return !r.Running(conv.ID) })
 
 		cwd := read(conv.ID + ".cwd")
-		if want := filepath.Join(r.workRoot, conv.ID); cwd != want {
+		if want := filepath.Join(dataDir, chatWorkspacesDir, conv.ID); cwd != want {
 			t.Errorf("cwd = %q, want %q", cwd, want)
-		}
-		if rel, err := filepath.Rel(dataDir, cwd); err == nil && !strings.HasPrefix(rel, "..") {
-			t.Errorf("cwd %q is inside the data dir %q", cwd, dataDir)
 		}
 		if mcp := read(conv.ID + ".mcp"); strings.HasPrefix(mcp, cwd+string(filepath.Separator)) {
 			t.Errorf("conversation MCP config %q is inside its workspace", mcp)
 		}
-		cwds[cwd] = true
-
-		var settings struct {
-			Permissions struct {
-				Deny []string `json:"deny"`
-			} `json:"permissions"`
+		if path := read(conv.ID + ".settings-path"); filepath.Dir(path) != filepath.Join(dataDir, "chat-mcp") {
+			t.Errorf("settings file %q is not under chat-mcp", path)
+		} else if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("settings file left behind: %v", err)
 		}
-		if err := json.Unmarshal([]byte(read(conv.ID+".settings")), &settings); err != nil {
-			t.Fatal(err)
-		}
-		pattern := "/" + filepath.ToSlash(dataDir) + "/**"
-		for _, want := range []string{"Read(" + pattern + ")", "Edit(" + pattern + ")"} {
-			if !slices.Contains(settings.Permissions.Deny, want) {
-				t.Errorf("deny rules %v lack %q", settings.Permissions.Deny, want)
+		got := read(conv.ID + ".settings")
+		for _, want := range []string{
+			"Read(/" + filepath.ToSlash(dataDir) + "/identity.key)",
+			"Read(/" + filepath.ToSlash(cwd) + "?*)",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("settings %s lack %s", got, want)
 			}
 		}
 	}
-	if len(cwds) != 2 {
-		t.Errorf("conversations shared a workspace: %v", cwds)
+}
+
+func TestWorkspaceDenySettingsLeaveOnlyTheOwnWorkspace(t *testing.T) {
+	const id = "ab-cd"
+	dataDir := t.TempDir()
+	for _, f := range []string{"identity.key", "mcp-config.json", ".artex.json", "chat-mcp/x.json", "traffic/_ca/key.pem", "workspace/notes.txt", "notes.txt", "chat"} {
+		path := filepath.Join(dataDir, f)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := workspaceDenySettings(dataDir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(data), &settings); err != nil {
+		t.Fatal(err)
+	}
+	var patterns []string
+	for _, rule := range settings.Permissions.Deny {
+		if p, ok := strings.CutPrefix(rule, "Read("); ok {
+			if !slices.Contains(settings.Permissions.Deny, "Edit("+p) {
+				t.Errorf("no Edit rule matching %s", rule)
+			}
+			// filepath.Match needs a class's trailing '-' escaped.
+			patterns = append(patterns, strings.ReplaceAll(strings.TrimPrefix(strings.TrimSuffix(p, ")"), "/"), "-]", `\-]`))
+		}
+	}
+	denied := func(path string) bool {
+		for _, p := range patterns {
+			for q := path; q != filepath.Dir(q); q = filepath.Dir(q) {
+				if ok, err := filepath.Match(p, q); err != nil {
+					t.Fatalf("pattern %s: %v", p, err)
+				} else if ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	ws := filepath.Join(dataDir, chatWorkspacesDir)
+	for _, rel := range []string{
+		"identity.key", "identity.key.123", "mcp-config.json", ".artex.json", "auth.json", "auth.json.tmp",
+		"chat-mcp/x.json", "traffic/_ca/key.pem", "workspace/notes.txt", "notes.txt",
+		chatWorkspacesDir + "/ab-ce/f", chatWorkspacesDir + "/0b-cd/f", chatWorkspacesDir + "/ab",
+		chatWorkspacesDir + "/ab-cd0/f", chatWorkspacesDir + "/ab-c/f",
+	} {
+		if !denied(filepath.Join(dataDir, rel)) {
+			t.Errorf("%s is not denied", rel)
+		}
+	}
+	for _, path := range []string{filepath.Join(ws, id, "f"), filepath.Join(ws, id, "sub", "f")} {
+		if denied(path) {
+			t.Errorf("%s in the own workspace is denied", path)
+		}
 	}
 }
 
-func TestDataDirDenySettingsCoversSymlinkTarget(t *testing.T) {
+func TestWorkspaceDenySettingsCoverSymlinkTarget(t *testing.T) {
 	real := t.TempDir()
 	link := filepath.Join(t.TempDir(), "data")
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip(err)
 	}
-	got, err := dataDirDenySettings(link)
+	got, err := workspaceDenySettings(link, "ab-cd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +203,7 @@ func TestDataDirDenySettingsCoversSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []string{link, resolved} {
-		if want := "Read(/" + filepath.ToSlash(d) + "/**)"; !strings.Contains(got, want) {
+		if want := "Read(/" + filepath.ToSlash(d) + "/identity.key)"; !strings.Contains(got, want) {
 			t.Errorf("settings %s lack %s", got, want)
 		}
 	}
