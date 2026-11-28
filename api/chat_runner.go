@@ -57,6 +57,7 @@ type Runner struct {
 	processes map[string]*runningConv
 	afterExit func(id string)
 	release   func(ctx context.Context, holder string) (int64, error)
+	onAlert   func(Alert)
 }
 
 type runningConv struct {
@@ -303,6 +304,12 @@ func (r *Runner) SetClaimReleaser(fn func(ctx context.Context, holder string) (i
 	r.release = fn
 }
 
+// SetAlertPublisher sets how the runner passes its alerts to other
+// processes, besides broadcasting them to this one's SSE clients.
+func (r *Runner) SetAlertPublisher(fn func(Alert)) {
+	r.onAlert = fn
+}
+
 func (r *Runner) releaseClaims(id, reason string) {
 	if r.release == nil || r.signer == nil {
 		return
@@ -318,6 +325,9 @@ func (r *Runner) releaseClaims(id, reason string) {
 		slog.Info("released intent claims of a conversation", "conversation", id, "reason", reason, "claims", n)
 		al := ClaimsReleased{Holder: tools.OwnerLabel(holder), Count: n, Reason: reason, ConversationID: id}.Alert()
 		publishGlobal(r.hub, al.Type, al.Data)
+		if r.onAlert != nil {
+			r.onAlert(al)
+		}
 	}
 }
 

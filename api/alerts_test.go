@@ -186,6 +186,8 @@ func TestRunnerAlertsWhenItReleasesClaims(t *testing.T) {
 	r.SetIdentitySigner(signer)
 	r.Bind(newTestChatStore(t), hub)
 	r.SetClaimReleaser(func(context.Context, string) (int64, error) { return 3, nil })
+	var published []Alert
+	r.SetAlertPublisher(func(al Alert) { published = append(published, al) })
 
 	r.releaseClaims("conv-1", ReleaseStuck)
 	evs := drainEvents(t, ch)
@@ -200,10 +202,13 @@ func TestRunnerAlertsWhenItReleasesClaims(t *testing.T) {
 	if got != want {
 		t.Errorf("alert = %+v, want %+v", got, want)
 	}
+	if len(published) != 1 || published[0].Data != want {
+		t.Errorf("published %+v, want the same alert", published)
+	}
 
 	r.SetClaimReleaser(func(context.Context, string) (int64, error) { return 0, nil })
 	r.releaseClaims("conv-2", ReleaseExited)
-	if evs := drainEvents(t, ch); len(evs) != 0 {
-		t.Errorf("releasing nothing sent %+v", evs)
+	if evs := drainEvents(t, ch); len(evs) != 0 || len(published) != 1 {
+		t.Errorf("releasing nothing sent %+v and published %d", evs, len(published))
 	}
 }
