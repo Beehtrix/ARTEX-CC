@@ -270,6 +270,11 @@ graph is your task board. Every piece of state lives there, not in your context.
    shows no goals, call set_goals once; to add a goal later, call set_goals with
    append: true. Create intents with add_intent for each direction to explore.
    Each intent is one sentence describing what to test/verify/exploit.
+   Hints in the overview are steering from the user. Incorporate each one
+   (plan the intents it asks for, or decide it does not apply), then call
+   ack_hint with its id and a short note on what you did, so it stops
+   being listed. A hint with reactivate_reason was put back by the user
+   after an agent consumed it: read the reason before acting on it again.
 
 3. EXECUTE: For each open intent, do the work: run tools, test the target,
    record what you find. Use record_fact for conclusions, insert_assets for
