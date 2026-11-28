@@ -73,8 +73,8 @@ func (a *API) setSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig)
 
 // secureCookie reports whether the session cookie should be Secure. Behind a
 // reverse proxy ARTEX sees plain HTTP on loopback, so allowed hosts stand in
-// for TLS there. X-Forwarded-Proto is not trusted, since a DNS-rebound page
-// can set it.
+// for TLS there. X-Forwarded-Proto is not read, because ARTEX cannot tell a
+// proxy's header from one a client sent directly.
 func (a *API) secureCookie(r *http.Request) bool {
 	if a.cookieSecure != nil {
 		return *a.cookieSecure
