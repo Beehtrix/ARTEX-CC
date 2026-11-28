@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -115,6 +117,21 @@ func requireIdentity(flagSet, stdio bool, env string) (bool, error) {
 		return false, fmt.Errorf("--require-identity (or ARTEX_REQUIRE_IDENTITY) needs an HTTP transport: stdio clients cannot send X-Artex-Identity, so every intent claim would be refused; unset it for stdio, or serve with --listen or --web")
 	}
 	return on, nil
+}
+
+// cookieSecure resolves ARTEX_COOKIE_SECURE. Unset returns nil, leaving the
+// decision to the request. An unparsable value is an error so a typo cannot
+// silently fall back to the default.
+func cookieSecure(env string) (*bool, error) {
+	v := strings.TrimSpace(env)
+	if v == "" {
+		return nil, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return nil, fmt.Errorf("ARTEX_COOKIE_SECURE=%q is not a boolean (use 1/true or 0/false)", env)
+	}
+	return &b, nil
 }
 
 // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
@@ -354,6 +371,11 @@ func cmdServe(args []string) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+	secureCookie, err := cookieSecure(os.Getenv("ARTEX_COOKIE_SECURE"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 
 	var listenToken string
 	if !*stdio && !*webUI {
@@ -460,18 +482,14 @@ func cmdServe(args []string) {
 	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID)
 
 	var t *traffic.Traffic
+	var proxyFailed atomic.Bool
 	if *proxyAddr != "" {
-		trafficDir := filepath.Join(*dataDir, "traffic")
-		t, err = traffic.Open(trafficDir, *proxyAddr)
+		t, err = openTraffic(filepath.Join(*dataDir, "traffic"), *proxyAddr)
 		if err != nil {
 			slog.Error("failed to open traffic proxy", "err", err)
 			os.Exit(1)
 		}
-		go func() {
-			if err := t.Start(); err != nil && ctx.Err() == nil {
-				slog.Error("traffic proxy failed", "err", err)
-			}
-		}()
+		go runProxy(t.Start, &proxyFailed, cancel)
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID)
 		slog.Info("recording proxy started", "addr", t.ProxyAddr(), "ca_cert", t.CACertPath())
 	}
@@ -519,6 +537,9 @@ func cmdServe(args []string) {
 	var webIdentity *identity.Signer
 	if *webUI {
 		apiOpts := webAPIOptions(*dataDir, *authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts, reg.Tools(), *claudeBin)
+		if secureCookie != nil {
+			apiOpts = append(apiOpts, api.WithCookieSecure(*secureCookie))
+		}
 		tokenBytes := make([]byte, 32)
 		if _, err := rand.Read(tokenBytes); err != nil {
 			slog.Error("generating mcp token failed", "err", err)
@@ -613,6 +634,32 @@ func cmdServe(args []string) {
 	}
 
 	shutdown(t, s, time.Duration(*shutdownSecs)*time.Second)
+	if proxyFailed.Load() {
+		os.Exit(1)
+	}
+}
+
+// openTraffic opens the traffic store and checks that the proxy address is
+// free. Concurrent stdio sessions each spawn a serve with the same --proxy, and
+// a process whose proxy never bound must not register traffic tools for it.
+func openTraffic(dir, addr string) (*traffic.Traffic, error) {
+	t, err := traffic.Open(dir, addr)
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "listen" {
+		return nil, fmt.Errorf("%w: cannot listen on --proxy %s, often because another serve --stdio session holds it; see https://artex-cc.com/docs/troubleshooting/#serve-exits-with-failed-to-open-traffic-proxy", err, addr)
+	}
+	return t, err
+}
+
+// runProxy runs the proxy until it stops. Any stop other than the one Shutdown
+// causes marks the proxy failed and cancels serve, so the normal shutdown path
+// still closes the stores before serve exits non-zero.
+func runProxy(start func() error, failed *atomic.Bool, cancel context.CancelFunc) {
+	if err := start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Error("traffic proxy failed", "err", err)
+		failed.Store(true)
+		cancel()
+	}
 }
 
 func shutdown(t *traffic.Traffic, s *store.Store, timeout time.Duration) {

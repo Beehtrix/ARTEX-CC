@@ -5,8 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -583,6 +585,59 @@ func TestProxyAddrResolvesPortZero(t *testing.T) {
 			t.Fatalf("dial %s: %v", u.Host, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestOpenFailsWhenProxyAddrIsHeld(t *testing.T) {
+	t.Parallel()
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	dir := filepath.Join(t.TempDir(), "traffic")
+	tr, err := Open(dir, held.Addr().String())
+	if err == nil {
+		tr.Close()
+		t.Fatal("Open succeeded on an address another listener holds")
+	}
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "listen" {
+		t.Fatalf("err = %v, want a listen *net.OpError", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Open left %s behind: %v", dir, err)
+	}
+}
+
+func TestStartReturnsErrServerClosedAfterShutdown(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	errCh := make(chan error, 1)
+	go func() { errCh <- tr.Start() }()
+	addr := strings.TrimPrefix(tr.ProxyAddr(), "http://")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dial %s: %v", addr, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := tr.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("Start returned %v, want http.ErrServerClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return after Shutdown")
 	}
 }
 

@@ -18,19 +18,17 @@ func (c remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
 
 // negotiateFrom runs negotiateAuth for a client at remote that offers methods
 // and, when the server selects username/password, sends user/pass. It returns
-// the server's method selection and negotiateAuth's results.
-func negotiateFrom(t *testing.T, remote net.Addr, methods []byte, user, pass string) (selected byte, paced, ok bool) {
+// the server's method selection and negotiateAuth's result.
+func negotiateFrom(t *testing.T, remote net.Addr, methods []byte, user, pass string) (selected byte, ok bool) {
 	t.Helper()
 	server, client := net.Pipe()
 	defer server.Close()
 	defer client.Close()
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 
-	type result struct{ paced, ok bool }
-	done := make(chan result, 1)
+	done := make(chan bool, 1)
 	go func() {
-		p, o := (&socks5Server{}).negotiateAuth(remoteAddrConn{Conn: server, remote: remote})
-		done <- result{p, o}
+		done <- (&socks5Server{}).negotiateAuth(remoteAddrConn{Conn: server, remote: remote})
 	}()
 
 	if _, err := client.Write(append([]byte{socks5Version, byte(len(methods))}, methods...)); err != nil {
@@ -53,8 +51,7 @@ func negotiateFrom(t *testing.T, remote net.Addr, methods []byte, user, pass str
 			t.Fatalf("read auth response: %v", err)
 		}
 	}
-	r := <-done
-	return sel[1], r.paced, r.ok
+	return sel[1], <-done
 }
 
 func TestSOCKS5NonLoopbackClientRefusedForEveryMethod(t *testing.T) {
@@ -69,7 +66,7 @@ func TestSOCKS5NonLoopbackClientRefusedForEveryMethod(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sel, _, ok := negotiateFrom(t, remote, tc.methods, "anyone", "anything")
+			sel, ok := negotiateFrom(t, remote, tc.methods, "anyone", "anything")
 			if ok || sel != socks5AuthNoAccept {
 				t.Fatalf("non-loopback client: selected=%#x ok=%v, want %#x and refused", sel, ok, socks5AuthNoAccept)
 			}
@@ -81,14 +78,14 @@ func TestSOCKS5LoopbackClientStillAccepted(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "::1"} {
 		remote := &net.TCPAddr{IP: net.ParseIP(ip), Port: 40000}
 
-		sel, paced, ok := negotiateFrom(t, remote, []byte{socks5AuthNone, socks5AuthUserPass}, paceUser, paceUser)
-		if !ok || sel != socks5AuthUserPass || !paced {
-			t.Fatalf("%s userpass with pace marker: selected=%#x paced=%v ok=%v", ip, sel, paced, ok)
+		sel, ok := negotiateFrom(t, remote, []byte{socks5AuthNone, socks5AuthUserPass}, "artex-pace", "artex-pace")
+		if !ok || sel != socks5AuthUserPass {
+			t.Fatalf("%s userpass: selected=%#x ok=%v", ip, sel, ok)
 		}
 
-		sel, paced, ok = negotiateFrom(t, remote, []byte{socks5AuthNone}, "", "")
-		if !ok || sel != socks5AuthNone || paced {
-			t.Fatalf("%s no-auth: selected=%#x paced=%v ok=%v", ip, sel, paced, ok)
+		sel, ok = negotiateFrom(t, remote, []byte{socks5AuthNone}, "", "")
+		if !ok || sel != socks5AuthNone {
+			t.Fatalf("%s no-auth: selected=%#x ok=%v", ip, sel, ok)
 		}
 	}
 }

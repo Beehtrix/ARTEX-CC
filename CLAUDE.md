@@ -68,6 +68,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with `add_hint` or
 | `--plugin-dir DIR` | Plugin directory (or `ARTEX_PLUGIN_DIR`, default `~/.artex/plugins`) |
 | `--no-plugins` | Disable plugin loading |
 | `--timeout 30` | Graceful shutdown timeout in seconds |
+| `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on when allowed hosts are set; `false` sends the cookie in cleartext over plain HTTP |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 
@@ -92,6 +93,8 @@ The `init` command generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.
 **Proxy CA not trusted:** HTTPS traffic through the proxy fails with certificate errors. Trust the CA cert (see `artex-cc init` output for the command).
 
 **Traffic tools missing:** The `traffic_*` tools and `bind_finding_traffic` only appear when `--proxy` is set on `serve`.
+
+**Proxy address already in use:** `serve` exits with "failed to open traffic proxy" when it cannot listen on the `--proxy` address, usually because another `--stdio` session's `serve` holds it. For several sessions on one engagement, run one HTTP `serve` with `--proxy` and connect every session to it. For different engagements, give each its own fixed port (`--data` defaults to the launch directory, so one user-level config with a fixed `--proxy` collides across projects). A throwaway `--proxy 127.0.0.1:0` only helps an extra session with the same `--data`, and only reads what the port owner records while it runs.
 
 ## Shell completion
 

@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -67,7 +68,9 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
 
 	if err := t.insertExchange(id, now.Unix(), host, method, templatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
-		slog.Error("failed to ingest external exchange", "url", u.String(), "err", err)
+		var re *recordError
+		errors.As(err, &re)
+		slog.Error("failed to ingest external exchange", "host", host, "url", redactedURL(u), "step", re.step, "err", re.err)
 		return err
 	}
 	return nil
@@ -79,30 +82,30 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
 	tx, err := t.db.Begin()
 	if err != nil {
-		return fmt.Errorf("beginning transaction: %w", err)
+		return &recordError{"beginning transaction", err}
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
 	// An id can repeat (seconds plus a rolling counter); the trace of the
 	// exchange it replaces must not stay attached to this one.
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return fmt.Errorf("clearing rewrite trace: %w", err)
+		return &recordError{"clearing rewrite trace", err}
 	}
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen)
 	if err != nil {
-		return fmt.Errorf("writing index: %w", err)
+		return &recordError{"writing index", err}
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
-		return fmt.Errorf("fetching rowid: %w", err)
+		return &recordError{"fetching rowid", err}
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		return fmt.Errorf("writing body: %w", err)
+		return &recordError{"writing body", err}
 	}
 
 	for _, h := range []string{reqB.hash, respB.hash} {
@@ -110,19 +113,19 @@ VALUES(?,?,?,?,?,?,?)`,
 			continue
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			return fmt.Errorf("registering blob reference: %w", err)
+			return &recordError{"registering blob reference", err}
 		}
 	}
 
 	if t.fts {
 		idx := strings.Join([]string{rawURL, reqHead, reqB.index, respHead, respB.index}, "\n")
 		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			return fmt.Errorf("writing full-text index: %w", err)
+			return &recordError{"writing full-text index", err}
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing: %w", err)
+		return &recordError{"committing", err}
 	}
 	return nil
 }

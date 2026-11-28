@@ -31,7 +31,15 @@ The proxy CA is not trusted. Trust `traffic/_ca/mitmproxy-ca-cert.pem` using the
 
 The `traffic_*` tools and `bind_finding_traffic` are only registered when `serve` runs with `--proxy`. Add `"--proxy", "127.0.0.1:8788"` to the MCP server args.
 
-If another process already holds the proxy port (for example the Docker container's main process), give the second process a throwaway port such as `127.0.0.1:0`. It still registers the traffic tools and reads the same captured traffic.
+## `serve` exits with `failed to open traffic proxy`
+
+`serve --proxy` binds the proxy address before it registers any tools, and exits if it cannot listen there. The usual cause is `address already in use`: with `--stdio`, every MCP client session starts its own `serve`, and a config that passes a fixed `--proxy` makes each of them ask for the same address. The error names the address; `ss -ltnp 'sport = :8788'` (Linux) or `lsof -iTCP:8788 -sTCP:LISTEN` shows which process holds it.
+
+Pick the fix by what the sessions share:
+
+- **Several sessions on one engagement:** run one `serve` over HTTP with the proxy, for example `artex-cc serve --listen localhost:9400 --data ./pentest --proxy 127.0.0.1:8788`, and connect every session to `http://localhost:9400/mcp` instead of launching `serve --stdio` per session. One process owns the proxy and the traffic store, and no session depends on another staying up. See [MCP clients](/docs/mcp-clients/#generic-stdio).
+- **Different engagements:** give each engagement its own fixed port in its project's MCP config, such as `127.0.0.1:8788` for one and `127.0.0.1:8789` for the next. `--data` defaults to the directory the client launched `serve` in, so a single user-level config with one `--proxy` makes every project compete for the same port, and pointing one project's clients at another project's proxy records its traffic into the wrong engagement's store.
+- **Fallback, same `--data` only:** an extra `serve --stdio` can take a throwaway `--proxy 127.0.0.1:0`. It still registers the traffic tools and reads what the process on the fixed port captured, because both share the traffic store under `--data`. Its clients must keep using the fixed port, so its traffic tools only see new traffic while that other process is running. The same applies when the Docker container's main process holds the port.
 
 ## The server never appears in my MCP client
 
@@ -64,6 +72,13 @@ A browser write (POST, PUT, PATCH, DELETE) must come from an `Origin` that match
 ## `serve --stdio` refuses to start: `--allowed-host (or ARTEX_ALLOWED_HOSTS) needs an HTTP transport`
 
 `ARTEX_ALLOWED_HOSTS` is set in the environment, often exported from a shell profile for an HTTP server, and stdio MCP clients inherit it. Unset it for stdio configs (for example `"env": {"ARTEX_ALLOWED_HOSTS": ""}` in the MCP server entry), or set it only in the environment of the HTTP `serve`.
+
+## Login does not stick over plain HTTP
+
+The password is accepted, but the next page asks for it again. The session cookie is marked `Secure` and the browser reached the UI over plain HTTP, such as `http://<lan-ip>:9400`, so it drops the cookie. The fix depends on why the cookie is `Secure`:
+
+- **You set `ARTEX_COOKIE_SECURE=true`:** unset it.
+- **Allowed hosts are set** (`--allowed-host` or `ARTEX_ALLOWED_HOSTS`): reach the UI through the HTTPS reverse proxy host, such as `https://artex.example.com`, not the LAN IP or plain HTTP.
 
 ## Claude repeats work or forgets what it did
 

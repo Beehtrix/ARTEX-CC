@@ -144,13 +144,13 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 	id, err := s.t.recordStreamStart(rq, rs, kind, lines)
 	s.applyStreamResponse(f, res)
 	if err != nil {
+		var re *recordError
+		errors.As(err, &re)
 		if rewritten, ruleIDs := appliedRules(lines); rewritten {
-			var re *recordError
-			errors.As(err, &re)
 			slog.Error("failed to record rewritten stream", "kind", kind, "host", f.Request.URL.Hostname(), "step", re.step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("failed to record stream", "kind", kind, "url", f.Request.URL.String(), "err", err)
+		slog.Error("failed to record stream", "kind", kind, "host", f.Request.URL.Hostname(), "url", redactedURL(f.Request.URL), "step", re.step, "err", re.err)
 		return
 	}
 	st.id = id
