@@ -31,7 +31,11 @@ The proxy CA is not trusted. Trust `traffic/_ca/mitmproxy-ca-cert.pem` using the
 
 The `traffic_*` tools and `bind_finding_traffic` are only registered when `serve` runs with `--proxy`. Add `"--proxy", "127.0.0.1:8788"` to the MCP server args.
 
-If another process already holds the proxy port (for example the Docker container's main process), give the second process a throwaway port such as `127.0.0.1:0`. It still registers the traffic tools and reads the same captured traffic.
+## `failed to open traffic proxy` with `address already in use`
+
+`serve --proxy` binds the proxy address before it registers any tools, and exits if another process already holds it. The usual cause is a second Claude Code session: with `--stdio`, every session starts its own `serve`, and they all ask for the same `--proxy` address. The error names the address; `ss -ltnp 'sport = :8788'` (Linux) or `lsof -iTCP:8788 -sTCP:LISTEN` shows which process holds it.
+
+Give each extra process its own address, such as a throwaway `127.0.0.1:0`. It still registers the traffic tools and reads the traffic captured by the process on the shared port, as long as both use the same `--data` directory. Point HTTP clients at the shared port. Alternatively, run one `serve` over HTTP (`--listen`) and connect every session to it. The same applies when the Docker container's main process holds the port.
 
 ## The server never appears in my MCP client
 

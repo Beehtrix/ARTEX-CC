@@ -94,6 +94,8 @@ The `init` command generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.
 
 **Traffic tools missing:** The `traffic_*` tools and `bind_finding_traffic` only appear when `--proxy` is set on `serve`.
 
+**Proxy address already in use:** `serve` exits with "failed to open traffic proxy" when another process holds the `--proxy` address, usually another `--stdio` session's `serve`. Give each extra session its own address, such as `--proxy 127.0.0.1:0`; its traffic tools still read the shared traffic store in the same `--data` directory. Or run one HTTP `serve` for every session.
+
 ## Shell completion
 
 ```sh

@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - The `traffic_get` description said a result could start with a REWRITTEN line for exchanges changed by proxy rewrite rules, but `serve` never sets rewrite rules, so no exchange is rewritten. That part is removed.
+- `serve --proxy` exits with `failed to open traffic proxy` when it cannot listen on the address, typically because a second `--stdio` session's `serve` holds the same port. Before, it logged `traffic proxy failed` and kept running with the `traffic_*` tools registered against a proxy that never started. A proxy that stops with an error after startup now shuts `serve` down through its normal cleanup and exits non-zero. See [Troubleshooting](https://artex-cc.com/docs/troubleshooting/#serve-exits-with-failed-to-open-traffic-proxy) for running several sessions or engagements with a proxy.
 
 ## [0.7.1] - 2026-11-28
 
