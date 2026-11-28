@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -62,6 +63,69 @@ func TestHandleAddHint_BadExpiry(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "expires_at") {
 			t.Errorf("expires_at %q: got %d %s, want 400", exp, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestHandleAddHint_NearExpiryIsNeverAServerError(t *testing.T) {
+	h := newTestAPI(&mockStore{addNodeID: 1}).Handler()
+	for range 50 {
+		exp := time.Now().Add(time.Millisecond).UTC().Format(time.RFC3339Nano)
+		rec := hintRequest(h, http.MethodPost, "/api/hints", `{"text":"x","expires_at":"`+exp+`"}`)
+		if rec.Code != http.StatusOK && rec.Code != http.StatusBadRequest {
+			t.Fatalf("expires_at %s: got %d %s, want 200 or 400", exp, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestHandleAddHint_Limits(t *testing.T) {
+	h := newTestAPI(&mockStore{addNodeID: 1}).Handler()
+	if rec := hintRequest(h, http.MethodPost, "/api/hints", `{"text":"`+strings.Repeat("a", 10_001)+`"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("oversized text: got %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if rec := hintRequest(h, http.MethodPost, "/api/hints", `{"text":"`+strings.Repeat("a", 10_000)+`"}`); rec.Code != http.StatusOK {
+		t.Errorf("text at the limit: got %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if rec := hintRequest(h, http.MethodPost, "/api/hints", `{"text":"`+strings.Repeat("a", 2<<20)+`"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("body over the cap: got %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleListHints_Expired(t *testing.T) {
+	h := newTestAPI(&mockStore{listHints: []tools.Hint{
+		{Node: tools.Node{ID: 1, Kind: tools.KindHint, State: tools.StateHintActive}, Expired: true},
+		{Node: tools.Node{ID: 2, Kind: tools.KindHint, State: tools.StateHintActive}},
+	}}).Handler()
+	rec := hintRequest(h, http.MethodGet, "/api/hints", "")
+	var got []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got) != 2 {
+		t.Fatalf("GET /api/hints: %d %s", rec.Code, rec.Body.String())
+	}
+	if got[0]["expired"] != true || got[0]["id"] != float64(1) {
+		t.Errorf("first hint = %v, want expired", got[0])
+	}
+	if _, ok := got[1]["expired"]; ok {
+		t.Errorf("second hint = %v, want no expired flag", got[1])
+	}
+}
+
+func TestHandleReactivateHint_Broadcasts(t *testing.T) {
+	a := newTestAPI(&mockStore{})
+	ch, unsub := a.hub.Subscribe(globalTopic)
+	defer unsub()
+	if rec := hintRequest(a.Handler(), http.MethodPost, "/api/hints/4/reactivate", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("reactivate: %d %s", rec.Code, rec.Body.String())
+	}
+	got := recvEvents(t, ch, 50*time.Millisecond)
+	if _, ok := got[eventGraphChanged]; !ok || len(got) != 1 {
+		t.Fatalf("events = %v, want one %s", got, eventGraphChanged)
+	}
+
+	a = newTestAPI(&mockStore{reactivateHintErr: tools.ErrHintActive})
+	ch2, unsub2 := a.hub.Subscribe(globalTopic)
+	defer unsub2()
+	hintRequest(a.Handler(), http.MethodPost, "/api/hints/4/reactivate", `{}`)
+	if got := recvEvents(t, ch2, 50*time.Millisecond); len(got) != 0 {
+		t.Fatalf("refused reactivation broadcast %v", got)
 	}
 }
 

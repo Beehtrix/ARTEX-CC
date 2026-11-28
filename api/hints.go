@@ -19,14 +19,14 @@ func (a *API) registerHintsRoutes(mux *http.ServeMux) {
 }
 
 func (a *API) handleListHints(w http.ResponseWriter, r *http.Request) {
-	hints, err := a.store.ListNodes(r.Context(), a.explorationID, tools.KindHint, 0)
+	hints, err := a.store.ListHints(r.Context(), a.explorationID)
 	if err != nil {
 		slog.Error("list hints", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if hints == nil {
-		hints = []tools.Node{}
+		hints = []tools.Hint{}
 	}
 	writeJSON(w, http.StatusOK, hints)
 }
