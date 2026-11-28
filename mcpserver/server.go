@@ -38,6 +38,7 @@ type Server struct {
 	traffic       *traffic.Traffic
 	evidence      *evidence.Store
 	notifier      ToolNotifier
+	onRelease     func(holder string, claims int64)
 	version       string
 }
 
@@ -67,6 +68,12 @@ func WithEvidence(es *evidence.Store) Option {
 // mutating (non-read-only) tool completes successfully.
 func WithNotifier(fn ToolNotifier) Option {
 	return func(s *Server) { s.notifier = fn }
+}
+
+// WithReleaseNotifier returns an Option that installs a callback invoked with
+// each holder whose claims an ended session released, by its label.
+func WithReleaseNotifier(fn func(holder string, claims int64)) Option {
+	return func(s *Server) { s.onRelease = fn }
 }
 
 // WithVersion returns an Option that sets the version reported to MCP clients.
