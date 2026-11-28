@@ -55,26 +55,63 @@ Settled:
 - MCP tool calls and hook events form the third stream, `agent`. They are agent activity, not target traffic, and they need their own retention and redaction.
 - Retention defaults to 7 days per stream and is configurable per stream. It covers ARTEX's local audit files only; whatever backend receives an export applies its own retention.
 
-Alerts are records in the stream of the event that triggered them, with `event.name` `artex.alert`, so a backend that ingests a stream gets its alerts without a second source.
+Each stream is one active file, `<data>/audit/<stream>.jsonl` (`target.jsonl`, `agent.jsonl`, `anthropic.jsonl`), and every record carries `artex.stream` with the same value. Alerts are records in the stream of the event that triggered them, with `event_name` `artex.alert`, so a backend that ingests a stream gets its alerts without a second source.
 
 ## 3. Record schema direction
 
 Settled: OpenTelemetry semantic conventions are canonical. The schema is versioned as `artex.audit/v1`; fields are added within a major version and never change type or meaning.
 
-- Each record is an OTel log record with a fixed event name, not a span. Audit needs every record, and spans are sampled. When an inbound W3C `traceparent` is known (HTTP MCP calls and Anthropic requests from Claude Code with tracing on), the record carries that trace and span id.
-- The JSONL line and the OTLP record use the same names. The JSONL line is a flat object with dotted keys, one record per line.
-- Standard HTTP fields use stable semconv names: `http.request.method`, `url.full`, `url.scheme`, `server.address`, `server.port`, `http.response.status_code`, `error.type`, `client.address`, `user_agent.original`. Development-status names are used where nothing stable exists (`url.template`, `http.request.body.size`, `http.response.body.size`).
-- `gen_ai.*` is used where it applies: tool calls (`gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`) and the Anthropic stream (`gen_ai.provider.name=anthropic`, `gen_ai.request.model`, `gen_ai.response.id`, `gen_ai.usage.*`). These conventions are Development status and pinned to a named version in one place.
-- Alerts use `security_rule.name` (the detector code, such as `scope.out`), `security_rule.category`, `security_rule.version` and `security_rule.reference`, plus `artex.alert.severity` (the five-level severity from section 6; the record's own `severity` stays `INFO`, `WARN` or `ERROR`) and `artex.subject_event_id` pointing at the record that triggered them.
-- Claude Code's own attribute names are reused verbatim where ARTEX records the same thing (`session.id`, `agent_id`, `parent_agent_id`), so a backend joins the two sources without a mapping. Per-run agent ids do not go in `gen_ai.agent.id`, which semconv reserves for a stable hosted-agent resource, and nothing goes in ECS `agent.*`, which names the shipper.
-- ARTEX-only fields go under `artex.*`: `artex.stream`, `artex.task_id`, `artex.intent_id`, `artex.identity`, `artex.exchange_id`, `artex.in_scope`, `artex.scope_rule`, `artex.signals`, `artex.attribution.*` (section 4).
-- Every record carries `schema`, `event.id` (time-ordered, for dedup under at-least-once shipping), a per-stream sequence number (so gaps are visible) and the event time in RFC 3339 UTC with nanoseconds.
-- ARTEX computes the registrable domain (`artex.registered_domain`) itself. Detections need it, and OTLP data bypasses most backends' ingest pipelines.
+- Each record is an OTel log record with a fixed event name, not a span. Audit needs every record, and spans are sampled.
+- The JSONL line is a flat object with dotted keys, one record per line, and `time` is the first key. The log record's own fields use their log data model names, as the Collector's OTTL spells them, and every other key is an attribute. The OTLP record uses the same names, so queries work the same on both paths.
+- No alias fields in v1, and no key appears at both resource and record level.
+
+Log record fields:
+
+| Field | OTLP field | Notes |
+|---|---|---|
+| `time` | `Timestamp` | Event time, not write time, RFC 3339 UTC with nanoseconds |
+| `severity_number`, `severity_text` | `SeverityNumber`, `SeverityText` | `9 INFO`, `13 WARN` or `17 ERROR`; alerts map their detection severity onto these (below) |
+| `event_name` | `EventName` | `artex.http`, `artex.tunnel` (`target`); `artex.tool_call`, `artex.hook` (`agent`); `artex.model_request` (`anthropic`); `artex.alert` and `artex.heartbeat` (any stream). Semconv deprecated the `event.name` attribute in favor of this field |
+| `body` | `Body` | Short human summary; for alerts, the reason. Never request or response content, never secrets |
+| `trace_id`, `span_id` | `TraceId`, `SpanId` | When an inbound W3C `traceparent` is known (HTTP MCP calls, Anthropic requests from Claude Code with tracing on) |
+
+Resource attributes (section 9): `service.name=artex-cc`, `service.version`, `service.instance.id` and `artex.engagement_id`. Every JSONL line carries them; on OTLP they are only on the resource.
+
+Record attributes:
+
+| Group | Attributes |
+|---|---|
+| Record identity | `log.record.uid` (ULID, for dedup under at-least-once shipping), `artex.seq` (per-stream sequence, so gaps are visible), `artex.schema_version` (semver, `1.0.0` at release; minors only add optional fields), `artex.stream`, `artex.truncated` (set when a field was cut to fit the line cap) |
+| Agent identity | `session.id`, `agent_id`, `parent_agent_id` (Claude Code's own names), `mcp.session.id` (keyed hash) |
+| ARTEX attribution | `artex.task_id`, `artex.intent_id`, `artex.exploration_id`, `artex.identity`, `artex.attribution.<field>_source`, `artex.attribution.<field>_trust` (section 4) |
+| HTTP (stable semconv) | `http.request.method`, `url.full`, `url.scheme`, `server.address`, `server.port`, `client.address`, `http.response.status_code`, `user_agent.original`, `error.type` |
+| HTTP (Development semconv) | `url.template`, `http.request.body.size`, `http.response.body.size` |
+| Scope and linking | `artex.in_scope`, `artex.destination_class` (`target`, `infra`, `other`), `artex.scope_rule`, `artex.policy_action` (`observe`, `flag`, `block`), `artex.registered_domain`, `artex.exchange_id`, `artex.signals`, `artex.duration_ns` |
+| Tunnels | `artex.tunnel.reason`, `artex.tunnel.bytes_sent`, `artex.tunnel.bytes_received` |
+| Tool calls | `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `artex.tool.mutating`, `artex.tool.args_hmac`; `error.type` on failure |
+| Hook events | `gen_ai.tool.name`, `artex.hook.event_name` (Claude Code's `hook_event_name`, such as `PreToolUse`), `artex.hook.decision` (`allow`, `deny`), `artex.hook.command_hmac`, `server.address` when the command names a host |
+| Anthropic stream | `gen_ai.provider.name=anthropic`, `gen_ai.operation.name=chat`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens` (includes cached tokens), `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `artex.time_to_first_token_ns`, plus the HTTP fields |
+| Alerts | `security_rule.name` (the detector code, such as `scope.out`), `security_rule.description`, `security_rule.category`, optional `security_rule.version` and `security_rule.reference`, `artex.alert.severity`, `artex.subject_event_id` (the `log.record.uid` of the triggering record), plus that record's `server.*`, `url.full`, `gen_ai.tool.name`, scope and exchange fields |
+| Heartbeats | `artex.heartbeat.interval_s`, `artex.heartbeat.uptime_s`, `artex.heartbeat.events_total`, `artex.heartbeat.dropped_total`, `artex.heartbeat.write_errors_total` |
+
+Rules behind the names:
+
+- Claude Code's own attribute names are reused verbatim where ARTEX records the same thing (`session.id`, `agent_id`, `parent_agent_id`), so a backend joins the two sources without a mapping. Per-run agent ids do not go in `gen_ai.agent.id`, which semconv reserves for a stable hosted-agent resource, and nothing goes in ECS `agent.*`, which names the shipper. ECS `event.*` fields (`event.kind`, `event.action`, `event.dataset`, `event.outcome`) are not emitted: `event_name` and `artex.stream` carry the same information, and failures set `error.type`.
+- `gen_ai.*` and `mcp.*` are Development conventions, now maintained in the separate GenAI semantic conventions repository, and are pinned to a named version in one place.
+- ARTEX-only fields go under `artex.*`. ARTEX computes the registrable domain (`artex.registered_domain`) itself, since detections need it and OTLP data bypasses most backends' ingest pipelines.
+- Digests are keyed (section 7), so the names say `hmac` rather than naming a bare hash.
+- Severity: `artex.alert.severity` is the five-level detection severity from section 5, after correlation, and it drives routing. The record's own severity is coarser: `info` and `notice` are `9 INFO`, `warning` is `13 WARN`, `high` and `critical` are `17 ERROR`. Records that are not alerts are `INFO`, or `WARN` for a failed tool call, a denied hook or a failed model request.
 
 Illustrative `target` record:
 
 ```json
-{"schema":"artex.audit/v1","time":"2026-11-28T15:04:05.123456789Z","event.name":"artex.egress.http","event.id":"01JDZ6Q8K4V9W2B3N5M7P0R1ST","artex.stream":"target","artex.seq":4211,"severity":"INFO","service.name":"artex-cc","service.instance.id":"b2c4...","artex.task_id":"t-17","http.request.method":"POST","url.full":"https://app.example.test/api/login?token=REDACTED","server.address":"app.example.test","server.port":443,"http.response.status_code":200,"http.request.body.size":412,"http.response.body.size":1880,"artex.in_scope":true,"artex.scope_rule":"*.example.test","artex.identity":"chat/7f3a","artex.attribution.identity_trust":"verified","artex.exchange_id":"x-9b1e"}
+{"time":"2026-11-28T15:04:05.123456789Z","severity_number":9,"severity_text":"INFO","event_name":"artex.http","body":"POST https://app.example.test/api/login?token=REDACTED 200","service.name":"artex-cc","service.version":"0.9.0","service.instance.id":"b2c4e1d0","artex.engagement_id":"eng_4d09","log.record.uid":"01JDZ6Q8K4V9W2B3N5M7P0R1ST","artex.seq":4211,"artex.schema_version":"1.0.0","artex.stream":"target","artex.task_id":"t-17","http.request.method":"POST","url.full":"https://app.example.test/api/login?token=REDACTED","url.template":"/api/login","server.address":"app.example.test","server.port":443,"http.response.status_code":200,"http.request.body.size":412,"http.response.body.size":1880,"artex.in_scope":true,"artex.destination_class":"target","artex.scope_rule":"*.example.test","artex.identity":"chat/7f3a","artex.attribution.identity_trust":"claimed","artex.exchange_id":"1764342245-0042"}
+```
+
+An alert about another request:
+
+```json
+{"time":"2026-11-28T15:04:09.000000001Z","severity_number":13,"severity_text":"WARN","event_name":"artex.alert","body":"paste.example.net is not in the scope of t-17","service.name":"artex-cc","service.version":"0.9.0","service.instance.id":"b2c4e1d0","artex.engagement_id":"eng_4d09","log.record.uid":"01JDZ6QC0000000000000000AB","artex.seq":4212,"artex.schema_version":"1.0.0","artex.stream":"target","artex.task_id":"t-17","security_rule.name":"scope.out","security_rule.description":"Out-of-scope egress","security_rule.category":"scope","artex.alert.severity":"warning","artex.subject_event_id":"01JDZ6QB9ZZZZZZZZZZZZZZZZZ","server.address":"paste.example.net","server.port":443,"artex.in_scope":false,"artex.identity":"chat/7f3a"}
 ```
 
 Mappings, not aliases: v1 emits only the canonical names. The docs publish mapping tables from the canonical names to Elastic ECS, Splunk CIM, OCSF (HTTP Activity 4002, Network Activity 4001, Detection Finding 2004), CrowdStrike CPS and Google SecOps UDM. Shippers and collectors rename fields on the way in; reference configs for that live in the example repos.
@@ -166,7 +203,7 @@ Settled: redaction is a rule file with default mask sets that users can extend, 
 Settled: ARTEX stays vendor agnostic. These outputs are generic; vendor configuration lives in separate example repos.
 
 1. **JSONL files** (always on, authoritative). `<data>/audit/<stream>.jsonl`, created at startup even when empty. One complete UTF-8 line per record, written with a single append. Rotation renames to a name the active glob does not match (for example `target.jsonl.20261128T100000Z`) and never truncates in place, which is what file tailers (vendor agents, Filebeat, Splunk UF, Vector, Fluent Bit, the Collector's `filelog`) need. Individual fields are bounded so no line nears common 1 MB per-event limits. No MCP tool can delete or rewrite these files.
-2. **OTLP logs** (opt-in with `ARTEX_AUDIT_OTLP`). Standard `OTEL_EXPORTER_OTLP_*` variables configure it once enabled; setting them alone does not turn export on, since they are often set host-wide. `http/protobuf` is the default protocol, because several backends accept nothing else. One instrumentation scope per stream plus the `artex.stream` attribute let a collector route streams; per-stream endpoint and header overrides cover direct-to-vendor setups. The OTLP copy can drop under backpressure and counts what it drops; the files cannot.
+2. **OTLP logs** (opt-in with `ARTEX_AUDIT_OTLP`, which lists the streams to export, for example `target,agent`; `anthropic` is exported only when listed). Standard `OTEL_EXPORTER_OTLP_*` variables configure it once enabled; setting them alone does not turn export on, since they are often set host-wide. `http/protobuf` is the default protocol, because several backends accept nothing else. One instrumentation scope per stream (`artex/audit/<stream>`) plus the `artex.stream` attribute let a collector route streams; per-stream endpoint and header overrides cover direct-to-vendor setups. The OTLP copy can drop under backpressure and counts what it drops; the files cannot.
 3. **HTTP sink** (opt-in). The alert webhook and a batched sink are one implementation: URL, static headers with values from environment variables or files, body framing `ndjson`, `json_array` or `single`, gzip, batching by count and bytes (1 MB and 1000 records by default), retry with backoff that honors `Retry-After`, and replay from the JSONL files after a restart, with a configurable maximum age. A filter selects `alerts` or `all` and streams. Its own traffic is excluded from the proxy and from detections.
 4. **Metrics** (opt-in), over OTLP and a Prometheus `/metrics` endpoint on its own listener, loopback by default with optional bearer auth. Metric temporality follows the standard environment variable, since some backends accept only delta. See section 9.
 
@@ -204,11 +241,10 @@ Names are proposals and will be fixed in the implementing PRs. Precedence is fla
 | `ARTEX_EGRESS_ALLOW` | Anthropic hosts | Infrastructure allow-list (hosts or a file) |
 | `--redaction` / `ARTEX_REDACTION`, `ARTEX_REDACTION_PROFILE` | `<data>/redaction.toml`, `evidence` | Rule file and profile |
 | `ARTEX_ANTHROPIC_HOSTS` | none | Extra hosts for the `anthropic` stream |
-| `ARTEX_AUDIT_OTLP` | `off` | Enables OTLP export of audit records; standard `OTEL_*` variables configure it but never enable it |
-| `ARTEX_AUDIT_OTLP_STREAMS` | `target,agent` | Streams exported over OTLP |
+| `ARTEX_AUDIT_OTLP` | `off` | Streams to export as OTLP logs, for example `target,agent`; `anthropic` only when listed. Standard `OTEL_*` variables configure the exporter but never enable it |
 | `ARTEX_HTTP_SINK_URL`, `_HEADERS`, `_FORMAT`, `_EVENTS` | unset | HTTP sink and alert webhook |
 | `--metrics-listen` / `ARTEX_METRICS_LISTEN` | unset | Prometheus endpoint |
-| `ARTEX_OTEL_LOGS`, `ARTEX_OTEL_METRICS` | `off` | OTLP export of ARTEX's own logs and metrics, configured by the same `OTEL_*` variables |
+| `ARTEX_LOGS_OTLP`, `ARTEX_METRICS_OTLP` | `off` | OTLP export of ARTEX's own logs and metrics (`on` or `off`), configured by the same `OTEL_*` variables. Named after `ARTEX_AUDIT_OTLP` |
 | `ARTEX_LOG_FORMAT` | `text` | `text` or `json` on stderr |
 
 No MCP tool changes redaction, retention, policy or export settings.
@@ -253,8 +289,8 @@ Recorded 2026-11-28 by the maintainer.
 - ARTEX stays vendor agnostic: no vendor dashboards or configs in this repo; examples live in separate example repos.
 - Per-agent tagging is implemented where feasible; spoofable labels are marked as claimed.
 - Agents see only low-severity, mistake-shaped notices; the operator sees everything.
-- OpenTelemetry semantic conventions are canonical: `server.address`/`server.port` for the target host, stable HTTP semconv names, `gen_ai.*` where applicable, ARTEX-only fields under `artex.*`. ECS, Splunk CIM, OCSF, CrowdStrike CPS and Google SecOps UDM get published mapping tables, with no alias fields in v1.
-- OTLP export uses the official OpenTelemetry Go SDK, with `http/protobuf` as the default protocol, enabled with `ARTEX_AUDIT_OTLP`. Audit records are OTel log events, and the JSONL files are the source of truth.
+- OpenTelemetry semantic conventions are canonical: `server.address`/`server.port` for the target host, stable HTTP semconv names, `gen_ai.*` where applicable, ARTEX-only fields under `artex.*`. Records are flat OTel log records (section 3), with OTel log severity on the record and the detection level in `artex.alert.severity`. ECS, Splunk CIM, OCSF, CrowdStrike CPS and Google SecOps UDM get published mapping tables, with no alias fields in v1.
+- OTLP export uses the official OpenTelemetry Go SDK, with `http/protobuf` as the default protocol, enabled per stream with `ARTEX_AUDIT_OTLP`. Audit records are OTel log events, and the JSONL files are the source of truth.
 - ARTEX's own logs and metrics are part of the observability story: an OTel log bridge with optional JSON output, operational metrics over OTLP and `/metrics`, and one shared resource across all signals.
 
 Usage wrap-up, which shares the runner's `rate_limit_event` parsing with phase 4's runner metrics, is planned separately in `docs/USAGE_WRAPUP_PLAN.md`.
