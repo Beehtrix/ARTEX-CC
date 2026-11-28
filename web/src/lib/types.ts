@@ -50,8 +50,7 @@ export interface UnownedWarning {
   oldest_unowned_since?: string
 }
 
-// Operator alerts, as the claims_released and change_unowned_over_threshold
-// SSE events carry them.
+// Payloads of the operator alert SSE events.
 export interface ClaimsReleasedAlert {
   holder: string
   count: number
