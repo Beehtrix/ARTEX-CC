@@ -9,6 +9,7 @@ function Toaster(props: ToasterProps) {
     <Sonner
       theme={theme_mode}
       className="toaster group"
+      closeButton
       style={
         {
           "--normal-bg": "var(--popover)",
