@@ -134,6 +134,22 @@ func cookieSecure(env string) (*bool, error) {
 	return &b, nil
 }
 
+// agentScopeAutoApprove resolves the engagement's agent_scope_auto_approve
+// setting and ARTEX_AGENT_SCOPE_AUTO_APPROVE, which overrides it either way.
+// An unparsable env value is an error, so a typo cannot silently change who
+// approves scope.
+func agentScopeAutoApprove(engagement bool, env string) (bool, error) {
+	v := strings.TrimSpace(env)
+	if v == "" {
+		return engagement, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("ARTEX_AGENT_SCOPE_AUTO_APPROVE=%q is not a boolean (use 1/true or 0/false)", env)
+	}
+	return b, nil
+}
+
 // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
 // hold several comma-separated hosts; flags win over the env var. stdio is
 // refused because it has no HTTP listener to put behind a proxy.
@@ -425,6 +441,16 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
+	autoScope, err := agentScopeAutoApprove(engCfg.AgentScopeAutoApprove, os.Getenv("ARTEX_AGENT_SCOPE_AUTO_APPROVE"))
+	if err != nil {
+		slog.Error("invalid agent scope auto-approve setting", "err", err)
+		os.Exit(1)
+	}
+	if autoScope {
+		s.SetAgentScopeAutoApprove(true)
+		slog.Warn("agent scope auto-approve is on: agents can widen the enforced scope without operator approval")
+	}
+
 	if keyHex := os.Getenv("ARTEX_CREDENTIAL_KEY"); keyHex != "" {
 		key, err := store.ParseCredentialKey(keyHex)
 		if err != nil {
@@ -704,6 +730,7 @@ func cmdInit(args []string) {
 	goal := fs.String("goal", "", "engagement goal")
 	desc := fs.String("description", "", "target description")
 	dataDir := fs.String("data", ".", "data directory for config file")
+	autoScope := fs.Bool("agent-scope-auto-approve", false, "enforce agents' scope widening at once instead of holding it for operator approval (unsafe against prompt injection; for unattended runs)")
 	fs.Parse(args)
 
 	if *showVersion {
@@ -759,6 +786,8 @@ func cmdInit(args []string) {
 		ExplorationID: explorationID,
 		Goal:          *goal,
 		Description:   *desc,
+
+		AgentScopeAutoApprove: *autoScope,
 	}
 	if err := config.SaveEngagement(*dataDir, engCfg); err != nil {
 		slog.Error("failed to save config", "err", err)
@@ -776,6 +805,9 @@ func cmdInit(args []string) {
 			"goal":           *goal,
 			"description":    *desc,
 		}
+		if *autoScope {
+			info["agent_scope_auto_approve"] = true
+		}
 		if certPath != "" {
 			info["ca_cert_path"] = certPath
 		}
@@ -789,6 +821,9 @@ func cmdInit(args []string) {
 	fmt.Printf("  Task ID:        %d\n", taskID)
 	fmt.Printf("  Exploration ID: %d\n", explorationID)
 	fmt.Printf("  Config written: %s/.artex.json\n", *dataDir)
+	if *autoScope {
+		fmt.Println("  Agent scope auto-approve is on: agents can widen the enforced scope without your approval.")
+	}
 	fmt.Println()
 	if certPath != "" {
 		fmt.Printf("  CA certificate: %s\n", certPath)

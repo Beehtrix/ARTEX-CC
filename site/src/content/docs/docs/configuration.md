@@ -64,6 +64,7 @@ See [Plugins](/docs/plugins/) for how the plugin directory is scanned and what a
 | `--data DIR` | Where to write `.artex.json` and the proxy CA. Created 0711 if missing, like `serve` does | `.` |
 | `--dry-run` | Show what would be created without creating it | off |
 | `--format FMT` | Output format, `text` or `json` | `text` |
+| `--agent-scope-auto-approve` | Store `"agent_scope_auto_approve": true` in `.artex.json`, so agents' scope widening is enforced at once instead of waiting for your approval on the [Scope tab](/docs/web-ui/#scope). For unattended runs only; see [Agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) | off |
 
 ## `health` flags
 
@@ -92,6 +93,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_PROXY_AUTH` | | `user:password` the recording proxy requires, as Basic `Proxy-Authorization`, from clients other than loopback. Required when `--proxy` is not a loopback address | none |
 | `ARTEX_INTENT_LEASE` | | How long a `start_intent` claim stays exclusive, in whole minutes (Go duration such as `2m`). Shorten it only for tests and evals | `30m` |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | | How long an unrestored target change may go with no live claim on its restoration before `graph_overview`, `list_changes`, the report and the eval scorecard flag it, in whole minutes. Set it to about two `/loop` intervals if you loop slower than every 5 minutes | `10m` |
+| `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | | Enforce agents' scope widening at once instead of holding it pending (`1`/`true`), or force it off (`0`/`false`). Overrides the engagement's `agent_scope_auto_approve` either way; any value that is not a boolean is a startup error. Reopens the scope-widening risk on purpose; see [Agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) | the engagement's setting, else off |
 | `ARTEX_REQUIRE_IDENTITY` | `--require-identity` | Refuse intent claims from callers without a verified identity (`1`/`true`). Any value that is not a boolean is a startup error. HTTP only | off |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |

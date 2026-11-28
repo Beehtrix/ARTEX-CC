@@ -41,8 +41,10 @@ const companyScopeEnforcedSQL = `
 
 // AddTaskScope records a scope entry and reports whether it is pending. An
 // agent entry that would widen a task already restricted to a host scope is
-// pending: listed for the operator to approve, but not enforced. Entries
-// from other sources take effect at once and approve a matching pending one.
+// pending: listed for the operator to approve, but not enforced, unless the
+// agent scope auto-approve opt-in is on, which enforces it at once and marks
+// it auto_approved. Entries from other sources take effect at once and
+// approve a matching pending one.
 func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (bool, error) {
 	if source == "" {
 		source = "agent"
@@ -135,19 +137,25 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 	} else if err != nil {
 		return false, err
 	}
-	pending := false
+	pending, autoApproved := false, false
 	if source == "agent" && ts.Kind != "icp" && ts.Kind != "keyword" {
 		if err := tx.QueryRowContext(ctx, `SELECT `+taskScopeRestrictedSQL, taskID).Scan(&pending); err != nil {
 			return false, err
 		}
+		if pending && s.agentScopeAutoApprove {
+			pending, autoApproved = false, true
+		}
 	}
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO task_scope (task_id, kind, company_id, domain, net, value, source, reason, pending)
-		VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''), $9)
+		INSERT INTO task_scope (task_id, kind, company_id, domain, net, value, source, reason, pending, auto_approved)
+		VALUES ($1, $2, $3, $4, $5::cidr, $6, $7, NULLIF($8, ''), $9, $10)
 		ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
-		DO UPDATE SET pending = task_scope.pending AND EXCLUDED.pending
+		DO UPDATE SET pending = task_scope.pending AND EXCLUDED.pending,
+			auto_approved = EXCLUDED.source = 'agent'
+				AND (task_scope.auto_approved OR (task_scope.pending AND EXCLUDED.auto_approved)),
+			updated_at = CASE WHEN task_scope.pending AND NOT EXCLUDED.pending THEN now() ELSE task_scope.updated_at END
 		RETURNING pending`,
-		taskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Source, ts.Reason, pending,
+		taskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Source, ts.Reason, pending, autoApproved,
 	).Scan(&pending); err != nil {
 		return false, err
 	}
@@ -221,13 +229,13 @@ func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.Sco
 	rows, err := s.QueryContext(ctx, `
 		SELECT ts.id, 'task' AS tbl, ts.kind,
 			COALESCE(ts.domain, ts.net::text, ts.value, c.name, ''),
-			COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, ''), ts.pending, ts.created_at
+			COALESCE(c.name, ''), ts.source, COALESCE(ts.reason, ''), ts.pending, ts.auto_approved, ts.created_at
 		FROM task_scope ts LEFT JOIN companies c ON c.id = ts.company_id
 		WHERE ts.task_id = $1
 		UNION ALL
 		SELECT cs.id, 'company', cs.kind,
 			COALESCE(cs.domain, cs.net::text, cs.value, cs.raw),
-			c.name, '', COALESCE(cs.reason, ''), cs.pending, cs.created_at
+			c.name, 'agent', COALESCE(cs.reason, ''), cs.pending, cs.auto_approved, cs.created_at
 		FROM company_scope cs JOIN companies c ON c.id = cs.company_id
 		WHERE cs.company_id IN (`+taskCompaniesSQL+`)
 		ORDER BY tbl DESC, id`, taskID)
@@ -238,7 +246,7 @@ func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.Sco
 	out := []tools.ScopeEntry{}
 	for rows.Next() {
 		var e tools.ScopeEntry
-		if err := rows.Scan(&e.ID, &e.Table, &e.Kind, &e.Value, &e.Company, &e.Source, &e.Reason, &e.Pending, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Table, &e.Kind, &e.Value, &e.Company, &e.Source, &e.Reason, &e.Pending, &e.AutoApproved, &e.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -252,9 +260,9 @@ func (s *Store) ApproveScopeEntry(ctx context.Context, taskID int64, table strin
 	var q string
 	switch table {
 	case "task":
-		q = `UPDATE task_scope SET pending = false WHERE task_id = $1 AND id = $2`
+		q = `UPDATE task_scope SET pending = false, updated_at = now() WHERE task_id = $1 AND id = $2`
 	case "company":
-		q = `UPDATE company_scope SET pending = false WHERE id = $2 AND company_id IN (` + taskCompaniesSQL + `)`
+		q = `UPDATE company_scope SET pending = false, updated_at = now() WHERE id = $2 AND company_id IN (` + taskCompaniesSQL + `)`
 	default:
 		return fmt.Errorf("unknown scope table: %s", table)
 	}

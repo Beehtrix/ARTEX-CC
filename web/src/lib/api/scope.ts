@@ -9,6 +9,7 @@ export interface ScopeEntry {
   source?: string
   reason?: string
   pending: boolean
+  auto_approved?: boolean
   created_at: string
 }
 

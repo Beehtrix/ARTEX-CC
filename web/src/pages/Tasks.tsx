@@ -366,6 +366,11 @@ function ScopeTab() {
           {e.table === 'company' && e.company ? ` of ${e.company}` : ''}
           {e.source ? `, ${e.source}` : ''}
         </span>
+        {e.auto_approved && (
+          <Badge variant="medium" className="ml-2" title="Added by an agent and enforced without your approval (agent scope auto-approve)">
+            auto-approved
+          </Badge>
+        )}
         {e.reason && <p className="text-xs text-muted-foreground">{e.reason}</p>}
       </div>
       <div className="flex shrink-0 gap-2">

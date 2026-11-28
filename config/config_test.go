@@ -15,6 +15,8 @@ func TestSaveAndLoadEngagement(t *testing.T) {
 		ExplorationID: 7,
 		Goal:          "test goal",
 		Description:   "test description",
+
+		AgentScopeAutoApprove: true,
 	}
 	if err := SaveEngagement(dir, cfg); err != nil {
 		t.Fatalf("SaveEngagement: %v", err)
@@ -35,6 +37,9 @@ func TestSaveAndLoadEngagement(t *testing.T) {
 	}
 	if got.Description != cfg.Description {
 		t.Errorf("Description = %q, want %q", got.Description, cfg.Description)
+	}
+	if !got.AgentScopeAutoApprove {
+		t.Error("AgentScopeAutoApprove = false, want true")
 	}
 }
 

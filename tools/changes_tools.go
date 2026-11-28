@@ -46,7 +46,7 @@ func ParseChangeCursor(s string) (ChangeCursor, error) {
 }
 
 // Change is one created or updated row. Kind is finding, fact, intent, goal,
-// hint or asset; Fields is what the agent sees.
+// hint, asset, scope or company_scope; Fields is what the agent sees.
 type Change struct {
 	Kind   string
 	Cursor ChangeCursor
@@ -62,12 +62,14 @@ type HeldClaim struct {
 }
 
 var changeGroups = map[string]string{
-	"finding": "findings",
-	"fact":    "facts",
-	"intent":  "intents",
-	"goal":    "goals",
-	"hint":    "hints",
-	"asset":   "assets",
+	"finding":       "findings",
+	"fact":          "facts",
+	"intent":        "intents",
+	"goal":          "goals",
+	"hint":          "hints",
+	"asset":         "assets",
+	"scope":         "scope",
+	"company_scope": "company_scope",
 }
 
 func RegisterChangeTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -78,7 +80,7 @@ func makeListChanges(store Store, taskID, explorationID int64) Tool {
 	return Tool{
 		Name:     "list_changes",
 		Category: CategoryExploration,
-		Description: "What changed since you last looked: new or updated findings, facts, intents (with state and claim holder), goals, hints and assets, oldest first. " +
+		Description: "What changed since you last looked: new or updated findings, facts, intents (with state and claim holder), goals, hints, assets, task scope entries (scope) and the scope lines of companies the task names (company_scope), oldest first. A scope or company_scope entry shows its source, whether it is pending the operator's approval, and auto_approved when an agent's entry was enforced without that approval. " +
 			"Pass since as the changes_cursor from graph_overview, the cursor from your previous list_changes call, or an RFC 3339 timestamp. " +
 			"Also returns unrestored_target_changes, changes to targets that nobody has restored yet (see record_target_change), unowned_target_changes, the ids of those with no live owner, and session, your own holder label as it appears in claimed_by, and my_claims, the intents you hold with their expiry; renew one by calling start_intent again. " +
 			"Pass the same owner you pass to start_intent, if any; without a session or owner, session and my_claims are replaced by claims_error. " +

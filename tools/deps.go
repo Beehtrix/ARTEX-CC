@@ -201,15 +201,18 @@ type ScopeRule struct {
 // ScopeEntry is one row of a task's scope or of the scope of a company the
 // task covers, as the operator reviews it. Table is "task" or "company".
 type ScopeEntry struct {
-	ID        int64     `json:"id"`
-	Table     string    `json:"table"`
-	Kind      string    `json:"kind"`
-	Value     string    `json:"value"`
-	Company   string    `json:"company,omitempty"`
-	Source    string    `json:"source,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	Pending   bool      `json:"pending"`
-	CreatedAt time.Time `json:"created_at"`
+	ID      int64  `json:"id"`
+	Table   string `json:"table"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+	Company string `json:"company,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Pending bool   `json:"pending"`
+	// AutoApproved marks an agent entry the auto-approve opt-in enforced
+	// without the operator's approval.
+	AutoApproved bool      `json:"auto_approved,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // FindingInput holds the parameters for creating a finding.
