@@ -58,7 +58,7 @@ func (a *API) setSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig)
 	if err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts, so http://localhost login works
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts or ARTEX_COOKIE_SECURE, so http://localhost login works
 		Name:     sessionCookie,
 		Value:    expiry + "." + sig,
 		Path:     "/",
@@ -73,8 +73,12 @@ func (a *API) setSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig)
 
 // secureCookie reports whether the session cookie should be Secure. Behind a
 // reverse proxy ARTEX sees plain HTTP on loopback, so allowed hosts stand in
-// for TLS there.
+// for TLS there. X-Forwarded-Proto is not read, because ARTEX cannot tell a
+// proxy's header from one a client sent directly.
 func (a *API) secureCookie(r *http.Request) bool {
+	if a.cookieSecure != nil {
+		return *a.cookieSecure
+	}
 	return r.TLS != nil || len(a.allowedHosts) > 0
 }
 
@@ -272,7 +276,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts, so http://localhost login works
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts or ARTEX_COOKIE_SECURE, so http://localhost login works
 		Name:     sessionCookie,
 		Value:    "",
 		Path:     "/",

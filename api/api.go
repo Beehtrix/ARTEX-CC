@@ -28,6 +28,7 @@ type API struct {
 
 	authRequired bool
 	allowedHosts []string
+	cookieSecure *bool
 	authMu       sync.Mutex
 	setupToken   string
 }
@@ -47,6 +48,10 @@ func WithRunner(r ChatRunner) Option {
 
 func WithAllowedHosts(hosts []string) Option {
 	return func(a *API) { a.allowedHosts = hosts }
+}
+
+func WithCookieSecure(secure bool) Option {
+	return func(a *API) { a.cookieSecure = &secure }
 }
 
 func WithClaudeBin(path string) Option {

@@ -274,3 +274,40 @@ func TestSessionCookieSecureWithAllowedHosts(t *testing.T) {
 		t.Fatal("logout cookie behind a reverse proxy must be Secure")
 	}
 }
+
+func TestSessionCookieSecureOverride(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		secure bool
+		url    string
+		hosts  []string
+	}{
+		{name: "forced on over plain HTTP", secure: true, url: "http://localhost:9400"},
+		{name: "forced off over TLS", secure: false, url: "https://localhost:9400"},
+		{name: "forced off with allowed hosts", secure: false, url: "http://localhost:9400", hosts: []string{"artex.example.com"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true), WithAllowedHosts(tt.hosts), WithCookieSecure(tt.secure))
+			h := a.Handler()
+
+			r := httptest.NewRequest("POST", tt.url+"/api/auth/init", strings.NewReader(initBody(t, a, "correct horse")))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 200 {
+				t.Fatalf("init: %d %s", w.Code, w.Body)
+			}
+			session := sessionFrom(t, w)
+			if session.Secure != tt.secure {
+				t.Fatalf("session Secure = %v, want %v", session.Secure, tt.secure)
+			}
+
+			r = httptest.NewRequest("POST", tt.url+"/api/auth/logout", nil)
+			r.AddCookie(session)
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if got := sessionFrom(t, w).Secure; got != tt.secure {
+				t.Fatalf("logout Secure = %v, want %v", got, tt.secure)
+			}
+		})
+	}
+}

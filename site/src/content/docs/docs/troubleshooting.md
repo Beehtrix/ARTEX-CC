@@ -65,6 +65,13 @@ A browser write (POST, PUT, PATCH, DELETE) must come from an `Origin` that match
 
 `ARTEX_ALLOWED_HOSTS` is set in the environment, often exported from a shell profile for an HTTP server, and stdio MCP clients inherit it. Unset it for stdio configs (for example `"env": {"ARTEX_ALLOWED_HOSTS": ""}` in the MCP server entry), or set it only in the environment of the HTTP `serve`.
 
+## Login does not stick over plain HTTP
+
+The password is accepted, but the next page asks for it again. The session cookie is marked `Secure` and the browser reached the UI over plain HTTP, such as `http://<lan-ip>:9400`, so it drops the cookie. The fix depends on why the cookie is `Secure`:
+
+- **You set `ARTEX_COOKIE_SECURE=true`:** unset it.
+- **Allowed hosts are set** (`--allowed-host` or `ARTEX_ALLOWED_HOSTS`): reach the UI through the HTTPS reverse proxy host, such as `https://artex.example.com`, not the LAN IP or plain HTTP.
+
 ## Claude repeats work or forgets what it did
 
 Make sure it calls `graph_overview` at the start of each planning cycle. Clients that do not read MCP resources (Zed, for example) never receive the `artex://engagement` workflow guide, so start the conversation with "call `graph_overview`".
