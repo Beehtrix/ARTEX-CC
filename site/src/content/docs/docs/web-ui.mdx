@@ -106,14 +106,6 @@ When several agents work one engagement, the Dashboard's Active Intents card sho
 
 The chat header shows a conversation's health from `claude`'s stream-json output: a usage meter for the subscription windows, and badges for a usage or rate limit, API retries, a turn that stopped on an error, a refusal, and a model other than the one requested. A turn that hits the usage limit marks the conversation **limited** until the next message is sent. A limited conversation, or one whose last three turns ended in errors, drops its intent claims at once, as one whose `claude` process exits does, so other agents can take its intents over without waiting out the lease. Its process keeps running, and sending another message lets it claim again.
 
-## Reopening work
-
-When an intent was marked done but the work was wrong, or a goal was met on weak evidence, select it in the graph and click **Reopen** in the node drawer. It works on intents that are done or stopped and on goals that are met, and asks for a reason of up to 2000 characters. The intent goes back to open with its claim cleared, and the next agent sees the reason in `graph_overview`, `list_changes` and `start_intent` until it completes or cancels the intent. Nothing is deleted: the old result and who completed or canceled the intent move into a `history` entry on the node, and the facts and findings it yielded stay. The graph dims them, and the node drawer, the findings list and the report mark them superseded. A superseded fact or finding no longer counts as proof, so a met goal whose live proofs all came from reopened intents reopens too, and a completed engagement goes back to running when any goal reopens. The UI calls `POST /api/nodes/{id}/reopen` with a JSON body `{"reason": "..."}`.
-
-## Hints
-
-The **Hints** tab on the Tasks page adds hints and lists every hint with its state. `graph_overview` shows agents only the newest 10 active hints that have not expired, with `hints_active` counting them all. An agent that has acted on a hint calls `ack_hint`, which marks it consumed: the tab then shows who consumed it, when, and the agent's note. If that was wrong, click **Reactivate** and optionally give a reason. The hint goes back to active, agents see the reason as `reactivate_reason`, and the earlier consumption moves into a `history` entry on the node. A hint can also carry an `expires_at` time (`add_hint` or `POST /api/hints`); once it passes, the hint drops out of `graph_overview` and the tab marks it expired, and reactivating it clears the expiry. The tab reads `GET /api/hints` and reactivates with `POST /api/hints/{id}/reactivate` and a JSON body `{"reason": "..."}` of up to 2000 characters, or no body.
-
 Besides the engagement views, the UI includes:
 
 - **Chat** with a Claude subprocess runner (uses the `claude` CLI, see `--claude-bin`), with agents and presets.
@@ -123,6 +115,14 @@ Besides the engagement views, the UI includes:
 - **Usage** (token usage), a **workspace** browser and **LLM settings**.
 
 Screenshots use a seeded demo engagement against reserved `*.example` names and documentation IP ranges.
+
+## Reopening work
+
+When an intent was marked done but the work was wrong, or a goal was met on weak evidence, select it in the graph and click **Reopen** in the node drawer. It works on intents that are done or stopped and on goals that are met, and asks for a reason of up to 2000 characters. The intent goes back to open with its claim cleared, and the next agent sees the reason in `graph_overview`, `list_changes` and `start_intent` until it completes or cancels the intent. Nothing is deleted: the old result and who completed or canceled the intent move into a `history` entry on the node, and the facts and findings it yielded stay. The graph dims them, and the node drawer, the findings list and the report mark them superseded. A superseded fact or finding no longer counts as proof, so a met goal whose live proofs all came from reopened intents reopens too, and a completed engagement goes back to running when any goal reopens. The UI calls `POST /api/nodes/{id}/reopen` with a JSON body `{"reason": "..."}`.
+
+## Hints
+
+The **Hints** tab on the Tasks page adds hints and lists every hint with its state. `graph_overview` shows agents only the first 10 active hints that have not expired, oldest first, with `hints_active` counting them all, so they drain as a queue: an agent that has acted on a hint calls `ack_hint`, which marks it consumed and brings the next one into view. The Dashboard's Hints card shows the same 10 and how many more there are. On the tab, a consumed hint shows who consumed it, when, and the agent's note. If that was wrong, click **Reactivate** and optionally give a reason. The hint goes back to active and rejoins the queue at the time it was reactivated, agents see the reason as `reactivate_reason`, and the earlier consumption moves into a `history` entry on the node. A hint can also carry an `expires_at` time (`add_hint` or `POST /api/hints`); once it passes by the database clock, the hint drops out of `graph_overview` and the tab marks it expired (`GET /api/hints` returns `expired: true`), and reactivating it clears the expiry. Hint text is limited to 10,000 bytes. The tab reads `GET /api/hints` and reactivates with `POST /api/hints/{id}/reactivate` and a JSON body `{"reason": "..."}` of up to 2000 characters, or no body.
 
 ## Workspace
 

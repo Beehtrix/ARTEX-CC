@@ -108,7 +108,7 @@ artex-cc identity show --data ./pentest - < recon-1.token
 
 ### Requiring an identity
 
-`serve --require-identity` (or `ARTEX_REQUIRE_IDENTITY=1`) makes identities mandatory for claims. `start_intent`, `complete_intent` and `cancel_intent` then refuse any caller without a verified `X-Artex-Identity`, even one with an MCP session or an `owner` argument, and the error tells the agent to get a token from `artex-cc identity issue`. `list_changes` still returns changes but replaces `my_claims` with `claims_error`. Every other tool works as before. Agents see the requirement in `start_intent`'s description and in the orchestration guide resource. It is off by default.
+`serve --require-identity` (or `ARTEX_REQUIRE_IDENTITY=1`) makes identities mandatory for claims. `start_intent`, `complete_intent`, `cancel_intent` and `ack_hint` then refuse any caller without a verified `X-Artex-Identity`, even one with an MCP session or an `owner` argument, and the error tells the agent to get a token from `artex-cc identity issue`. `list_changes` still returns changes but replaces `my_claims` with `claims_error`. Every other tool works as before. Agents see the requirement in `start_intent`'s description and in the orchestration guide resource. It is off by default.
 
 Web UI chat conversations and eval runner instances with identities (the default for `--transport http`) carry their own tokens and keep working. The eval runner's anonymous modes, stdio and `--identity=false`, cannot satisfy the requirement, so the runner clears an inherited `ARTEX_REQUIRE_IDENTITY` for the servers it starts in those modes.
 
