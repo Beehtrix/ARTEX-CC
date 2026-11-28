@@ -39,6 +39,7 @@ type Server struct {
 	evidence      *evidence.Store
 	notifier      ToolNotifier
 	onRelease     func(holder string, claims int64)
+	wrapup        *wrapupCache
 	version       string
 }
 
@@ -91,6 +92,12 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.store != nil {
+		s.wrapup = newWrapupCache(s.store, func() int64 {
+			_, explorationID := s.ActiveEngagement()
+			return explorationID
+		})
+	}
 
 	hooks := &server.Hooks{}
 	hooks.AddOnRegisterSession(func(ctx context.Context, cs server.ClientSession) {
@@ -127,7 +134,7 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 }
 
 func (s *Server) addTool(t tools.Tool) {
-	handle := makeHandlerWithNotifier(t, s.notifier)
+	handle := makeHandlerWithNotifier(t, s.notifier, s.wrapup)
 	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		s.noteIdentity(ctx)
 		return handle(ctx, req)
@@ -430,6 +437,25 @@ intents yourself.
   claim lapsed only minutes ago may still have its holder working on it
   over a shell, so leave those to the next round unless nothing else is
   open.
+
+## Wrap-up
+
+When a usage limit is near or the operator asks, the engagement is set to
+wrap up. Every ARTEX tool result then ends with an "ARTEX WRAP-UP" notice,
+and graph_overview shows a wrapup block with the reason and checklist.
+Follow it as soon as you see it, whatever you were doing:
+  1. Stop starting work: no new intents, claims or long scans.
+  2. Persist what you learned: record_fact, report_finding, record_coverage.
+  3. Restore every target change and call record_target_restore, or say in
+     your note why you could not.
+  4. End each intent you hold: complete_intent if it is done, cancel_intent
+     if it is not worth doing, otherwise release_intent with a resume note.
+  5. log_activity with action wrapup: what was saved and what is left.
+  6. Stop. Do not wait for the limit or poll for it to clear.
+At level hard, start_intent and add_intent are refused; everything in the
+checklist still works. Subagents see the notice too, since it rides on
+every result. Call request_wrapup when the operator tells you to stop, and
+clear_wrapup only when the operator asks.
 
 ## Recovery from context exhaustion
 
