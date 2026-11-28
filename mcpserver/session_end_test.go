@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -65,5 +67,24 @@ func TestStdioShutdownKeepsClaims(t *testing.T) {
 	}
 	if got := st.holders(); len(got) != 0 {
 		t.Errorf("shutdown released %v", got)
+	}
+}
+
+func TestOnlyADeleteEndsASession(t *testing.T) {
+	t.Parallel()
+	st := &releaseRecorder{}
+	srv := New(tools.NewRegistry(), WithEngagement(st, 0, 0))
+	h := srv.ReleaseOnSessionEnd(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.sessions.Remove(r.Header.Get("Mcp-Session-Id"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		srv.sessions.GetOrCreate("sess-" + method)
+		req := httptest.NewRequest(method, "/mcp", nil)
+		req.Header.Set("Mcp-Session-Id", "sess-"+method)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if got := st.holders(); !slices.Equal(got, []string{"sess-DELETE"}) {
+		t.Errorf("released %v, want only the DELETE's session", got)
 	}
 }
