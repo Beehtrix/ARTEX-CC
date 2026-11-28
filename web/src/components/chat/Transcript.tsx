@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Bot } from 'lucide-react'
 import type { ChatEvent, ConversationStatus } from '../../lib/chat-types'
 import { Button } from '../ui/button'
+import { resetTime } from './HealthBar'
 import { ScrollArea } from '../ui/scroll-area'
 import { MarkdownBody } from './MarkdownBody'
 import { Expandable, RESULT_PREVIEW, ResultBlock, ToolRenderer } from './tools'
@@ -18,6 +19,14 @@ function Thinking({ text }: { text: string }) {
     <Expandable header={<span className="italic text-muted-foreground">Thinking...</span>} className="bg-transparent ring-0">
       <p className="text-xs whitespace-pre-wrap italic text-muted-foreground">{text}</p>
     </Expandable>
+  )
+}
+
+function Notice({ children }: { children: ReactNode }) {
+  return (
+    <div className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs text-amber-600 dark:text-amber-400">
+      {children}
+    </div>
   )
 }
 
@@ -61,6 +70,15 @@ function EventRow({ event, results }: { event: ChatEvent; results: Map<string, C
   }
   if (event.kind === 'thinking') return <Thinking text={event.text ?? ''} />
   if (event.kind === 'tool_use' && event.tool_id) return <ToolRenderer event={event} result={results.get(event.tool_id)} />
+  if (event.kind === 'api_retry') {
+    return <Notice>{[event.text, event.api_error, event.api_error_status].filter(Boolean).join(' · ')}</Notice>
+  }
+  if (event.kind === 'rate_limit' && event.rate_limit) {
+    const rl = event.rate_limit
+    const at = resetTime(rl.resets_at)
+    const label = rl.status === 'rejected' ? 'Usage limit reached' : 'Approaching usage limit'
+    return <Notice>{[label, rl.rate_limit_type, at && `resets ${at}`].filter(Boolean).join(' · ')}</Notice>
+  }
   if (event.kind === 'error') {
     return (
       <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -86,8 +104,20 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
     for (const e of events) {
       if (e.kind === 'tool_result' && e.tool_id) results.set(e.tool_id, e)
     }
+    const supersededRetries = new Set<number>()
+    let laterRetry = false
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]
+      if (e.kind === 'user' || e.kind === 'result') laterRetry = false
+      else if (e.kind === 'api_retry') {
+        if (laterRetry) supersededRetries.add(e.seq)
+        laterRetry = true
+      }
+    }
     const rows = events.filter(e => {
       if (e.kind === 'result') return false
+      if (e.kind === 'api_retry') return !supersededRetries.has(e.seq)
+      if (e.kind === 'rate_limit') return e.rate_limit !== undefined && e.rate_limit.status !== 'allowed'
       if (e.kind === 'tool_result') return !e.tool_id || !toolIds.has(e.tool_id)
       return true
     })

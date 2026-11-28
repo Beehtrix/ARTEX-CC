@@ -108,7 +108,7 @@ func TestParseClaudeFixture(t *testing.T) {
 		if p.sessionID != "" {
 			sessionID = p.sessionID
 		}
-		turnDone = turnDone || p.turnDone
+		turnDone = turnDone || p.result != nil
 		events = append(events, p.events...)
 	}
 
@@ -462,7 +462,7 @@ func TestRunnerStreamsFixture(t *testing.T) {
 
 	waitFor(t, func() bool {
 		evs, _ := store.Events(conv.ID, 0)
-		return len(evs) == 6
+		return len(evs) == 7
 	})
 	waitFor(t, func() bool {
 		c, _ := store.Get(conv.ID)
