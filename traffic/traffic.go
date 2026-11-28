@@ -800,19 +800,19 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	trace := t.spillTrace(lines)
 
 	// A rewritten exchange is logged by host, step and rule ids only: its URL
-	// and the error text may carry a value a rule wrote.
+	// may carry a value a rule wrote.
 	rewritten, ruleIDs := appliedRules(lines)
-	fail := func(step string, err error) {
+	fail := func(step string) {
 		if rewritten {
 			slog.Error("failed to record rewritten exchange", "host", host, "step", step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("failed to record exchange", "host", host, "url", redactedURL(rq.url), "step", step, "err", err)
+		slog.Error("failed to record exchange", "host", host, "url", redactedURL(rq.url), "step", step)
 	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
-		fail("beginning transaction", err)
+		fail("beginning transaction")
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
@@ -820,7 +820,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	// An id can repeat (seconds plus a rolling counter); the trace of the
 	// exchange it replaces must not stay attached to this one.
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		fail("clearing rewrite trace", err)
+		fail("clearing rewrite trace")
 		return
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
@@ -830,19 +830,19 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
 		len(rq.body), len(rs.body))
 	if err != nil {
-		fail("writing index", err)
+		fail("writing index")
 		return
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
-		fail("fetching rowid", err)
+		fail("fetching rowid")
 		return
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		fail("writing body", err)
+		fail("writing body")
 		return
 	}
 
@@ -851,7 +851,7 @@ VALUES(?,?,?,?,?,?,?)`,
 			continue
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			fail("registering blob reference", err)
+			fail("registering blob reference")
 			return
 		}
 	}
@@ -859,7 +859,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	if err := writeTrace(tx, id, lines, trace); err != nil {
 		var re *recordError
 		errors.As(err, &re)
-		fail(re.step, re.err)
+		fail(re.step)
 		return
 	}
 
@@ -869,42 +869,40 @@ VALUES(?,?,?,?,?,?,?)`,
 		// recorded views are indexed, never a value a rule wrote.
 		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
 		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			fail("writing full-text index", err)
+			fail("writing full-text index")
 			return
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		fail("committing", err)
+		fail("committing")
 		return
 	}
-	slog.Debug("exchange recorded", "host", host, "method", method, "url", url)
+	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
 	if fn := t.onExchange.Load(); fn != nil && host != "" {
 		(*fn)(host)
 	}
 }
 
-// redactedURL returns u without its userinfo and fragment and with every query
-// value masked, since query strings often carry tokens and signatures.
+// redactedURL is u for logs: scheme, host, the templated path and the query
+// keys only, since paths and query strings often carry tokens and signatures.
 func redactedURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	r := *u
-	r.User = nil
-	r.Fragment, r.RawFragment = "", ""
-	if r.RawQuery != "" {
-		pairs := strings.Split(r.RawQuery, "&")
-		for i, p := range pairs {
-			if k, _, ok := strings.Cut(p, "="); ok {
-				pairs[i] = k + "=REDACTED"
-			} else {
-				pairs[i] = "REDACTED"
-			}
-		}
-		r.RawQuery = strings.Join(pairs, "&")
+	s := u.Scheme + "://" + u.Host + templatePath(u.EscapedPath())
+	if u.RawQuery == "" {
+		return s
 	}
-	return r.String()
+	pairs := strings.Split(u.RawQuery, "&")
+	for i, p := range pairs {
+		if k, _, ok := strings.Cut(p, "="); ok {
+			pairs[i] = k + "=REDACTED"
+		} else {
+			pairs[i] = "REDACTED"
+		}
+	}
+	return s + "?" + strings.Join(pairs, "&")
 }
 
 // appliedRules reports whether a trace rewrote its exchange, with the ids of
