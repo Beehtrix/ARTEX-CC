@@ -337,7 +337,7 @@ func cmdServe(args []string) {
 	pg := pgDSN(fs)
 	dataDir := fs.String("data", ".", "data directory for traffic, evidence, etc.")
 	claudeBin := fs.String("claude-bin", "", "path to the claude CLI binary (or ARTEX_CLAUDE_BIN env, default claude)")
-	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., :8788)")
+	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
 	noPlugins := fs.Bool("no-plugins", false, "disable plugin loading")
 	shutdownSecs := fs.Int("timeout", 30, "graceful shutdown timeout in seconds")
@@ -484,14 +484,30 @@ func cmdServe(args []string) {
 	var t *traffic.Traffic
 	var proxyFailed atomic.Bool
 	if *proxyAddr != "" {
+		proxyUser, proxyPass, proxyAuth := strings.Cut(os.Getenv("ARTEX_PROXY_AUTH"), ":")
+		proxyAuth = proxyAuth && proxyUser != "" && proxyPass != ""
+		if os.Getenv("ARTEX_PROXY_AUTH") != "" && !proxyAuth {
+			slog.Error("ARTEX_PROXY_AUTH must be user:password")
+			os.Exit(1)
+		}
+		if !traffic.LoopbackOnly(*proxyAddr) {
+			if !proxyAuth {
+				slog.Error("--proxy on a non-loopback address requires ARTEX_PROXY_AUTH=user:password", "addr", *proxyAddr)
+				os.Exit(1)
+			}
+			slog.Warn("recording proxy listens beyond loopback; clients other than loopback must send proxy credentials", "addr", *proxyAddr)
+		}
 		t, err = openTraffic(filepath.Join(*dataDir, "traffic"), *proxyAddr)
 		if err != nil {
 			slog.Error("failed to open traffic proxy", "err", err)
 			os.Exit(1)
 		}
+		if proxyAuth {
+			t.SetProxyAuth(proxyUser, proxyPass)
+		}
 		go runProxy(t.Start, &proxyFailed, cancel)
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID)
-		slog.Info("recording proxy started", "addr", t.ProxyAddr(), "ca_cert", t.CACertPath())
+		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
 
 	// srv is assigned below; plugin handlers only read it once serving starts.
@@ -789,7 +805,7 @@ func cmdInit(args []string) {
 	fmt.Println("Flags:")
 	fmt.Println("  --pg        PostgreSQL connection string (or set ARTEX_PG)")
 	fmt.Println("  --data      directory for traffic captures, evidence, and config")
-	fmt.Println("  --proxy     start the MITM recording proxy on ADDR (e.g. :8788)")
+	fmt.Println("  --proxy     start the MITM recording proxy on ADDR (e.g. 127.0.0.1:8788)")
 	fmt.Println("  --debug     enable debug-level logging")
 }
 
@@ -821,7 +837,7 @@ func printMCPSnippets(w io.Writer, dsn, dataDir string) {
           "serve", "--stdio",
           "--pg", %q,
           "--data", %q,
-          "--proxy", ":8788"
+          "--proxy", "127.0.0.1:8788"
         ]
       }
     }

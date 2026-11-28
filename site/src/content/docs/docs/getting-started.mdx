@@ -81,7 +81,7 @@ You need PostgreSQL running locally (or anywhere reachable).
    }
    ```
 
-   `--proxy` starts a recording MITM proxy alongside the MCP server. Point your tools at `http://localhost:8788` to capture traffic. The examples bind it to `127.0.0.1` explicitly; a bare `:8788` listens on all interfaces. Without it, the traffic tools are not registered and ARTEX runs as a pure data server.
+   `--proxy` starts a recording MITM proxy alongside the MCP server. Point your tools at `http://localhost:8788` to capture traffic. A bare `:8788` also listens on `127.0.0.1` only; listening on another address requires proxy credentials (see [Recording proxy](/docs/configuration/#recording-proxy)). Without it, the traffic tools are not registered and ARTEX runs as a pure data server.
 
 3. Start Claude Code and ask:
 
@@ -97,7 +97,7 @@ For Cursor, Cline, Windsurf, Zed and other clients, see [MCP clients](/docs/mcp-
 
 ## Docker
 
-`docker compose up` starts PostgreSQL and ARTEX together. On first run it creates the database schema and a default engagement. The MCP server listens on `localhost:9400` and the recording proxy on `localhost:8788`.
+`docker compose up` starts PostgreSQL and ARTEX together. On first run it creates the database schema and a default engagement. The MCP server listens on `localhost:9400` and the recording proxy on `localhost:8788`. Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`, or set your own with `ARTEX_PROXY_AUTH`. Tools inside the container use `http://127.0.0.1:8788` without credentials.
 
 To set the engagement goal, pass `ARTEX_GOAL` on the first run (later runs reuse the engagement already in the `data` volume):
 
@@ -139,7 +139,7 @@ Or use the stdio transport through Docker:
 }
 ```
 
-The container's main process already runs the recording proxy on `:8788`, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
+The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
 
 The Docker image also enables the [web UI](/docs/web-ui/) at `http://localhost:9400`. On first visit it asks for a one-time setup token and a new password; the token is in the container logs (`docker compose logs artex`).
 
