@@ -109,7 +109,7 @@ describe('useSSERefresh', () => {
     const { send, invalidated, location } = setup()
     send('change_unowned_over_threshold', {
       change_id: 7,
-      target: '10.0.0.5',
+      target: '192.0.2.5',
       resource: '/etc/sudoers',
       intent_id: 41,
       unowned: 'claim_lapsed',
@@ -118,7 +118,7 @@ describe('useSSERefresh', () => {
     })
     expect(invalidated()).toEqual(['engagement'])
     const [title, opts] = lastToast(toast.error)
-    expect(title).toBe('Change #7 on 10.0.0.5 is unowned')
+    expect(title).toBe('Change #7 on 192.0.2.5 is unowned')
     expect(opts.description).toMatch(/over 10 minutes/)
     expect(opts.id).toBe('unowned-change-7')
     expect(opts.duration).toBe(Infinity)
@@ -130,7 +130,7 @@ describe('useSSERefresh', () => {
     const { client, send } = setup()
     const unowned = (id: number) => ({
       change_id: id,
-      target: '10.0.0.5',
+      target: '192.0.2.5',
       resource: '/etc/sudoers',
       unowned: 'claim_lapsed',
       unowned_since: '2026-11-28T11:49:00Z',

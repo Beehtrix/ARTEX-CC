@@ -35,7 +35,7 @@ func drainEvents(t *testing.T, ch <-chan []byte) []sentEvent {
 
 func unownedChange(id int64, since, asOf time.Time) tools.TargetChange {
 	return tools.TargetChange{
-		ID: id, Target: "10.0.0.5", Resource: "/etc/sudoers", IntentID: 40 + id,
+		ID: id, Target: "192.0.2.5", Resource: "/etc/sudoers", IntentID: 40 + id,
 		Unowned: "claim_lapsed", UnownedSince: &since, AsOf: asOf,
 	}
 }
@@ -47,7 +47,7 @@ func TestCheckUnownedChangesAlertsOncePerCrossing(t *testing.T) {
 	st := &mockStore{targetChanges: []tools.TargetChange{
 		unownedChange(1, over, now),
 		unownedChange(2, under, now),
-		{ID: 3, Target: "10.0.0.6", Resource: "svc", AsOf: now},
+		{ID: 3, Target: "192.0.2.6", Resource: "svc", AsOf: now},
 	}}
 	a := newTestAPI(st)
 	ch, unsub := a.hub.Subscribe(globalTopic)
@@ -64,7 +64,7 @@ func TestCheckUnownedChangesAlertsOncePerCrossing(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ChangeUnownedOverThreshold{
-		ChangeID: 1, Target: "10.0.0.5", Resource: "/etc/sudoers", IntentID: 41, Unowned: "claim_lapsed",
+		ChangeID: 1, Target: "192.0.2.5", Resource: "/etc/sudoers", IntentID: 41, Unowned: "claim_lapsed",
 		UnownedSince: over, ThresholdMinutes: int(tools.UnownedChangeThreshold.Minutes()),
 	}
 	if !got.UnownedSince.Equal(want.UnownedSince) {
