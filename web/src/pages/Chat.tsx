@@ -6,6 +6,7 @@ import { Composer } from '../components/chat/Composer'
 import { ModelOptions } from '../components/chat/ModelOptions'
 import { ConversationList, RunningDot } from '../components/chat/ConversationList'
 import { UsageBar } from '../components/chat/UsageBar'
+import { HealthBar } from '../components/chat/HealthBar'
 import { Transcript } from '../components/chat/Transcript'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -72,6 +73,7 @@ export default function Chat() {
             <Badge className="px-1.5 py-0 text-[10px]">{conversation.model}</Badge>
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
             <UsageBar usage={usage} />
+            <HealthBar status={status} health={conversation.health} />
             {status === 'running' && (
               <>
                 <span className="flex items-center gap-1.5 text-xs text-sky-600 dark:text-sky-400">

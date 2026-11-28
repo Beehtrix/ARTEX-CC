@@ -1,4 +1,31 @@
-export type ConversationStatus = 'idle' | 'running' | 'error'
+export type ConversationStatus = 'idle' | 'running' | 'error' | 'limited'
+
+export interface ChatRateWindow {
+  utilization: number
+  resets_at?: number
+  status?: string
+}
+
+export interface ChatRateLimit {
+  status: 'allowed' | 'allowed_warning' | 'rejected' | string
+  rate_limit_type?: string
+  utilization?: number
+  resets_at?: number
+  windows?: Record<string, ChatRateWindow>
+}
+
+export interface ChatHealth {
+  requested_model?: string
+  model?: string
+  model_mismatch?: boolean
+  rate_limit?: ChatRateLimit
+  api_retries?: number
+  last_retry_error?: string
+  terminal_reason?: string
+  api_error?: string
+  error_results?: number
+  refusal?: string
+}
 
 export interface Conversation {
   id: string
@@ -8,6 +35,7 @@ export interface Conversation {
   system_prompt?: string
   session_id?: string
   status: ConversationStatus
+  health?: ChatHealth
   created_at: string
   updated_at: string
 }
@@ -20,6 +48,8 @@ export type ChatEventKind =
   | 'tool_result'
   | 'result'
   | 'error'
+  | 'rate_limit'
+  | 'api_retry'
 
 export interface ChatUsage {
   input_tokens: number
@@ -40,6 +70,11 @@ export interface ChatEvent {
   input?: Record<string, unknown>
   is_error?: boolean
   usage?: ChatUsage
+  rate_limit?: ChatRateLimit
+  terminal_reason?: string
+  api_error?: string
+  api_error_status?: number
+  api_error_type?: string
   time: string
 }
 
