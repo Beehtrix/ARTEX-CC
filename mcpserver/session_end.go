@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -83,6 +84,7 @@ func (s *Server) releaseEndedSession(id string, identities []string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	var released int64
 	for _, holder := range holders {
 		n, err := s.store.ReleaseHolderClaims(ctx, holder)
 		switch {
@@ -90,6 +92,12 @@ func (s *Server) releaseEndedSession(id string, identities []string) {
 			slog.Warn("releasing intent claims of an ended session", "holder", tools.OwnerLabel(holder), "err", err)
 		case n > 0:
 			slog.Info("released intent claims of an ended session", "holder", tools.OwnerLabel(holder), "claims", n)
+			released += n
 		}
+	}
+	// Notified as release_intent, the tool with the same effect, so the web
+	// UI and other processes refresh the graph as they would for that call.
+	if released > 0 && s.notifier != nil {
+		s.notifier("release_intent", json.RawMessage(`{}`))
 	}
 }

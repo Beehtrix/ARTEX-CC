@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,13 +19,14 @@ type releaseRecorder struct {
 	tools.Store
 	mu       sync.Mutex
 	released []string
+	claims   int64
 }
 
 func (r *releaseRecorder) ReleaseHolderClaims(_ context.Context, holder string) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.released = append(r.released, holder)
-	return 0, nil
+	return r.claims, nil
 }
 
 func (r *releaseRecorder) holders() []string {
@@ -86,5 +88,26 @@ func TestOnlyADeleteEndsASession(t *testing.T) {
 	}
 	if got := st.holders(); !slices.Equal(got, []string{"sess-DELETE"}) {
 		t.Errorf("released %v, want only the DELETE's session", got)
+	}
+}
+
+func TestSessionEndNotifiesOnlyWhenItReleased(t *testing.T) {
+	t.Parallel()
+	for _, claims := range []int64{0, 2} {
+		st := &releaseRecorder{claims: claims}
+		var mu sync.Mutex
+		var notified []string
+		srv := New(tools.NewRegistry(), WithEngagement(st, 0, 0), WithNotifier(func(name string, _ json.RawMessage) {
+			mu.Lock()
+			defer mu.Unlock()
+			notified = append(notified, name)
+		}))
+		srv.releaseEndedSession("sess-a", nil)
+		mu.Lock()
+		got := slices.Clone(notified)
+		mu.Unlock()
+		if want := map[int64][]string{0: nil, 2: {"release_intent"}}[claims]; !slices.Equal(got, want) {
+			t.Errorf("%d released: notified %v, want %v", claims, got, want)
+		}
 	}
 }
