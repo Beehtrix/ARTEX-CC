@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -480,18 +482,14 @@ func cmdServe(args []string) {
 	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID)
 
 	var t *traffic.Traffic
+	var proxyFailed atomic.Bool
 	if *proxyAddr != "" {
-		trafficDir := filepath.Join(*dataDir, "traffic")
-		t, err = traffic.Open(trafficDir, *proxyAddr)
+		t, err = openTraffic(filepath.Join(*dataDir, "traffic"), *proxyAddr)
 		if err != nil {
 			slog.Error("failed to open traffic proxy", "err", err)
 			os.Exit(1)
 		}
-		go func() {
-			if err := t.Start(); err != nil && ctx.Err() == nil {
-				slog.Error("traffic proxy failed", "err", err)
-			}
-		}()
+		go runProxy(t.Start, &proxyFailed, cancel)
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID)
 		slog.Info("recording proxy started", "addr", t.ProxyAddr(), "ca_cert", t.CACertPath())
 	}
@@ -636,6 +634,32 @@ func cmdServe(args []string) {
 	}
 
 	shutdown(t, s, time.Duration(*shutdownSecs)*time.Second)
+	if proxyFailed.Load() {
+		os.Exit(1)
+	}
+}
+
+// openTraffic opens the traffic store and checks that the proxy address is
+// free. Concurrent stdio sessions each spawn a serve with the same --proxy, and
+// a process whose proxy never bound must not register traffic tools for it.
+func openTraffic(dir, addr string) (*traffic.Traffic, error) {
+	t, err := traffic.Open(dir, addr)
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "listen" {
+		return nil, fmt.Errorf("%w: cannot listen on --proxy %s, often because another serve --stdio session holds it; see https://artex-cc.com/docs/troubleshooting/#serve-exits-with-failed-to-open-traffic-proxy", err, addr)
+	}
+	return t, err
+}
+
+// runProxy runs the proxy until it stops. Any stop other than the one Shutdown
+// causes marks the proxy failed and cancels serve, so the normal shutdown path
+// still closes the stores before serve exits non-zero.
+func runProxy(start func() error, failed *atomic.Bool, cancel context.CancelFunc) {
+	if err := start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Error("traffic proxy failed", "err", err)
+		failed.Store(true)
+		cancel()
+	}
 }
 
 func shutdown(t *traffic.Traffic, s *store.Store, timeout time.Duration) {
