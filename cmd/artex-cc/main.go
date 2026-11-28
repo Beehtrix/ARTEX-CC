@@ -287,7 +287,7 @@ func loadIdentitySigner(dataDir string) *identity.Signer {
 
 // webMCPHandler is /mcp under --web: bearer auth, then identity.
 func webMCPHandler(srv *mcpserver.Server, token string, signer *identity.Signer) http.Handler {
-	return bearerAuth(token, srv.IdentityMiddleware(signer)(srv.StreamableHTTP()))
+	return bearerAuth(token, srv.IdentityMiddleware(signer)(srv.ReleaseOnSessionEnd(srv.StreamableHTTP())))
 }
 
 // listenMiddleware is the ServeHTTP middleware for plain --listen. ServeHTTP

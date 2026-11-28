@@ -1,0 +1,69 @@
+package mcpserver
+
+import (
+	"context"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+)
+
+type releaseRecorder struct {
+	tools.Store
+	mu       sync.Mutex
+	released []string
+}
+
+func (r *releaseRecorder) ReleaseHolderClaims(_ context.Context, holder string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.released = append(r.released, holder)
+	return 0, nil
+}
+
+func (r *releaseRecorder) holders() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.released)
+}
+
+const stdioInitialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}` + "\n"
+
+func TestStdioEOFReleasesClaims(t *testing.T) {
+	t.Parallel()
+	st := &releaseRecorder{}
+	srv := New(tools.NewRegistry(), WithEngagement(st, 0, 0))
+	if err := srv.serveStdio(context.Background(), strings.NewReader(stdioInitialize), io.Discard); err != nil {
+		t.Fatalf("serveStdio: %v", err)
+	}
+	if got := st.holders(); !slices.Equal(got, []string{stdioSessionID}) {
+		t.Errorf("released %v, want the stdio session", got)
+	}
+}
+
+func TestStdioShutdownKeepsClaims(t *testing.T) {
+	t.Parallel()
+	st := &releaseRecorder{}
+	srv := New(tools.NewRegistry(), WithEngagement(st, 0, 0))
+	in, w := io.Pipe()
+	t.Cleanup(func() { w.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.serveStdio(ctx, in, io.Discard) }()
+	if _, err := io.WriteString(w, stdioInitialize); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveStdio did not return after cancel")
+	}
+	if got := st.holders(); len(got) != 0 {
+		t.Errorf("shutdown released %v", got)
+	}
+}

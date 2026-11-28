@@ -27,6 +27,9 @@ type Server struct {
 	sessions *SessionManager
 
 	identities identitySeen
+	// sessionless records identities seen on calls without an MCP session
+	// (protocol 2026-07-28), which have no session to end.
+	sessionless identitySeen
 
 	store         tools.Store
 	engMu         sync.RWMutex
@@ -83,8 +86,11 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 	}
 
 	hooks := &server.Hooks{}
-	hooks.AddOnRegisterSession(func(_ context.Context, cs server.ClientSession) {
-		s.sessions.GetOrCreate(sessionKey(cs))
+	hooks.AddOnRegisterSession(func(ctx context.Context, cs server.ClientSession) {
+		sess := s.sessions.GetOrCreate(sessionKey(cs))
+		if name := tools.IdentityName(ctx); name != "" {
+			sess.addIdentity(name)
+		}
 		slog.Debug("session registered", "session", tools.OwnerLabel(sessionKey(cs)))
 	})
 	hooks.AddOnUnregisterSession(func(_ context.Context, cs server.ClientSession) {
@@ -114,7 +120,11 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 }
 
 func (s *Server) addTool(t tools.Tool) {
-	s.mcp.AddTool(convertTool(t), makeHandlerWithNotifier(t, s.notifier))
+	handle := makeHandlerWithNotifier(t, s.notifier)
+	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.noteIdentity(ctx)
+		return handle(ctx, req)
+	})
 }
 
 // ActiveEngagement returns the engagement the server is bound to now, which
