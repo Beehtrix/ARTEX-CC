@@ -54,12 +54,12 @@
 
   <rect x="320.5" y="36.5" width="300" height="400" rx="5" class="box"/>
   <text x="336" y="61" class="h">artex-cc serve</text>
-  <text x="604" y="61" class="r">65 tools</text>
+  <text x="604" y="61" class="r">66 tools</text>
   <text x="336" y="79">no LLM, no API key</text>
   <line x1="321" y1="93.5" x2="620" y2="93.5" class="rule"/>
 
   <g>
-    <text x="336" y="117" class="b">Exploration graph</text><line x1="528" y1="113.5" x2="582" y2="113.5" class="lead"/><text x="604" y="117" class="r b">15</text>
+    <text x="336" y="117" class="b">Exploration graph</text><line x1="528" y1="113.5" x2="582" y2="113.5" class="lead"/><text x="604" y="117" class="r b">16</text>
     <text x="336" y="137" class="b">Traffic*</text><line x1="528" y1="133.5" x2="582" y2="133.5" class="lead"/><text x="604" y="137" class="r b">11</text>
     <text x="336" y="157" class="b">Engagement management</text><line x1="528" y1="153.5" x2="582" y2="153.5" class="lead"/><text x="604" y="157" class="r b">10</text>
     <text x="336" y="177" class="b">Assets and scope</text><line x1="528" y1="173.5" x2="582" y2="173.5" class="lead"/><text x="604" y="177" class="r b">8</text>

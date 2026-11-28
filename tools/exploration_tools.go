@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 func RegisterExplorationTools(reg *Registry, store Store, explorationID int64) {
@@ -16,6 +18,7 @@ func RegisterExplorationTools(reg *Registry, store Store, explorationID int64) {
 	reg.Register(makeListFacts(store, explorationID))
 	reg.Register(makeNodeDetail(store))
 	reg.Register(makeAddHint(store, explorationID))
+	reg.Register(makeAckHint(store, explorationID))
 	reg.Register(makeSetGoals(store, explorationID))
 	reg.Register(makeSetConstraints(store, explorationID))
 	reg.Register(makeProveGoal(store, explorationID))
@@ -29,7 +32,9 @@ func makeGraphOverview(store Store, explorationID int64) Tool {
 			"unowned_target_changes, when present, names the unrestored changes nobody holds a live claim on; handle its over_threshold ids first. " +
 			"Call this FIRST at the start of every planning cycle to understand what has been done, what is in progress, and what needs doing next. " +
 			"After subagents complete work, call it again to see their results and plan the next round. " +
-			"Includes strategic hints from the human/main agent that must be incorporated when generating intents.",
+			"Includes strategic hints from the human/main agent that must be incorporated when generating intents. " +
+			fmt.Sprintf("Only the first %d active hints are listed, oldest first (a reactivated hint queues from its reactivation), and hints_active gives the total; ", MaxOverviewHints) +
+			"call ack_hint on each hint once you have acted on it, which drops it from the list and reveals the next ones.",
 		ReadOnly: true,
 		Schema:   obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -352,16 +357,23 @@ func makeAddHint(store Store, explorationID int64) Tool {
 		Category: CategoryExploration,
 		Description: "Attach a strategic hint to the exploration graph; the planner reads it the next time it generates intents.\n" +
 			"Batch preferred: put multiple hints in the hints array in a single submission. " +
-			"Returns an ids array. For a single hint, omit hints and pass the top-level text.",
+			"Returns an ids array. For a single hint, omit hints and pass the top-level text. " +
+			"A hint stays in graph_overview until an agent acks it with ack_hint, or until its optional expires_at passes.",
 		Schema: obj(map[string]any{
-			"hints":     arr(obj(map[string]any{"text": str("hint content"), "asset_ids": arr(map[string]any{"type": "integer"}, "asset ids to anchor (optional)")}, "text"), "[Prefer this] array of hints to add"),
-			"text":      str("[single] hint content"),
-			"asset_ids": arr(map[string]any{"type": "integer"}, "asset ids to anchor (optional)"),
+			"hints": arr(obj(map[string]any{
+				"text":       str("hint content"),
+				"asset_ids":  arr(map[string]any{"type": "integer"}, "asset ids to anchor (optional)"),
+				"expires_at": str(hintExpiresDesc),
+			}, "text"), "[Prefer this] array of hints to add"),
+			"text":       str("[single] hint content"),
+			"asset_ids":  arr(map[string]any{"type": "integer"}, "asset ids to anchor (optional)"),
+			"expires_at": str("[single] " + hintExpiresDesc),
 		}),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			type hintItem struct {
-				Text     string            `json:"text"`
-				AssetIDs []json.RawMessage `json:"asset_ids"`
+				Text      string            `json:"text"`
+				AssetIDs  []json.RawMessage `json:"asset_ids"`
+				ExpiresAt string            `json:"expires_at"`
 			}
 			var a struct {
 				Hints []hintItem `json:"hints"`
@@ -376,10 +388,7 @@ func makeAddHint(store Store, explorationID int64) Tool {
 			}
 
 			addOne := func(it hintItem) (int64, error) {
-				if strings.TrimSpace(it.Text) == "" {
-					return 0, fmt.Errorf("text must not be empty")
-				}
-				return AddHint(ctx, store, explorationID, it.Text, "human", pidList(it.AssetIDs))
+				return AddHint(ctx, store, explorationID, it.Text, it.ExpiresAt, "human", pidList(it.AssetIDs))
 			}
 
 			ids, errs := runBatch(items, addOne)
@@ -388,9 +397,79 @@ func makeAddHint(store Store, explorationID int64) Tool {
 	}
 }
 
-// AddHint records a hint node in the state the planner reads.
-func AddHint(ctx context.Context, store Store, explorationID int64, text, origin string, anchors []int64) (int64, error) {
-	return store.AddNode(ctx, explorationID, KindHint, map[string]any{"text": text}, 0, StateHintActive, origin, anchors)
+const hintExpiresDesc = "RFC 3339 time after which graph_overview stops listing the hint (optional)"
+
+// MaxHintNote caps an ack_hint note and a reactivation reason, in characters.
+const MaxHintNote = 2000
+
+// ErrInvalidHint means add_hint or POST /api/hints was given an empty or
+// oversized text or an unusable expires_at.
+var ErrInvalidHint = errors.New("invalid hint")
+
+// AddHint records a hint node in the state the planner reads. expiresAt is
+// an RFC 3339 time in the future, or empty for a hint that never expires.
+func AddHint(ctx context.Context, store Store, explorationID int64, text, expiresAt, origin string, anchors []int64) (int64, error) {
+	if strings.TrimSpace(text) == "" {
+		return 0, fmt.Errorf("%w: text must not be empty", ErrInvalidHint)
+	}
+	if err := validateTextLen("text", text); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrInvalidHint, err)
+	}
+	payload := map[string]any{"text": text}
+	if expiresAt = strings.TrimSpace(expiresAt); expiresAt != "" {
+		at, err := time.Parse(time.RFC3339, expiresAt)
+		if err != nil {
+			return 0, fmt.Errorf("%w: expires_at %q is not an RFC 3339 time", ErrInvalidHint, expiresAt)
+		}
+		if !at.After(time.Now()) {
+			return 0, fmt.Errorf("%w: expires_at %s is not in the future", ErrInvalidHint, expiresAt)
+		}
+		payload["expires_at"] = at.UTC().Format(time.RFC3339)
+	}
+	return store.AddNode(ctx, explorationID, KindHint, payload, 0, StateHintActive, origin, anchors)
+}
+
+func makeAckHint(store Store, explorationID int64) Tool {
+	return Tool{
+		Name:     "ack_hint",
+		Category: CategoryExploration,
+		Description: "Mark a hint consumed once you have incorporated it: planned the intents it asks for, or decided it does not apply. " +
+			"graph_overview then stops listing it; the user still sees it, with who consumed it and when, and can reactivate it. " +
+			fmt.Sprintf("graph_overview lists only the first %d active hints, so acking reveals the next ones. ", MaxOverviewHints) +
+			"note says briefly what you did with it. Fails if the hint is already consumed." + identityRequiredDesc(),
+		Schema: obj(map[string]any{
+			"node_id": intp("hint node id"),
+			"note":    str(fmt.Sprintf("what you did with the hint, at most %d characters (optional)", MaxHintNote)),
+		}, "node_id"),
+		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			var a struct {
+				NodeID json.RawMessage `json:"node_id"`
+				Note   string          `json:"note"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return errResult("invalid input: " + err.Error()), nil
+			}
+			id := pid(a.NodeID)
+			if id <= 0 {
+				return errResult("node_id is required"), nil
+			}
+			note := strings.TrimSpace(a.Note)
+			if utf8.RuneCountInString(note) > MaxHintNote {
+				return errResult(fmt.Sprintf("note is longer than %d characters", MaxHintNote)), nil
+			}
+			if err := CheckIdentity(ctx); err != nil {
+				return errResult(err.Error()), nil
+			}
+			by := "agent"
+			if owner, err := ClaimOwner(ctx, ""); err == nil {
+				by = OwnerLabel(owner)
+			}
+			if err := store.ConsumeHint(ctx, explorationID, id, by, note); err != nil {
+				return errResult(err.Error()), nil
+			}
+			return textResult(fmt.Sprintf("hint %d consumed by %s", id, by)), nil
+		},
+	}
 }
 
 func makeSetGoals(store Store, explorationID int64) Tool {

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -534,6 +535,11 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 	}
 
 	now := time.Now()
+	type queuedHint struct {
+		m  map[string]any
+		at time.Time
+	}
+	var hints []queuedHint
 	for _, n := range nodes {
 		payload := map[string]any{}
 		if len(n.Payload) > 0 {
@@ -549,7 +555,13 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 		case KindGoal:
 			ov.Goals = append(ov.Goals, m)
 		case KindHint:
-			ov.Hints = append(ov.Hints, m)
+			if n.State != tools.StateHintActive {
+				break
+			}
+			if exp, _ := payload["expires_at"].(string); hintExpired(exp, asOf) {
+				break
+			}
+			hints = append(hints, queuedHint{m, hintQueuedAt(payload, n.CreatedAt)})
 		case KindIntent:
 			switch n.State {
 			case "open":
@@ -579,6 +591,11 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 	}
 
 	ov.FrontierOpen = len(ov.OpenIntents)
+	ov.HintsActive = len(hints)
+	slices.SortStableFunc(hints, func(a, b queuedHint) int { return a.at.Compare(b.at) })
+	for _, h := range hints[:min(len(hints), tools.MaxOverviewHints)] {
+		ov.Hints = append(ov.Hints, h.m)
+	}
 
 	var doneTotal int
 	if err := s.QueryRowContext(ctx,

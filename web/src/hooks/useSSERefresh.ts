@@ -27,7 +27,7 @@ function eventCount(data: unknown): number {
 
 const findingKeys = ['findings', 'asset-findings', 'engagement', 'activity', 'coverage', 'search']
 const assetKeys = ['assets', 'assets-distribution', 'assets-graph', 'engagement', 'activity', 'search']
-const graphKeys = ['graph', 'constraints', 'engagement', 'activity', 'coverage', 'coverage-gaps']
+const graphKeys = ['graph', 'hints', 'constraints', 'engagement', 'activity', 'coverage', 'coverage-gaps']
 const storeKeys = ['engagement', 'activity', 'coverage', 'coverage-gaps', 'credentials']
 
 const conversationKeys = [conversationsKey[0]]

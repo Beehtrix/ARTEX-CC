@@ -169,6 +169,29 @@ function timeLeft(iso: string): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m left`
 }
 
+export function HintsCard({ hints, total }: { hints: GraphNode[]; total: number }) {
+  const more = total - hints.length
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Hints</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ul className="space-y-1 text-sm text-foreground">
+          {hints.map((h) => (
+            <li key={h.id}>{(h as any).label || (h as any).text || (h.payload?.text as string) || JSON.stringify(h.payload ?? h)}</li>
+          ))}
+        </ul>
+        {more > 0 && (
+          <Link to="/tasks" className="mt-2 inline-block text-xs text-muted-foreground hover:text-foreground">
+            {more} more
+          </Link>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 export function RunningIntents({ intents }: { intents: IntentSummary[] }) {
   return (
     <Card>
@@ -659,20 +682,7 @@ export function Dashboard() {
 
           <RecentFindings findings={e.finding_list} />
 
-          {e.hints.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Hints</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <ul className="space-y-1 text-sm text-foreground">
-                  {e.hints.map((h) => (
-                    <li key={h.id}>{(h as any).label || (h as any).text || (h.payload?.text as string) || JSON.stringify(h.payload ?? h)}</li>
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
-          )}
+          {e.hints.length > 0 && <HintsCard hints={e.hints} total={e.hints_active ?? e.hints.length} />}
         </>
       )}
 

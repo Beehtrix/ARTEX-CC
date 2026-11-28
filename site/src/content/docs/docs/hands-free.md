@@ -24,7 +24,7 @@ Each iteration starts from `graph_overview`, not from conversation memory. The e
 
 You do not have to stop the loop to change direction:
 
-- `add_hint` attaches a strategic hint the planner sees on the next `graph_overview`. Ask Claude to add one, or say it directly in the conversation.
+- `add_hint` attaches a strategic hint the planner sees on the next `graph_overview`. Ask Claude to add one, or say it directly in the conversation. The agent calls `ack_hint` once it has acted on the hint, so the overview stays short; the web UI still lists consumed hints and can [reactivate](/docs/web-ui/#hints) one.
 - `set_constraints` adds allow or deny rules for operations. They are guidance: agents read them in the `artex://engagement` orchestration guide, and ARTEX does not enforce them.
 - `add_task_scope` sets what is in scope. Targets are matched against its domain, IP and CIDR entries and, for each `company` entry, the domain, IP and CIDR lines `add_company_scope` recorded for that company. An engagement with none of those allows every target, so the first one restricts it to what is listed and each later one widens it. A `company` entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything. `insert_assets`, the enrich tools, `traffic_replay` and `capture_command_output` refuse targets outside that scope, and `check_scope` tests a target against it. The recording proxy records traffic to any host. `add_company_scope` on its own does not change what is in scope.
 - In the [web UI](/docs/web-ui/), the chat page can send a running conversation a new message or stop it.

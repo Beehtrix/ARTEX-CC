@@ -18,6 +18,7 @@ func TestChangeEvent(t *testing.T) {
 		"add_intent":             eventGraphChanged,
 		"record_fact":            eventGraphChanged,
 		"add_hint":               eventGraphChanged,
+		"ack_hint":               eventGraphChanged,
 		"set_goals":              eventGraphChanged,
 		"set_constraints":        eventGraphChanged,
 		"prove_goal":             eventGraphChanged,

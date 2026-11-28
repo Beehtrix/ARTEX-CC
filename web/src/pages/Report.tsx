@@ -4,8 +4,8 @@ import { Download, Printer } from 'lucide-react'
 import { Button } from '../components/ui/button'
 import { Badge, severityVariant } from '../components/ui/badge'
 
-import { getEngagement, getFindings, getAssets, getActivity } from '../lib/api'
-import { generateFullReport, markdownToHtml, wrapHtmlDocument } from '../lib/report'
+import { getEngagement, getFindings, getAssets, getActivity, getHints } from '../lib/api'
+import { generateFullReport, hintLabel, hintStatus, markdownToHtml, wrapHtmlDocument } from '../lib/report'
 import { downloadFile } from '../lib/export'
 import { toast } from 'sonner'
 import type { Activity, Asset, EngagementData, Finding } from '../lib/types'
@@ -326,9 +326,10 @@ export default function Report() {
     queryKey: ['activity', 'report'],
     queryFn: () => getActivity({ limit: '200' }),
   })
+  const hintsQ = useQuery({ queryKey: ['hints'], queryFn: getHints })
 
-  const isLoading = engagementQ.isLoading || findingsQ.isLoading || assetsQ.isLoading || activityQ.isLoading
-  const isError = engagementQ.isError || findingsQ.isError || assetsQ.isError || activityQ.isError
+  const isLoading = engagementQ.isLoading || findingsQ.isLoading || assetsQ.isLoading || activityQ.isLoading || hintsQ.isLoading
+  const isError = engagementQ.isError || findingsQ.isError || assetsQ.isError || activityQ.isError || hintsQ.isError
 
   const rawEngagement = engagementQ.data
   const engagement = rawEngagement ? {
@@ -338,7 +339,7 @@ export default function Report() {
     goals: rawEngagement.goals ?? [],
     finding_list: rawEngagement.finding_list ?? [],
     recent_facts: rawEngagement.recent_facts ?? [],
-    hints: rawEngagement.hints ?? [],
+    hints: hintsQ.data ?? [],
     task_credentials: rawEngagement.task_credentials ?? [],
   } : undefined
   const findings = findingsQ.data ?? []
@@ -476,10 +477,11 @@ export default function Report() {
                 <div>
                   <h3 className="text-base font-semibold text-foreground mb-2">Hints</h3>
                   <ul className="list-disc pl-5 text-sm text-muted-foreground space-y-1">
-                    {engagement.hints.map(h => {
-                      const text = (h as any).label || (h as any).text || (h.payload?.text as string) || (h.payload?.label as string) || `Hint #${h.id}`
-                      return <li key={h.id}>{text}</li>
-                    })}
+                    {engagement.hints.map(h => (
+                      <li key={h.id}>
+                        {hintLabel(h)} <span className="text-xs">({hintStatus(h)})</span>
+                      </li>
+                    ))}
                   </ul>
                 </div>
               )}

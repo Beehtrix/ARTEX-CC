@@ -85,6 +85,9 @@ const node: Record<string, StatusMeta> = {
   observed: { label: "Observed", tone: "slate" },
   confirmed: { label: "Confirmed", tone: "green" },
   tombstoned: { label: "Tombstoned", tone: "neutral" },
+  active: { label: "Active", tone: "blue" },
+  consumed: { label: "Consumed", tone: "slate" },
+  expired: { label: "Expired", tone: "neutral" },
 };
 
 const approval: Record<string, StatusMeta> = {

@@ -166,7 +166,7 @@ def capture():
         return routes[path]
 
     for p in ["/api/engagement", "/api/graph", "/api/findings", "/api/coverage", "/api/coverage/gaps", "/api/credentials",
-              "/api/constraints", "/api/tasks", "/api/system", "/api/tools", "/api/mcp/servers", "/api/skills", "/api/agents",
+              "/api/constraints", "/api/hints", "/api/tasks", "/api/system", "/api/tools", "/api/mcp/servers", "/api/skills", "/api/agents",
               "/api/llm/settings", "/api/llm/status", "/api/usage", "/api/usage/totals", "/api/commands/stats",
               "/api/claude/status", "/api/intercept/rules", "/api/approvals", "/api/conversations"]:
         keep(p)

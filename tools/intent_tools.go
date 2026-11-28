@@ -333,7 +333,7 @@ func identityRequiredDesc() string {
 	if !RequireIdentity {
 		return ""
 	}
-	return " This server requires a verified X-Artex-Identity header for claims; without one, start_intent, complete_intent and cancel_intent are refused."
+	return " This server requires a verified X-Artex-Identity header for claims; without one, start_intent, complete_intent, cancel_intent and ack_hint are refused."
 }
 
 // claimToClose takes the claim on an open or running intent before it is
