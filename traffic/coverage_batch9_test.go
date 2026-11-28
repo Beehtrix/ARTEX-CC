@@ -5,12 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -583,6 +585,27 @@ func TestProxyAddrResolvesPortZero(t *testing.T) {
 			t.Fatalf("dial %s: %v", u.Host, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestOpenFailsWhenProxyAddrIsHeld(t *testing.T) {
+	t.Parallel()
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	dir := filepath.Join(t.TempDir(), "traffic")
+	tr, err := Open(dir, held.Addr().String())
+	if err == nil {
+		tr.Close()
+		t.Fatal("Open succeeded on an address another listener holds")
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("err = %v, want EADDRINUSE", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Open left %s behind: %v", dir, err)
 	}
 }
 
