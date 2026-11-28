@@ -40,6 +40,12 @@ var ownedPaths = append(slices.Clone(artexPaths),
 	"evidence",
 )
 
+// OwnedPaths returns the names ARTEX writes directly in the data directory,
+// apart from traffic/.
+func OwnedPaths() []string {
+	return slices.Clone(ownedPaths)
+}
+
 // PrepareDataDir creates dataDir 0711 when it is missing, so other users can
 // reach the public CA certificate under traffic/_ca and nothing else. On the
 // first start after an upgrade it restricts what earlier versions wrote at
