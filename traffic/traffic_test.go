@@ -2,6 +2,9 @@ package traffic
 
 import (
 	"bytes"
+	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -420,5 +423,35 @@ func TestGCBlobsRemovesOrphansAndLeavesSymlinkTargets(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("file behind symlink was touched: %v", err)
+	}
+}
+
+func TestFailedRecordDoesNotLogQueryOrUserinfo(t *testing.T) {
+	tr := openTestTraffic(t)
+	if _, err := tr.DB().Exec(`DROP TABLE exchanges`); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	u, _ := url.Parse("https://bob:hunter2@api.example.test/v1/items?token=s3cr3t-tok&id=7&bare-secret#frag-secret")
+	tr.recordViews(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}},
+		responseView{status: 200, header: http.Header{}}, nil)
+
+	out := buf.String()
+	if !strings.Contains(out, "failed to record exchange") {
+		t.Fatalf("no failure logged: %s", out)
+	}
+	for _, secret := range []string{"s3cr3t-tok", "hunter2", "bob", "bare-secret", "frag-secret"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("log carries %q: %s", secret, out)
+		}
+	}
+	for _, want := range []string{"host=api.example.test", "/v1/items?token=REDACTED&id=REDACTED&REDACTED"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q: %s", want, out)
+		}
 	}
 }

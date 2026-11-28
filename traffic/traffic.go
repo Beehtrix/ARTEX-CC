@@ -809,7 +809,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 			slog.Error("failed to record rewritten exchange", "host", host, "step", step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("failed to record exchange", "url", url, "step", step, "err", err)
+		slog.Error("failed to record exchange", "host", host, "url", redactedURL(rq.url), "step", step, "err", err)
 	}
 
 	tx, err := t.db.Begin()
@@ -884,6 +884,29 @@ VALUES(?,?,?,?,?,?,?)`,
 	if fn := t.onExchange.Load(); fn != nil && host != "" {
 		(*fn)(host)
 	}
+}
+
+// redactedURL returns u without its userinfo and fragment and with every query
+// value masked, since query strings often carry tokens and signatures.
+func redactedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	r := *u
+	r.User = nil
+	r.Fragment, r.RawFragment = "", ""
+	if r.RawQuery != "" {
+		pairs := strings.Split(r.RawQuery, "&")
+		for i, p := range pairs {
+			if k, _, ok := strings.Cut(p, "="); ok {
+				pairs[i] = k + "=REDACTED"
+			} else {
+				pairs[i] = "REDACTED"
+			}
+		}
+		r.RawQuery = strings.Join(pairs, "&")
+	}
+	return r.String()
 }
 
 // appliedRules reports whether a trace rewrote its exchange, with the ids of
