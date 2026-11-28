@@ -32,9 +32,9 @@ func makeGraphOverview(store Store, explorationID int64) Tool {
 			"unowned_target_changes, when present, names the unrestored changes nobody holds a live claim on; handle its over_threshold ids first. " +
 			"Call this FIRST at the start of every planning cycle to understand what has been done, what is in progress, and what needs doing next. " +
 			"After subagents complete work, call it again to see their results and plan the next round. " +
-			"Includes strategic hints from the human/main agent that must be incorporated when generating intents: " +
-			fmt.Sprintf("the newest %d active ones, with hints_active counting them all. ", MaxOverviewHints) +
-			"Call ack_hint on each hint once you have acted on it so it stops being listed.",
+			"Includes strategic hints from the human/main agent that must be incorporated when generating intents. " +
+			fmt.Sprintf("Only the first %d active hints are listed, oldest first (a reactivated hint queues from its reactivation), and hints_active gives the total; ", MaxOverviewHints) +
+			"call ack_hint on each hint once you have acted on it, which drops it from the list and reveals the next ones.",
 		ReadOnly: true,
 		Schema:   obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -388,9 +388,6 @@ func makeAddHint(store Store, explorationID int64) Tool {
 			}
 
 			addOne := func(it hintItem) (int64, error) {
-				if strings.TrimSpace(it.Text) == "" {
-					return 0, fmt.Errorf("text must not be empty")
-				}
 				return AddHint(ctx, store, explorationID, it.Text, it.ExpiresAt, "human", pidList(it.AssetIDs))
 			}
 
@@ -405,32 +402,29 @@ const hintExpiresDesc = "RFC 3339 time after which graph_overview stops listing 
 // MaxHintNote caps an ack_hint note and a reactivation reason, in characters.
 const MaxHintNote = 2000
 
-// ParseHintExpiry checks an optional expires_at for a new hint and returns
-// it in UTC, or "" for a hint that never expires.
-func ParseHintExpiry(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", nil
-	}
-	at, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return "", fmt.Errorf("expires_at %q is not an RFC 3339 time", s)
-	}
-	if !at.After(time.Now()) {
-		return "", fmt.Errorf("expires_at %s is not in the future", s)
-	}
-	return at.UTC().Format(time.RFC3339), nil
-}
+// ErrInvalidHint means add_hint or POST /api/hints was given an empty or
+// oversized text or an unusable expires_at.
+var ErrInvalidHint = errors.New("invalid hint")
 
-// AddHint records a hint node in the state the planner reads.
+// AddHint records a hint node in the state the planner reads. expiresAt is
+// an RFC 3339 time in the future, or empty for a hint that never expires.
 func AddHint(ctx context.Context, store Store, explorationID int64, text, expiresAt, origin string, anchors []int64) (int64, error) {
-	expiresAt, err := ParseHintExpiry(expiresAt)
-	if err != nil {
-		return 0, err
+	if strings.TrimSpace(text) == "" {
+		return 0, fmt.Errorf("%w: text must not be empty", ErrInvalidHint)
+	}
+	if err := validateTextLen("text", text); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrInvalidHint, err)
 	}
 	payload := map[string]any{"text": text}
-	if expiresAt != "" {
-		payload["expires_at"] = expiresAt
+	if expiresAt = strings.TrimSpace(expiresAt); expiresAt != "" {
+		at, err := time.Parse(time.RFC3339, expiresAt)
+		if err != nil {
+			return 0, fmt.Errorf("%w: expires_at %q is not an RFC 3339 time", ErrInvalidHint, expiresAt)
+		}
+		if !at.After(time.Now()) {
+			return 0, fmt.Errorf("%w: expires_at %s is not in the future", ErrInvalidHint, expiresAt)
+		}
+		payload["expires_at"] = at.UTC().Format(time.RFC3339)
 	}
 	return store.AddNode(ctx, explorationID, KindHint, payload, 0, StateHintActive, origin, anchors)
 }
@@ -441,7 +435,8 @@ func makeAckHint(store Store, explorationID int64) Tool {
 		Category: CategoryExploration,
 		Description: "Mark a hint consumed once you have incorporated it: planned the intents it asks for, or decided it does not apply. " +
 			"graph_overview then stops listing it; the user still sees it, with who consumed it and when, and can reactivate it. " +
-			"note says briefly what you did with it. Fails if the hint is already consumed.",
+			fmt.Sprintf("graph_overview lists only the first %d active hints, so acking reveals the next ones. ", MaxOverviewHints) +
+			"note says briefly what you did with it. Fails if the hint is already consumed." + identityRequiredDesc(),
 		Schema: obj(map[string]any{
 			"node_id": intp("hint node id"),
 			"note":    str(fmt.Sprintf("what you did with the hint, at most %d characters (optional)", MaxHintNote)),
@@ -461,6 +456,9 @@ func makeAckHint(store Store, explorationID int64) Tool {
 			note := strings.TrimSpace(a.Note)
 			if utf8.RuneCountInString(note) > MaxHintNote {
 				return errResult(fmt.Sprintf("note is longer than %d characters", MaxHintNote)), nil
+			}
+			if err := CheckIdentity(ctx); err != nil {
+				return errResult(err.Error()), nil
 			}
 			by := "agent"
 			if owner, err := ClaimOwner(ctx, ""); err == nil {

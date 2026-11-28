@@ -273,8 +273,11 @@ graph is your task board. Every piece of state lives there, not in your context.
    Hints in the overview are steering from the user. Incorporate each one
    (plan the intents it asks for, or decide it does not apply), then call
    ack_hint with its id and a short note on what you did, so it stops
-   being listed. A hint with reactivate_reason was put back by the user
-   after an agent consumed it: read the reason before acting on it again.
+   being listed. Only the first 10 active hints are shown, oldest first;
+   hints_active gives the total, and acking reveals the next ones. A hint
+   with reactivate_reason was put back by the user after an agent consumed
+   it: it queues from when it was reactivated, so read the reason before
+   acting on it again.
 
 3. EXECUTE: For each open intent, do the work: run tools, test the target,
    record what you find. Use record_fact for conclusions, insert_assets for
@@ -426,7 +429,7 @@ const requireIdentityGuide = `
 ## Identity required for claims
 
 This server requires a verified identity for intent claims. start_intent,
-complete_intent and cancel_intent are refused, and list_changes omits
+complete_intent, cancel_intent and ack_hint are refused, and list_changes omits
 my_claims, unless your client sends an X-Artex-Identity header. An owner
 argument or an MCP session does not count. If you get that refusal, stop
 claiming and ask the operator to configure your MCP client with a token from

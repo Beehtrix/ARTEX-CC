@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,15 +36,19 @@ func (a *API) handleAddHint(w http.ResponseWriter, r *http.Request) {
 		Text      string `json:"text"`
 		ExpiresAt string `json:"expires_at"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Text == "" {
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if body.Text == "" {
 		writeError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if _, err := tools.ParseHintExpiry(body.ExpiresAt); err != nil {
+	id, err := tools.AddHint(r.Context(), a.store, a.explorationID, body.Text, body.ExpiresAt, "web-ui", nil)
+	if errors.Is(err, tools.ErrInvalidHint) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id, err := tools.AddHint(r.Context(), a.store, a.explorationID, body.Text, body.ExpiresAt, "web-ui", nil)
 	if err != nil {
 		slog.Error("add hint", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

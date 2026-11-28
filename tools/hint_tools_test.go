@@ -3,11 +3,49 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestAckHintRequireIdentity(t *testing.T) {
+	setRequireIdentity(t, true)
+	ms := &hintMockStore{}
+	tool := hintTool(t, ms, "ack_hint")
+	sess := WithSessionID(context.Background(), "sess-1")
+	r, err := tool.Run(sess, json.RawMessage(`{"node_id": 7}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.IsError || !strings.Contains(r.Content, "verified identity") || len(ms.consumed) != 0 {
+		t.Fatalf("ack without identity: %s, consumed %v; want refused", r.Content, ms.consumed)
+	}
+	if !strings.Contains(tool.Description, "X-Artex-Identity") {
+		t.Errorf("description does not mention the identity requirement: %s", tool.Description)
+	}
+	r, _ = tool.Run(WithIdentity(sess, "alice"), json.RawMessage(`{"node_id": 7}`))
+	if r.IsError || len(ms.consumed) != 1 || ms.consumed[0] != "3/7/alice/" {
+		t.Fatalf("ack with identity: %s, consumed %v", r.Content, ms.consumed)
+	}
+}
+
+func TestAddHintTextLimit(t *testing.T) {
+	t.Parallel()
+	ms := &hintMockStore{}
+	tool := hintTool(t, ms, "add_hint")
+	r, _ := tool.Run(context.Background(), json.RawMessage(`{"text":"`+strings.Repeat("a", maxTextLen+1)+`"}`))
+	if !r.IsError || !strings.Contains(r.Content, "maximum length") {
+		t.Errorf("oversized text: %.80s, want a length error", r.Content)
+	}
+	if _, err := AddHint(context.Background(), ms, 3, "   ", "", "web-ui", nil); !errors.Is(err, ErrInvalidHint) {
+		t.Errorf("blank text: %v, want ErrInvalidHint", err)
+	}
+	if len(ms.payloads) != 0 {
+		t.Errorf("invalid hints stored: %v", ms.payloads)
+	}
+}
 
 type hintMockStore struct {
 	mockStore
