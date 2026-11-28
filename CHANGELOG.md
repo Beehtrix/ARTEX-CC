@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-11-28
+
 ### Upgrade notes
 - Web UI chat conversations now run `claude` in a working directory of their own, `chat-workspaces/<conversation id>/` in the data directory, instead of the data directory itself. Files a conversation writes land there, and it can no longer read the rest of the data directory, including the web UI's `workspace/`. Rotate the identity key with `artex-cc identity rotate` after upgrading; the MCP bearer token is replaced on every start.
 - Migration 0011 adds a `try_timestamptz(text)` function, which reads a malformed `closed_at` or `released_at` in an intent's payload as missing. It rewrites no rows.
@@ -12,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Migration 0012 relabels stored hints with origin `human` as `agent`, since only `add_hint` wrote that origin. Hints added in the web UI keep `web-ui`.
 - Migration 0013 adds `pending`, `auto_approved` and `updated_at` columns to `task_scope` and `company_scope`. Existing scope entries stay enforced.
 - Scope additions by agents that widen an already restricted scope now wait for approval on the web UI's Scope tab, unless the engagement opts in with `artex-cc init --agent-scope-auto-approve` or `serve` runs with `ARTEX_AGENT_SCOPE_AUTO_APPROVE=1`.
+- With web login off (the loopback `--web` default), an agent with shell access on the same host can still call the REST API, for example to approve its own pending scope entries. Serve with `--auth` (or `ARTEX_AUTH=1`) to close that.
 
 ### Changed
 - When an MCP session ends explicitly, its intent claims lapse at once, as the web UI runner already did for its conversations: an HTTP session ended with `DELETE`, or a stdio server's input reaching EOF. Claims held under an identity lapse too unless another live session uses that identity, or a client without a session (protocol 2026-07-28) used it within the lease. When claims lapse this way, the web UI graph refreshes, as it does for `release_intent`. Idle, dropped or swept sessions and a stdio server stopped by a signal keep their claims until the lease runs out. The check for other users of an identity is per `serve` process and counts only MCP requests, not proxy traffic, so clients sharing an identity should use one HTTP `serve` per engagement.
@@ -366,7 +369,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.6.0...v0.6.1
