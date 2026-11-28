@@ -679,3 +679,7 @@ func TestReadOnlyAnnotation(t *testing.T) {
 	}
 	t.Error("ro_tool not found in tools list")
 }
+
+func (m *mockStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
+	return &tools.Wrapup{Level: tools.WrapupNone}, nil
+}

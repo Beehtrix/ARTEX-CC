@@ -232,3 +232,7 @@ func TestLegacyHTTPSessionsHoldDistinctClaims(t *testing.T) {
 		t.Errorf("stored owner = %q, want session %q", got, a)
 	}
 }
+
+func (m *claimStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
+	return &tools.Wrapup{Level: tools.WrapupNone}, nil
+}
