@@ -169,3 +169,32 @@ func TestReleaseIntentKeepsAShortHistory(t *testing.T) {
 		t.Errorf("payload = %v, want the latest note beside the reopen reason", n.Payload)
 	}
 }
+
+func TestMalformedPayloadTimesReadAsMissing(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "bad-payload-times")
+	intent := addIntent(t, s, expID, "imported")
+	if _, err := s.ClaimIntent(ctx, intent, "sess-a", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	change := recordOn(t, s, expID, intent, `C:\app.conf`)
+	if _, err := s.ExecContext(ctx,
+		`UPDATE exploration_nodes SET state = 'open', owner = NULL, claim_expires_at = NULL,
+		     payload = payload || '{"closed_at": "yesterday-ish", "released_at": "not a time"}'::jsonb
+		 WHERE id = $1`, intent); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.GraphOverview(ctx, expID); err != nil {
+		t.Fatalf("GraphOverview: %v", err)
+	}
+	c := changeByID(t, s, expID, change.ID)
+	if c.Unowned != "intent_open" || c.UnownedSince == nil || !c.UnownedSince.Equal(c.RecordedAt) {
+		t.Errorf("unowned %q since %v, want intent_open since the change was recorded at %v", c.Unowned, c.UnownedSince, c.RecordedAt)
+	}
+	if _, err := s.ClaimIntent(ctx, intent, "sess-b", time.Hour); err != nil {
+		t.Fatalf("ClaimIntent: %v", err)
+	}
+}
