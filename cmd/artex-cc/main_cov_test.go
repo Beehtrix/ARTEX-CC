@@ -13,7 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -368,10 +368,11 @@ func TestOpenTraffic_AddressHeld(t *testing.T) {
 		tr.Close()
 		t.Fatal("openTraffic succeeded on a held address")
 	}
-	if !errors.Is(err, syscall.EADDRINUSE) {
-		t.Fatalf("err = %v, want EADDRINUSE", err)
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "listen" {
+		t.Fatalf("err = %v, want a listen *net.OpError", err)
 	}
-	for _, want := range []string{"--proxy " + addr, "serve --stdio", "127.0.0.1:0"} {
+	for _, want := range []string{"--proxy " + addr, "serve --stdio", "/docs/troubleshooting/"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("err = %q, want it to mention %q", err, want)
 		}
@@ -384,6 +385,65 @@ func TestOpenTraffic_FreeAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.Close()
+}
+
+func TestRunProxy_ShutdownIsNotAFailure(t *testing.T) {
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed atomic.Bool
+	canceled := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		runProxy(tr.Start, &failed, func() { close(canceled) })
+		close(done)
+	}()
+	waitDial(t, strings.TrimPrefix(tr.ProxyAddr(), "http://"))
+
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shutdown(tr, &store.Store{DB: db}, time.Second)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runProxy did not return after shutdown")
+	}
+	if failed.Load() {
+		t.Fatal("a clean shutdown marked the proxy failed")
+	}
+	select {
+	case <-canceled:
+		t.Fatal("a clean shutdown canceled serve")
+	default:
+	}
+}
+
+func TestRunProxy_FailureCancels(t *testing.T) {
+	var failed atomic.Bool
+	canceled := false
+	runProxy(func() error { return errors.New("listen tcp: boom") }, &failed, func() { canceled = true })
+	if !failed.Load() || !canceled {
+		t.Fatalf("failed = %v, canceled = %v, want both", failed.Load(), canceled)
+	}
+}
+
+func waitDial(t *testing.T, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			c.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dial %s: %v", addr, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // writeHealthText additional branches
