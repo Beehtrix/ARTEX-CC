@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +64,7 @@ type runningConv struct {
 	stdin     io.WriteCloser
 	cancel    context.CancelFunc
 	sessionID string
+	model     string
 	done      chan struct{}
 	exited    atomic.Bool
 	stopping  atomic.Bool
@@ -373,6 +375,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 			c.Health = &ChatHealth{}
 		}
 		c.Health.RequestedModel, c.Health.Model, c.Health.ModelMismatch = model, "", false
+		clearStaleHealth(c.Health, time.Now())
 	}); err != nil {
 		slog.Error("storing requested model", "conversation", id, "err", err)
 	}
@@ -409,10 +412,12 @@ func (r *Runner) Send(id, message string) error {
 	if err != nil {
 		return err
 	}
+	// Set running first: a fast result written back before this returns
+	// would otherwise have its idle or limited status overwritten.
+	r.setStatus(id, ChatStatusRunning)
 	if _, err := rc.stdin.Write(append(line, '\n')); err != nil {
 		return fmt.Errorf("write to claude: %w", err)
 	}
-	r.setStatus(id, ChatStatusRunning)
 	return nil
 }
 
@@ -480,6 +485,13 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 		}
 		r.emit(id, ChatEvent{Kind: ChatKindError, Text: msg, IsError: true})
 	}
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health != nil {
+			clearStaleHealth(c.Health, time.Now())
+		}
+	}); err != nil && !errors.Is(err, ErrConversationNotFound) {
+		slog.Error("clearing conversation health", "conversation", id, "err", err)
+	}
 	r.setStatus(id, ChatStatusIdle)
 
 	r.mu.Lock()
@@ -503,6 +515,13 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 		if _, err := r.store.Update(id, func(c *Conversation) { c.SessionID = sid }); err != nil {
 			slog.Error("storing session id", "conversation", id, "err", err)
 		}
+	}
+	switch parsed.model {
+	case "":
+	case rc.model:
+		parsed.model = ""
+	default:
+		rc.model = parsed.model
 	}
 	rateLimitChanged, stuck := r.observe(id, parsed)
 	if rateLimitChanged {
@@ -528,11 +547,14 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		return false, false
 	}
 	var status string
+	var changed bool
 	_, err := r.store.Update(id, func(c *Conversation) {
 		if c.Health == nil {
 			c.Health = &ChatHealth{}
 		}
 		h := c.Health
+		before, beforeStatus := *h, c.Status
+		defer func() { changed = c.Status != beforeStatus || !reflect.DeepEqual(before, *h) }()
 		if p.model != "" {
 			h.Model = p.model
 			h.ModelMismatch = modelMismatch(h.RequestedModel, p.model)
@@ -560,13 +582,16 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		} else {
 			h.ErrorResults = 0
 			h.TerminalReason, h.APIError, h.Refusal = "", "", ""
+			if h.RateLimit != nil && h.RateLimit.Status == "rejected" {
+				h.RateLimit = nil
+			}
 		}
 		c.Status = ChatStatusIdle
 		if res.APIError == "usage_limit_reached" {
 			c.Status = ChatStatusLimited
 		}
 		status = c.Status
-		stuck = c.Status == ChatStatusLimited || h.ErrorResults >= stuckErrorResults
+		stuck = (c.Status == ChatStatusLimited && beforeStatus != ChatStatusLimited) || h.ErrorResults == stuckErrorResults
 	})
 	if err != nil {
 		if !errors.Is(err, ErrConversationNotFound) {
@@ -574,8 +599,20 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		}
 		return false, false
 	}
-	r.publishStatus(id, status)
+	if changed {
+		r.publishStatus(id, status)
+	}
 	return rateLimitChanged, stuck
+}
+
+// clearStaleHealth drops signals that describe a process or limit window that
+// is over: retries of a turn that no longer runs, and a rate limit whose reset
+// time has passed.
+func clearStaleHealth(h *ChatHealth, now time.Time) {
+	h.APIRetries, h.LastRetryError = 0, ""
+	if h.RateLimit != nil && h.RateLimit.ResetsAt > 0 && h.RateLimit.ResetsAt <= now.Unix() {
+		h.RateLimit = nil
+	}
 }
 
 func (r *Runner) emit(id string, ev ChatEvent) {
@@ -647,14 +684,15 @@ type claudeLine struct {
 	SessionID string `json:"session_id"`
 	Message   struct {
 		Content     json.RawMessage `json:"content"`
-		StopReason  string          `json:"stop_reason"`
+		Model       json.RawMessage `json:"model"`
+		StopReason  json.RawMessage `json:"stop_reason"`
 		StopDetails json.RawMessage `json:"stop_details"`
 	} `json:"message"`
 	RateLimitInfo  json.RawMessage `json:"rate_limit_info"`
-	TerminalReason string          `json:"terminal_reason"`
-	APIError       string          `json:"api_error"`
-	APIErrorStatus *int            `json:"api_error_status"`
-	APIErrorType   string          `json:"api_error_type"`
+	TerminalReason json.RawMessage `json:"terminal_reason"`
+	APIError       json.RawMessage `json:"api_error"`
+	APIErrorStatus json.RawMessage `json:"api_error_status"`
+	APIErrorType   json.RawMessage `json:"api_error_type"`
 	IsError        bool            `json:"is_error"`
 	Result         string          `json:"result"`
 	DurationMS     int64           `json:"duration_ms"`
@@ -692,10 +730,10 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 		case "init":
 			out.sessionID = l.SessionID
 			var init struct {
-				Model string `json:"model"`
+				Model json.RawMessage `json:"model"`
 			}
 			if json.Unmarshal(line, &init) == nil {
-				out.model = init.Model
+				out.model = rawString(init.Model)
 			}
 		case "api_retry":
 			out.retry = parseAPIRetry(line)
@@ -706,8 +744,13 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 	case "rate_limit_event":
 		out.rateLimit = parseRateLimitInfo(l.RateLimitInfo)
 	case "assistant", "user":
-		if l.Type == "assistant" && l.Message.StopReason == "refusal" {
-			out.refusal = refusalCategory(l.Message.StopDetails)
+		if l.Type == "assistant" {
+			if m := rawString(l.Message.Model); m != syntheticModel {
+				out.model = m
+			}
+			if rawString(l.Message.StopReason) == "refusal" {
+				out.refusal = refusalCategory(l.Message.StopDetails)
+			}
 		}
 		var blocks []claudeBlock
 		if json.Unmarshal(l.Message.Content, &blocks) != nil {
@@ -733,9 +776,10 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			Kind:           ChatKindResult,
 			Text:           l.Result,
 			IsError:        l.IsError,
-			TerminalReason: l.TerminalReason,
-			APIError:       l.APIError,
-			APIErrorType:   l.APIErrorType,
+			TerminalReason: rawString(l.TerminalReason),
+			APIError:       rawString(l.APIError),
+			APIErrorStatus: rawInt(l.APIErrorStatus),
+			APIErrorType:   rawString(l.APIErrorType),
 			Usage: &ChatUsage{
 				InputTokens:         l.Usage.InputTokens,
 				OutputTokens:        l.Usage.OutputTokens,
@@ -745,9 +789,6 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 				DurationMS:          l.DurationMS,
 				NumTurns:            l.NumTurns,
 			},
-		}
-		if l.APIErrorStatus != nil {
-			ev.APIErrorStatus = *l.APIErrorStatus
 		}
 		out.result = &ev
 		out.events = append(out.events, ev)
@@ -772,7 +813,7 @@ func parseRateLimitInfo(raw json.RawMessage) *ChatRateLimit {
 	if json.Unmarshal(fields["utilization"], &util) == nil {
 		rl.Utilization = &util
 	}
-	rl.ResetsAt = epochField(fields["resetsAt"])
+	rl.ResetsAt = int64(rawInt(fields["resetsAt"]))
 	var windows map[string]json.RawMessage
 	if json.Unmarshal(fields["unifiedWindows"], &windows) == nil {
 		for name, w := range windows {
@@ -781,7 +822,7 @@ func parseRateLimitInfo(raw json.RawMessage) *ChatRateLimit {
 			if json.Unmarshal(w, &wf) != nil || json.Unmarshal(wf["utilization"], &cw.Utilization) != nil {
 				continue
 			}
-			cw.ResetsAt = epochField(wf["resetsAt"])
+			cw.ResetsAt = int64(rawInt(wf["resetsAt"]))
 			_ = json.Unmarshal(wf["status"], &cw.Status)
 			if rl.Windows == nil {
 				rl.Windows = make(map[string]ChatRateWindow)
@@ -792,34 +833,42 @@ func parseRateLimitInfo(raw json.RawMessage) *ChatRateLimit {
 	return &rl
 }
 
-func epochField(raw json.RawMessage) int64 {
-	var f float64
-	if json.Unmarshal(raw, &f) != nil {
-		return 0
-	}
-	return int64(f)
-}
-
 func parseAPIRetry(line []byte) *ChatEvent {
 	var r struct {
-		Attempt      int    `json:"attempt"`
-		MaxRetries   int    `json:"max_retries"`
-		RetryDelayMS int64  `json:"retry_delay_ms"`
-		ErrorStatus  *int   `json:"error_status"`
-		Error        string `json:"error"`
+		Attempt      json.RawMessage `json:"attempt"`
+		MaxRetries   json.RawMessage `json:"max_retries"`
+		RetryDelayMS json.RawMessage `json:"retry_delay_ms"`
+		ErrorStatus  json.RawMessage `json:"error_status"`
+		Error        json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(line, &r) != nil {
 		return nil
 	}
-	ev := ChatEvent{
-		Kind:     ChatKindAPIRetry,
-		Text:     fmt.Sprintf("API retry %d/%d in %s", r.Attempt, r.MaxRetries, time.Duration(r.RetryDelayMS)*time.Millisecond),
-		APIError: r.Error,
+	delay := time.Duration(rawInt(r.RetryDelayMS)) * time.Millisecond
+	return &ChatEvent{
+		Kind:           ChatKindAPIRetry,
+		Text:           fmt.Sprintf("API retry %d/%d in %s", rawInt(r.Attempt), rawInt(r.MaxRetries), delay),
+		APIError:       rawString(r.Error),
+		APIErrorStatus: rawInt(r.ErrorStatus),
 	}
-	if r.ErrorStatus != nil {
-		ev.APIErrorStatus = *r.ErrorStatus
+}
+
+// rawString and rawInt read optional stream-json fields leniently, so a field
+// of an unexpected type reads as empty instead of failing the whole line.
+func rawString(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
 	}
-	return &ev
+	return s
+}
+
+func rawInt(raw json.RawMessage) int {
+	var f float64
+	if json.Unmarshal(raw, &f) != nil {
+		return 0
+	}
+	return int(f)
 }
 
 func refusalCategory(raw json.RawMessage) string {
@@ -832,15 +881,35 @@ func refusalCategory(raw json.RawMessage) string {
 	return "unspecified"
 }
 
+// syntheticModel is the model claude puts on assistant messages it writes
+// itself, such as an API error notice.
+const syntheticModel = "<synthetic>"
+
+var modelFamilies = map[string]bool{"opus": true, "sonnet": true, "haiku": true, "fable": true, "mythos": true}
+
+// modelMismatch reports whether claude runs a model other than the one
+// requested. An alias is compared by family and a full claude- ID by
+// equality, ignoring a context suffix such as [1m]. A request it cannot
+// resolve, or a model name that is not a claude- ID (as a gateway may
+// report), is never flagged.
 func modelMismatch(requested, actual string) bool {
 	trim := func(m string) string {
-		m, _, _ = strings.Cut(strings.ToLower(m), "[")
+		m, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(m)), "[")
 		return m
 	}
-	if requested == "" || actual == "" {
+	req, act := trim(requested), trim(actual)
+	rest, ok := strings.CutPrefix(act, "claude-")
+	if req == "" || !ok {
 		return false
 	}
-	return !strings.Contains(trim(actual), trim(requested))
+	if modelFamilies[req] {
+		family, _, _ := strings.Cut(rest, "-")
+		return family != req
+	}
+	if strings.HasPrefix(req, "claude-") {
+		return req != act
+	}
+	return false
 }
 
 func flattenContent(raw json.RawMessage) string {

@@ -92,7 +92,7 @@ func TestRunnerReplaysUsageLimitStream(t *testing.T) {
 	if e := evs[1]; e.APIError != "overloaded" || e.APIErrorStatus != 529 || e.Text != "API retry 1/10 in 1.2s" {
 		t.Errorf("retry event = %+v", e)
 	}
-	if rl := evs[2].RateLimit; rl == nil || rl.Status != "rejected" || rl.ResetsAt != 1795630800 {
+	if rl := evs[2].RateLimit; rl == nil || rl.Status != "rejected" || rl.ResetsAt != 4102462800 {
 		t.Errorf("rejected event = %+v", evs[2].RateLimit)
 	}
 	if e := evs[4]; !e.IsError || e.TerminalReason != "api_error" || e.APIError != "usage_limit_reached" || e.APIErrorStatus != 429 || e.APIErrorType != "rate_limit_error" {
@@ -129,10 +129,9 @@ func TestRunnerReleasesClaimsAfterRepeatedErrorResults(t *testing.T) {
 	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= stuckErrorResults; i++ {
-		if rec.count() != 0 {
-			t.Fatalf("released after %d error results", i-1)
-		}
+	for i := 1; i <= stuckErrorResults+1; i++ {
+		want := min(max(i-stuckErrorResults, 0), 1)
+		waitFor(t, func() bool { return rec.count() == want })
 		if err := r.Send(conv.ID, "again"); err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +140,12 @@ func TestRunnerReleasesClaimsAfterRepeatedErrorResults(t *testing.T) {
 			return c.Health != nil && c.Health.ErrorResults == i && c.Status == ChatStatusIdle
 		})
 	}
-	waitFor(t, func() bool { return rec.count() == 1 })
+	if err := r.Stop(conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := rec.count(); n != 2 {
+		t.Fatalf("released %d times, want once on entering stuck and once on exit", n)
+	}
 	if c, _ := store.Get(conv.ID); c.Health.TerminalReason != "model_error" {
 		t.Errorf("terminal reason = %q", c.Health.TerminalReason)
 	}
@@ -176,7 +180,7 @@ func TestObserveRefusalClearsOnCleanResult(t *testing.T) {
 }
 
 func TestParseRateLimitInfoDropsMisshapenFields(t *testing.T) {
-	p, err := parseClaudeLine([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","utilization":"high","resetsAt":"soon","rateLimitType":7,"unifiedWindows":{"five_hour":{"utilization":0.4,"resetsAt":1795630800},"odd":"x"}}}`))
+	p, err := parseClaudeLine([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","utilization":"high","resetsAt":"soon","rateLimitType":7,"unifiedWindows":{"five_hour":{"utilization":0.4,"resetsAt":4102462800},"odd":"x"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,10 +206,142 @@ func TestModelMismatch(t *testing.T) {
 		{"claude-opus-4-8", "claude-opus-4-8", false},
 		{"sonnet", "claude-opus-5-5", true},
 		{"claude-opus-5-5", "claude-opus-4-8", true},
+		{"claude-opus-5", "claude-opus-5-5", true},
+		{"claude-opus-5-5", "claude-opus-5-5[1m]", false},
 		{"", "claude-opus-5-5", false},
+		{"opusplan", "claude-sonnet-5-5", false},
+		{"sonnet", "gateway-sonnet-large", false},
+		{"claude-opus-5-5", "us.anthropic.claude-opus-5-5-v1", false},
 	} {
 		if got := modelMismatch(tc.requested, tc.actual); got != tc.want {
 			t.Errorf("modelMismatch(%q, %q) = %v, want %v", tc.requested, tc.actual, got, tc.want)
 		}
 	}
+}
+
+func TestParseClaudeLineToleratesOddFieldTypes(t *testing.T) {
+	p, err := parseClaudeLine([]byte(`{"type":"result","is_error":true,"api_error":{"kind":"x"},"api_error_type":["x"],"api_error_status":"429","terminal_reason":5,"session_id":"s"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := p.result; r == nil || !r.IsError || r.APIError != "" || r.APIErrorType != "" || r.APIErrorStatus != 0 || r.TerminalReason != "" {
+		t.Errorf("odd result = %+v", p.result)
+	}
+
+	p, err = parseClaudeLine([]byte(`{"type":"result","is_error":true,"api_error":"usage_limit_reached","api_error_status":429.0,"session_id":"s"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := p.result; r == nil || r.APIErrorStatus != 429 || r.APIError != "usage_limit_reached" {
+		t.Errorf("float status result = %+v", p.result)
+	}
+
+	p, err = parseClaudeLine([]byte(`{"type":"assistant","message":{"model":{"id":"x"},"stop_reason":{"why":"refusal"},"content":[{"type":"text","text":"hi"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.events) != 1 || p.refusal != "" || p.model != "" {
+		t.Errorf("odd assistant = %+v", p)
+	}
+
+	p, err = parseClaudeLine([]byte(`{"type":"system","subtype":"api_retry","attempt":"1","max_retries":null,"retry_delay_ms":1.5e3,"error_status":"529","error":{"x":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := p.retry; r == nil || r.Text != "API retry 0/0 in 1.5s" || r.APIErrorStatus != 0 || r.APIError != "" {
+		t.Errorf("odd retry = %+v", p.retry)
+	}
+}
+
+func TestParseRefusalWithoutCategory(t *testing.T) {
+	p, err := parseClaudeLine([]byte(`{"type":"assistant","message":{"stop_reason":"refusal","stop_details":null,"content":[]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.refusal != "unspecified" {
+		t.Fatalf("refusal = %q, want unspecified", p.refusal)
+	}
+}
+
+func TestAssistantModelCatchesFallback(t *testing.T) {
+	store := newTestChatStore(t)
+	r := NewRunner("claude", "", t.TempDir(), 1)
+	r.Bind(store, NewHub())
+	conv, _ := store.Create(CreateConversationRequest{})
+	if _, err := store.Update(conv.ID, func(c *Conversation) { c.Health = &ChatHealth{RequestedModel: "opus"} }); err != nil {
+		t.Fatal(err)
+	}
+	rc := &runningConv{}
+	r.handleLine(conv.ID, rc, []byte(`{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}`))
+	if c, _ := store.Get(conv.ID); c.Health.ModelMismatch {
+		t.Fatalf("health after init = %+v", c.Health)
+	}
+	r.handleLine(conv.ID, rc, []byte(`{"type":"assistant","message":{"model":"claude-sonnet-5-5","content":[]},"session_id":"s"}`))
+	r.handleLine(conv.ID, rc, []byte(`{"type":"assistant","message":{"model":"<synthetic>","content":[]},"session_id":"s"}`))
+	if c, _ := store.Get(conv.ID); c.Health.Model != "claude-sonnet-5-5" || !c.Health.ModelMismatch {
+		t.Fatalf("health after fallback = %+v", c.Health)
+	}
+}
+
+func TestCleanResultDropsRejectedRateLimit(t *testing.T) {
+	store := newTestChatStore(t)
+	r := NewRunner("claude", "", t.TempDir(), 1)
+	r.Bind(store, NewHub())
+	conv, _ := store.Create(CreateConversationRequest{})
+	for _, line := range []string{
+		`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102462800,"rateLimitType":"five_hour"}}`,
+		`{"type":"result","is_error":false,"terminal_reason":"completed","session_id":"s"}`,
+	} {
+		p, _ := parseClaudeLine([]byte(line))
+		r.observe(conv.ID, p)
+	}
+	if c, _ := store.Get(conv.ID); c.Health.RateLimit != nil {
+		t.Fatalf("rate limit after a clean result = %+v", c.Health.RateLimit)
+	}
+}
+
+func TestStartResetsStaleHealth(t *testing.T) {
+	r, store, _ := newHealthRunner(t, "sleep 30\n")
+	conv, _ := store.Create(CreateConversationRequest{})
+	if _, err := store.Update(conv.ID, func(c *Conversation) {
+		c.Health = &ChatHealth{
+			RequestedModel: "opus",
+			Model:          "claude-sonnet-5-5",
+			ModelMismatch:  true,
+			APIRetries:     4,
+			LastRetryError: "overloaded",
+			RateLimit:      &ChatRateLimit{Status: "rejected", ResetsAt: 946684800},
+			Refusal:        "cyber",
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(context.Background(), conv.ID, "sonnet", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := store.Get(conv.ID)
+	h := c.Health
+	if h.RequestedModel != "sonnet" || h.Model != "" || h.ModelMismatch || h.APIRetries != 0 || h.LastRetryError != "" || h.RateLimit != nil {
+		t.Fatalf("health after start = %+v", h)
+	}
+	if h.Refusal != "cyber" {
+		t.Errorf("refusal = %q, want it kept until a clean result", h.Refusal)
+	}
+}
+
+func TestExitClearsRetries(t *testing.T) {
+	retry := `{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":500,"error_status":529,"error":"overloaded"}`
+	r, store, _ := newHealthRunner(t, "echo '"+retry+"'\nsleep 0.2\n")
+	conv, _ := store.Create(CreateConversationRequest{})
+	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return !r.Running(conv.ID) })
+	if evs, _ := store.Events(conv.ID, 0); len(evs) != 1 || evs[0].Kind != ChatKindAPIRetry {
+		t.Fatalf("events = %+v", evs)
+	}
+	waitFor(t, func() bool {
+		c, _ := store.Get(conv.ID)
+		return c.Status == ChatStatusIdle && c.Health.APIRetries == 0 && c.Health.LastRetryError == ""
+	})
 }
