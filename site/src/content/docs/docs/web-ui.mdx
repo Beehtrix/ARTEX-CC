@@ -51,6 +51,8 @@ A listed host is accepted as the `Host` of a loopback request and as the `Origin
 
 Setting allowed hosts turns on password login, since the UI is now reachable from beyond this machine. Without `--web`, `serve` requires `ARTEX_MCP_TOKEN` for the same reason, and `serve --stdio` refuses to start with allowed hosts set. The session cookie is also marked `Secure`, so the proxy must serve the UI over HTTPS, or the browser drops the cookie and login does not stick.
 
+ARTEX decides `Secure` from what it can verify: the request arrived over TLS, or allowed hosts are set. It does not read `X-Forwarded-Proto`, for the same reason it ignores `X-Forwarded-Host`. Plain `http://localhost` without allowed hosts gets a cookie without `Secure`, so local login keeps working. For a setup these rules do not fit, set `ARTEX_COOKIE_SECURE` to `true` (for example a TLS-terminating proxy in front of a non-loopback listener) or `false` (a plain-HTTP proxy on a trusted network). The same decision applies to the cookie logout clears, so the browser removes it.
+
 ARTEX does not read `X-Forwarded-Host`. On a loopback listener, a DNS-rebound page is same-origin to the browser and can set any header it likes, so trusting that header would undo the rebinding defense. Have the proxy forward the public `Host` instead. With Caddy:
 
 ```

@@ -68,6 +68,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with `add_hint` or
 | `--plugin-dir DIR` | Plugin directory (or `ARTEX_PLUGIN_DIR`, default `~/.artex/plugins`) |
 | `--no-plugins` | Disable plugin loading |
 | `--timeout 30` | Graceful shutdown timeout in seconds |
+| `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on over TLS or when allowed hosts are set |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 
