@@ -62,6 +62,8 @@ Holders are shown as labels (`claimed_by`, the `session` field of `list_changes`
 
 When a session ends explicitly, its claims lapse at once instead of blocking their intents for the rest of the lease: an HTTP client on the session-based protocol ending its session with `DELETE`, or a stdio client closing the server's input. Claims held under an identity lapse too, unless another live session uses that identity or a client without a session made a call with it within the lease, since an identity keeps its claims across reconnects. A session that only goes idle, drops its connection or is swept by the server keeps its claims until the lease runs out, and so does a stdio server stopped by a signal. The lapsed intents keep their previous holder, so they show `claim_expired`, and the same holder renews them by claiming or recording against them again if nobody took them over.
 
+That check for other users of an identity is made per `serve` process: a process does not know about sessions on another process serving the same database. When several clients share an identity, run one HTTP `serve` per engagement and point them all at it, so ending one client's session does not lapse claims another still relies on. Only MCP requests count as use of an identity: an agent whose only recent activity is traffic through the recording proxy, which also renews claims, does not keep its identity's claims from lapsing when its session ends.
+
 Intents that were already running before claims were introduced have no lease, so any session can start, complete or cancel them right away.
 
 ## Stopping

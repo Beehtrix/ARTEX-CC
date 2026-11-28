@@ -65,7 +65,8 @@ func (r *statusRecorder) WriteHeader(status int) {
 // explicitly, as if their lease had run out. Claims held under an identity
 // the session used follow that identity across reconnects, so they are left
 // alone while another live session, or a sessionless client within the
-// lease, still uses it.
+// lease, still uses it. Both are known only to this process, and proxy
+// traffic, which renews claims without an MCP request, does not count.
 func (s *Server) releaseEndedSession(id string, identities []string) {
 	if s.store == nil {
 		return
