@@ -32,6 +32,22 @@ describe('generateFullReport', () => {
     const md = generateFullReport(engagement, [], [], activity)
     expect(md).toContain('nmap \\| top ports')
   })
+
+  it('lists every hint with its state', () => {
+    const engagement = {
+      goals: [], open_intents: [], running_intents: [], recent_done_intents: [], finding_list: [], recent_facts: [],
+      task_credentials: [], coverage: {}, done_intents_total: 0,
+      hints: [
+        { id: 1, kind: 'hint', state: 'active', payload: { text: 'Try the admin panel' } },
+        { id: 2, kind: 'hint', state: 'consumed', payload: { text: 'Check backups', consumed_by: 'qa-alice', consumed_at: '2026-11-25T12:00:00Z', consume_note: 'queued intent 9' } },
+        { id: 3, kind: 'hint', state: 'active', payload: { text: 'Old lead', expires_at: '2020-01-01T00:00:00Z' } },
+      ],
+    } as unknown as EngagementData
+    const md = generateFullReport(engagement, [], [], [])
+    expect(md).toContain('- Try the admin panel (active)')
+    expect(md).toContain('- Check backups (consumed by qa-alice at 2026-11-25T12:00:00Z: queued intent 9)')
+    expect(md).toContain('- Old lead (expired at 2020-01-01T00:00:00Z)')
+  })
 })
 
 describe('generateReport', () => {
