@@ -208,6 +208,12 @@ func (m *mockStore) ConsumeHint(context.Context, int64, int64, string, string) e
 func (m *mockStore) ReactivateHint(context.Context, int64, int64, string, string) error {
 	return m.reactivateHintErr
 }
+func (m *mockStore) ReleaseIntent(context.Context, int64, int64, string, string, string) error {
+	return nil
+}
+func (m *mockStore) ReleaseHolderClaims(context.Context, string) (int64, error) {
+	return 0, nil
+}
 func (m *mockStore) ExportEngagementData(context.Context, int64) (*tools.EngagementExport, error) {
 	return nil, nil
 }
