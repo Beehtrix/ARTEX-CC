@@ -95,6 +95,8 @@ type Store interface {
 	// Intent lifecycle
 	UpdateNodeFields(ctx context.Context, nodeID int64, state string, payloadMerge map[string]any) error
 	ReopenNode(ctx context.Context, explorationID, nodeID int64, by, reason string) (*ReopenResult, error)
+	ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error
+	ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error
 
 	// Target change journal
 	RecordTargetChange(ctx context.Context, explorationID int64, in TargetChangeInput) (*TargetChangeRecord, error)
@@ -246,6 +248,7 @@ type Overview struct {
 	Task              map[string]any   `json:"task,omitempty"`
 	Goals             []map[string]any `json:"goals,omitempty"`
 	Hints             []map[string]any `json:"hints,omitempty"`
+	HintsActive       int              `json:"hints_active"`
 	OpenIntents       []map[string]any `json:"open_intents,omitempty"`
 	RunningIntents    []map[string]any `json:"running_intents,omitempty"`
 	RecentDone        []map[string]any `json:"recent_done_intents,omitempty"`
@@ -289,6 +292,20 @@ var ErrNodeNotFound = errors.New("node not found")
 
 // ErrNotReopenable means the node is not a done or stopped intent or a met goal.
 var ErrNotReopenable = errors.New("only done or stopped intents and met goals can be reopened")
+
+// MaxOverviewHints is how many active hints graph_overview lists, keeping
+// the newest; hints_active counts them all.
+const MaxOverviewHints = 10
+
+// ErrNotHint means the node is not a hint.
+var ErrNotHint = errors.New("node is not a hint")
+
+// ErrHintConsumed means the hint was already consumed.
+var ErrHintConsumed = errors.New("hint is already consumed")
+
+// ErrHintActive means the hint is active and not expired, so there is
+// nothing to reactivate.
+var ErrHintActive = errors.New("hint is active")
 
 // NodeFilter holds query parameters for listing exploration nodes.
 type NodeFilter struct {
@@ -536,7 +553,8 @@ const (
 	KindFact    = "fact"
 	KindFinding = "finding"
 
-	StateHintActive = "active"
+	StateHintActive   = "active"
+	StateHintConsumed = "consumed"
 
 	RelDerivedFrom = "derived_from"
 	RelYields      = "yields"

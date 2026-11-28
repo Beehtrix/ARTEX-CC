@@ -16,6 +16,7 @@ import (
 )
 
 type mockStore struct {
+	reactivateHintErr error
 	graphOverview     *tools.Overview
 	graphOverviewErr  error
 	rootDesc          string
@@ -200,6 +201,10 @@ func (m *mockStore) UpdateNodeFields(context.Context, int64, string, map[string]
 }
 func (m *mockStore) ReopenNode(_ context.Context, _, id int64, _, _ string) (*tools.ReopenResult, error) {
 	return &tools.ReopenResult{ID: id}, nil
+}
+func (m *mockStore) ConsumeHint(context.Context, int64, int64, string, string) error { return nil }
+func (m *mockStore) ReactivateHint(context.Context, int64, int64, string, string) error {
+	return m.reactivateHintErr
 }
 func (m *mockStore) ExportEngagementData(context.Context, int64) (*tools.EngagementExport, error) {
 	return nil, nil

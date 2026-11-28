@@ -549,6 +549,12 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 		case KindGoal:
 			ov.Goals = append(ov.Goals, m)
 		case KindHint:
+			if n.State != tools.StateHintActive {
+				break
+			}
+			if exp, _ := payload["expires_at"].(string); hintExpired(exp, asOf) {
+				break
+			}
 			ov.Hints = append(ov.Hints, m)
 		case KindIntent:
 			switch n.State {
@@ -579,6 +585,10 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 	}
 
 	ov.FrontierOpen = len(ov.OpenIntents)
+	ov.HintsActive = len(ov.Hints)
+	if len(ov.Hints) > tools.MaxOverviewHints {
+		ov.Hints = ov.Hints[len(ov.Hints)-tools.MaxOverviewHints:]
+	}
 
 	var doneTotal int
 	if err := s.QueryRowContext(ctx,
