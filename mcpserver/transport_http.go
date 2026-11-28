@@ -30,7 +30,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, middleware ...func(
 	addr := ln.Addr().String()
 	httpSrv := &http.Server{Addr: addr}
 	streamable := s.StreamableHTTP(server.WithStreamableHTTPServer(httpSrv))
-	var handler http.Handler = streamable
+	handler := s.ReleaseOnSessionEnd(streamable)
 	for _, m := range middleware {
 		handler = m(handler)
 	}

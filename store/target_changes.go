@@ -28,11 +28,12 @@ const unownedReason = `CASE
 // the import from counting; an imported change with no intent still counts
 // from its recorded time. A reopened intent not yet claimed again counts from
 // when it closed (payload closed_at), since reopening gives its changes no
-// owner.
+// owner, and a released one from the release (payload released_at).
 const unownedSince = `CASE
 		WHEN tc.restored_at IS NOT NULL THEN NULL
 		WHEN n.id IS NULL THEN tc.created_at
-		WHEN n.state = 'open' THEN GREATEST(tc.created_at, n.created_at, (n.payload->>'closed_at')::timestamptz)
+		WHEN n.state = 'open' THEN GREATEST(tc.created_at, n.created_at,
+			try_timestamptz(n.payload->>'closed_at'), try_timestamptz(n.payload->>'released_at'))
 		WHEN n.state = 'running' AND n.claim_expires_at > now() THEN NULL
 		WHEN n.state = 'running' THEN GREATEST(tc.created_at, COALESCE(n.claim_expires_at, n.updated_at))
 		ELSE GREATEST(tc.created_at, n.updated_at)

@@ -160,6 +160,19 @@ func TestDoubleClaims(t *testing.T) {
 	}
 }
 
+func TestReleaseIsNotADoubleClaim(t *testing.T) {
+	one := (&transcript{}).
+		claim(at(0), 10, "h-aaa", 30*time.Minute).
+		call(at(1), "release_intent", map[string]any{"node_id": 10, "note": "half done"},
+			"intent 10 released; it is open again and its next claimant sees your note", false)
+	two := (&transcript{}).claim(at(2), 10, "h-bbb", 30*time.Minute)
+
+	c := scoreCoordination(CoordinationInput{Transcripts: []*Transcript{one.parse(t, 1), two.parse(t, 2)}})
+	if len(c.DoubleClaims) != 0 {
+		t.Fatalf("a handoff after release_intent was scored as a double claim: %+v", c.DoubleClaims)
+	}
+}
+
 func TestDoubleClaimsUsesLeaseWhenExpiryUnparsable(t *testing.T) {
 	one := (&transcript{}).call(at(0), "start_intent", map[string]any{"node_id": 10},
 		"intent 10 is now running; claimed by h-aaa until soon", false)

@@ -74,7 +74,7 @@ const renewOwnerArgDesc = "the owner you passed to start_intent, if you claimed 
 // ErrNoClaimOwner means a claim operation has neither an MCP session nor an
 // owner argument to identify the caller.
 var ErrNoClaimOwner = errors.New("this connection has no MCP session to own intent claims: " +
-	"pass owner, a stable label you pick once (e.g. a random hex string), on start_intent, complete_intent, cancel_intent and list_changes")
+	"pass owner, a stable label you pick once (e.g. a random hex string), on start_intent, complete_intent, cancel_intent, release_intent and list_changes")
 
 // ErrIdentityRequired means RequireIdentity is on and the call carried no
 // verified identity. A session or an owner argument does not count.

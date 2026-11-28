@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,9 +21,10 @@ import (
 
 type claimStore struct {
 	tools.Store
-	mu     sync.Mutex
-	nodes  map[int64]*tools.Node
-	claims map[int64]tools.IntentClaim
+	mu       sync.Mutex
+	nodes    map[int64]*tools.Node
+	claims   map[int64]tools.IntentClaim
+	released []string
 }
 
 func (m *claimStore) NodeDetail(_ context.Context, id int64) (*tools.Node, error) {
@@ -60,6 +62,27 @@ func (m *claimStore) UpdateNodeFields(_ context.Context, id int64, state string,
 
 func (m *claimStore) ListTargetChanges(context.Context, int64, bool) ([]tools.TargetChange, error) {
 	return nil, nil
+}
+
+func (m *claimStore) ReleaseHolderClaims(_ context.Context, holder string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.released = append(m.released, holder)
+	var n int64
+	for id, c := range m.claims {
+		if c.Owner == holder || strings.HasPrefix(c.Owner, holder+"/owner:") {
+			c.ExpiresAt = time.Now()
+			m.claims[id] = c
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *claimStore) releasedHolders() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.released)
 }
 
 func (m *claimStore) owner(id int64) string {

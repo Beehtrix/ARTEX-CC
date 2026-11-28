@@ -17,6 +17,7 @@ type Session struct {
 	mu         sync.Mutex
 	lastActive time.Time
 	context    map[string]string
+	identities map[string]bool
 }
 
 func newSession(id string) *Session {
@@ -34,6 +35,31 @@ func (s *Session) Get(key string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.context[key]
+}
+
+func (s *Session) addIdentity(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.identities == nil {
+		s.identities = map[string]bool{}
+	}
+	s.identities[name] = true
+}
+
+func (s *Session) identityNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names := make([]string, 0, len(s.identities))
+	for name := range s.identities {
+		names = append(names, name)
+	}
+	return names
+}
+
+func (s *Session) usesIdentity(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identities[name]
 }
 
 // Set stores a value in the session's key-value context.
@@ -127,6 +153,18 @@ func (m *SessionManager) List() []SessionInfo {
 		out = append(out, s.snapshot())
 	}
 	return out
+}
+
+// usesIdentity reports whether a live session has made a request as name.
+func (m *SessionManager) usesIdentity(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, s := range m.sessions {
+		if s.usesIdentity(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Count returns the number of active sessions.

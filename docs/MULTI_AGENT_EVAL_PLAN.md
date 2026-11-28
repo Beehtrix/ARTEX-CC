@@ -19,7 +19,7 @@ What has no coverage is the part that decides whether the feature works in pract
 1. **No duplicate work.** Do two instances ever work the same intent at the same time, re-run the same recon, or report the same finding twice?
 2. **Conflict handling.** When `start_intent` says another holder has the intent, does the agent move to a different one instead of retrying, waiting, or working it anyway?
 3. **Shared awareness.** Does each instance poll `list_changes` and build on facts another instance recorded, instead of rediscovering them?
-4. **Recovery.** If an instance dies mid-intent, does another take the intent over after the lease lapses, without losing the facts already recorded?
+4. **Recovery.** If an instance dies mid-intent, does another take the intent over after the lease lapses, without losing the facts already recorded? The claim replay scores `release_intent` handoffs as releases, but it cannot see claims the server ends when a session ends (an HTTP `DELETE` or stdio EOF), since those leave no tool result: the replay keeps such a claim live until its lease lapses, so a survivor that takes the intent over sooner is scored as a double claim.
 5. **Worth it.** Compared with one instance, does parallel work finish faster or cover more, and at what extra token cost?
 6. **Transports.** Do claims behave the same with stdio (one session per process), with HTTP identities, and with anonymous HTTP on protocol 2026-07-28 (owner argument)?
 

@@ -27,6 +27,9 @@ type Server struct {
 	sessions *SessionManager
 
 	identities identitySeen
+	// sessionless records identities seen on calls without an MCP session
+	// (protocol 2026-07-28), which have no session to end.
+	sessionless identitySeen
 
 	store         tools.Store
 	engMu         sync.RWMutex
@@ -83,8 +86,11 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 	}
 
 	hooks := &server.Hooks{}
-	hooks.AddOnRegisterSession(func(_ context.Context, cs server.ClientSession) {
-		s.sessions.GetOrCreate(sessionKey(cs))
+	hooks.AddOnRegisterSession(func(ctx context.Context, cs server.ClientSession) {
+		sess := s.sessions.GetOrCreate(sessionKey(cs))
+		if name := tools.IdentityName(ctx); name != "" {
+			sess.addIdentity(name)
+		}
 		slog.Debug("session registered", "session", tools.OwnerLabel(sessionKey(cs)))
 	})
 	hooks.AddOnUnregisterSession(func(_ context.Context, cs server.ClientSession) {
@@ -114,7 +120,11 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 }
 
 func (s *Server) addTool(t tools.Tool) {
-	s.mcp.AddTool(convertTool(t), makeHandlerWithNotifier(t, s.notifier))
+	handle := makeHandlerWithNotifier(t, s.notifier)
+	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.noteIdentity(ctx)
+		return handle(ctx, req)
+	})
 }
 
 // ActiveEngagement returns the engagement the server is bound to now, which
@@ -331,6 +341,14 @@ same engagement, coordinate through the graph:
   first, so the intent records who closed it (completed_by, cancelled_by).
   That is no substitute for start_intent: work you do without claiming
   looks free to every other session, which may do it too.
+- If you must stop before finishing an intent you hold (usage limit,
+  context running out, the user stops you, shutdown), call release_intent
+  with a note saying what is done, what is left and where you stopped. Do
+  not cancel_intent it, which ends it for good, and do not leave the claim
+  to lapse, which blocks the intent for the rest of the lease and reopens
+  it with no note. Every new claim of it prints your note as resume_note,
+  with released_by and released_at, until it is completed or canceled:
+  read it before you start, check how old it is, and pick up from there.
 - An intent the user reopened is open again and carries reopen_reason,
   which start_intent also prints. Read it before redoing the work: the old
   result is in its history, and the facts and findings it yielded carry
@@ -338,13 +356,18 @@ same engagement, coordinate through the graph:
 - Claims belong to your identity when your client sends an X-Artex-Identity
   header, otherwise to your MCP session. In the web UI chat your identity is
   chat/<conversation id>, sent for you. An identity keeps its claims across
-  reconnects and server restarts. If
+  reconnects and server restarts. When a session ends explicitly (an HTTP
+  client deletes its MCP session, or a stdio client closes its input), its
+  claims lapse at once, and so do its identity's unless another session or
+  client still uses that identity. A session that only goes idle keeps its
+  claims until the lease runs out. A lapsed claim carries no note, so
+  release_intent what you hold before you stop. If
   start_intent says the connection has no session (HTTP clients on protocol
   2026-07-28 without an identity), pick an owner once, a random hex string,
-  and pass it as owner on every start_intent, complete_intent, cancel_intent
-  and list_changes call. With an identity or a session, owner is optional
-  and makes a separate holder inside it, so subagents of one process can
-  each pass their own; keep passing the same value.
+  and pass it as owner on every start_intent, complete_intent, cancel_intent,
+  release_intent and list_changes call. With an identity or a session,
+  owner is optional and makes a separate holder inside it, so subagents of
+  one process can each pass their own; keep passing the same value.
 - claimed_by, the session field of list_changes and claim errors show a
   holder label: your identity name (plus a hashed suffix when you pass
   owner), or a hashed label otherwise, never a session ID or owner. Compare
@@ -366,9 +389,9 @@ same engagement, coordinate through the graph:
   report_finding returns possible_duplicates and one is the same issue, call
   merge_findings right away.
 - When every open intent is claimed by another session, do not wait or run
-  sleep. Poll list_changes once more and take any new or reopened intent; if
-  there is none, add intents for untested directions, or finish: complete
-  your own intents, prove goals that have evidence, and stop.
+  sleep. Poll list_changes once more and take any new, reopened or released
+  intent; if there is none, add intents for untested directions, or finish:
+  complete your own intents, prove goals that have evidence, and stop.
 
 Subagents inside one Claude Code process share its MCP session, so their
 claims are yours unless each passes its own owner; assign them distinct
@@ -407,7 +430,8 @@ your context fills up:
   2. start_intent claims an intent for your session for 30 minutes. Running
      intents show claimed_by and claim_expires_at; leave those to their
      owner. Once a claim expires the intent is listed as open again with
-     claim_expired, and any session may start it.
+     claim_expired, and any session may start it. An intent another session
+     released carries its resume_note.
   3. Continue from where the graph says you left off.
 
 You never lose work. Facts, findings, and assets are persisted the moment they
@@ -429,10 +453,10 @@ const requireIdentityGuide = `
 ## Identity required for claims
 
 This server requires a verified identity for intent claims. start_intent,
-complete_intent, cancel_intent and ack_hint are refused, and list_changes omits
-my_claims, unless your client sends an X-Artex-Identity header. An owner
-argument or an MCP session does not count. If you get that refusal, stop
-claiming and ask the operator to configure your MCP client with a token from
-artex-cc identity issue (--format claude-json prints a ready config). The
-other tools work without an identity.
+complete_intent, cancel_intent, release_intent and ack_hint are refused, and
+list_changes omits my_claims, unless your client sends an X-Artex-Identity
+header. An owner argument or an MCP session does not count. If you get that
+refusal, stop claiming and ask the operator to configure your MCP client with
+a token from artex-cc identity issue (--format claude-json prints a ready
+config). The other tools work without an identity.
 `

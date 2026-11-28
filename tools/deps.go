@@ -98,6 +98,8 @@ type Store interface {
 	ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error
 	ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error
 	ListHints(ctx context.Context, explorationID int64) ([]Hint, error)
+	ReleaseIntent(ctx context.Context, explorationID, nodeID int64, holder, by, note string) error
+	ReleaseHolderClaims(ctx context.Context, holder string) (int64, error)
 
 	// Target change journal
 	RecordTargetChange(ctx context.Context, explorationID int64, in TargetChangeInput) (*TargetChangeRecord, error)
@@ -315,6 +317,10 @@ var ErrHintConsumed = errors.New("hint is already consumed")
 // ErrHintActive means the hint is active and not expired, so there is
 // nothing to reactivate.
 var ErrHintActive = errors.New("hint is active")
+
+// ErrNotClaimHolder means release_intent was called by someone other than
+// the intent's claim holder.
+var ErrNotClaimHolder = errors.New("only the intent's claim holder can release it; if you claimed with an owner argument, pass the same owner")
 
 // NodeFilter holds query parameters for listing exploration nodes.
 type NodeFilter struct {
