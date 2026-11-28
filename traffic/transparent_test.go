@@ -33,9 +33,6 @@ func TestTransparentTCPConfigWithDefaults(t *testing.T) {
 		if cfg.DialTimeout != DefaultSOCKS5DialTimeout {
 			t.Fatalf("dial = %v", cfg.DialTimeout)
 		}
-		if cfg.PaceTimeout != DefaultSOCKS5PaceTimeout {
-			t.Fatalf("pace = %v", cfg.PaceTimeout)
-		}
 		if cfg.DialContext == nil {
 			t.Fatal("dial context nil")
 		}

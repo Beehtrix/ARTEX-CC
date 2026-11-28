@@ -42,7 +42,6 @@ const (
 	DefaultSOCKS5IdleTimeout        = 2 * time.Minute
 	DefaultSOCKS5HandshakeTimeout   = 10 * time.Second
 	DefaultSOCKS5DialTimeout        = 30 * time.Second
-	DefaultSOCKS5PaceTimeout        = paceWaitMax
 	DefaultSOCKS5UDPMaxDatagrams    = 1000
 	DefaultSOCKS5UDPMaxBytes        = 4 * 1024 * 1024
 	DefaultSOCKS5UDPIdleTimeout     = 2 * time.Minute
@@ -93,8 +92,6 @@ type SOCKS5Config struct {
 	HandshakeTimeout time.Duration
 	// DialTimeout bounds the outbound TCP dial.
 	DialTimeout time.Duration
-	// PaceTimeout bounds waiting on the egress governor before refusing the dial.
-	PaceTimeout time.Duration
 	// DialContext opens the outbound TCP connection after policy checks.
 	// Defaults to net.Dialer{}.DialContext.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -136,7 +133,6 @@ type RawTCPCapture struct {
 	C2SData   []byte
 	S2CData   []byte
 	Truncated bool
-	Paced     bool
 }
 
 func (c SOCKS5Config) withDefaults() SOCKS5Config {
@@ -160,9 +156,6 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = DefaultSOCKS5DialTimeout
-	}
-	if c.PaceTimeout <= 0 {
-		c.PaceTimeout = DefaultSOCKS5PaceTimeout
 	}
 	if c.DialContext == nil {
 		var d net.Dialer
@@ -322,8 +315,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	// 1. Handshake (greeting + optional RFC 1929 auth + CONNECT request) under HandshakeTimeout.
 	_ = client.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
 
-	paced, ok := s.negotiateAuth(client)
-	if !ok {
+	if !s.negotiateAuth(client) {
 		return
 	}
 
@@ -397,7 +389,6 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		C2SData:   c2sCap.buf,
 		S2CData:   s2cCap.buf,
 		Truncated: c2sCap.truncated || s2cCap.truncated,
-		Paced:     paced,
 	}
 	s.recordCapture(rec)
 }
@@ -413,17 +404,17 @@ func (s *socks5Server) recordCapture(rec RawTCPCapture) {
 	}
 }
 
-func (s *socks5Server) negotiateAuth(conn net.Conn) (paced bool, ok bool) {
+func (s *socks5Server) negotiateAuth(conn net.Conn) bool {
 	var hdr [2]byte
 	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
-		return false, false
+		return false
 	}
 	if hdr[0] != socks5Version || hdr[1] == 0 {
-		return false, false
+		return false
 	}
 	methods := make([]byte, int(hdr[1]))
 	if _, err := io.ReadFull(conn, methods); err != nil {
-		return false, false
+		return false
 	}
 
 	var hasNone, hasUserPass bool
@@ -436,63 +427,61 @@ func (s *socks5Server) negotiateAuth(conn net.Conn) (paced bool, ok bool) {
 		}
 	}
 
-	// Credentials are never verified (the username only carries the pace
-	// marker), so username/password grants no more trust than no-auth. Both are
-	// accepted from loopback clients only, so a non-loopback bind is not an
-	// open proxy.
+	// Credentials are never verified, so username/password grants no more trust
+	// than no-auth. Both are accepted from loopback clients only, so a
+	// non-loopback bind is not an open proxy.
 	if !isLoopbackRemote(conn.RemoteAddr()) {
 		_, _ = conn.Write([]byte{socks5Version, socks5AuthNoAccept})
-		return false, false
+		return false
 	}
-	// Prefer username/password when offered so clients carrying the pace marker
-	// (paceUser) can pass it through without requiring real credentials.
+	// Prefer username/password when offered so clients whose proxy URL carries a
+	// userinfo connect without requiring real credentials.
 	if hasUserPass {
 		if _, err := conn.Write([]byte{socks5Version, socks5AuthUserPass}); err != nil {
-			return false, false
+			return false
 		}
 		return readSOCKS5UserPass(conn)
 	}
 	if hasNone {
 		if _, err := conn.Write([]byte{socks5Version, socks5AuthNone}); err != nil {
-			return false, false
+			return false
 		}
-		return false, true
+		return true
 	}
 	_, _ = conn.Write([]byte{socks5Version, socks5AuthNoAccept})
-	return false, false
+	return false
 }
 
 // readSOCKS5UserPass parses an RFC 1929 username/password subnegotiation.
 // Credentials are never verified (any username/password succeeds, which is why
-// negotiateAuth only offers this method to loopback clients); a username equal
-// to the pace marker marks the connection as paced.
-func readSOCKS5UserPass(conn net.Conn) (paced bool, ok bool) {
+// negotiateAuth only offers this method to loopback clients).
+func readSOCKS5UserPass(conn net.Conn) bool {
 	var head [2]byte
 	if _, err := io.ReadFull(conn, head[:]); err != nil {
-		return false, false
+		return false
 	}
 	if head[0] != socks5UserPassVer {
 		_, _ = conn.Write([]byte{socks5UserPassVer, 0x01})
-		return false, false
+		return false
 	}
 	uname := make([]byte, int(head[1]))
 	if _, err := io.ReadFull(conn, uname); err != nil {
-		return false, false
+		return false
 	}
 	var plen [1]byte
 	if _, err := io.ReadFull(conn, plen[:]); err != nil {
-		return false, false
+		return false
 	}
 	if plen[0] > 0 {
 		pass := make([]byte, int(plen[0]))
 		if _, err := io.ReadFull(conn, pass); err != nil {
-			return false, false
+			return false
 		}
 	}
 	if _, err := conn.Write([]byte{socks5UserPassVer, 0x00}); err != nil {
-		return false, false
+		return false
 	}
-	return string(uname) == paceUser, true
+	return true
 }
 
 func readSOCKS5Request(conn net.Conn, enableUDP bool) (cmd byte, atyp byte, host string, port int, rep byte) {

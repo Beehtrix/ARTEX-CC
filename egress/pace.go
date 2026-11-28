@@ -7,14 +7,11 @@ import (
 	"strings"
 )
 
-// Bash commands reach targets through the recording proxy, outside the clients
-// this package governs. With traffic capture on, the proxy URL in their
-// environment carries a marker userinfo (MarkProxyURL). The proxy paces each
-// request of a marked client connection with Wait, and leaves unmarked
-// connections alone: WebFetch, the http custom tools and the enrich probe use
-// the plain proxy URL and are already paced by their governor, so no request
-// is paced twice. Best effort, not a security boundary: a command that ignores
-// the proxy, or drops the marker, is not paced.
+// MarkProxyURL and IsPaceMarker define a marker userinfo for proxy URLs, meant
+// to single out client connections whose requests should be paced with Wait.
+// Nothing sets the marker today, and the recording proxy strips
+// Proxy-Authorization without reading it, so requests through the proxy are
+// not paced by this package.
 
 // PaceUser is the user and password of the marker userinfo.
 const PaceUser = "artex-pace"

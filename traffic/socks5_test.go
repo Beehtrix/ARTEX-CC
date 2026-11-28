@@ -33,9 +33,6 @@ func TestSOCKS5ConfigWithDefaults(t *testing.T) {
 		if cfg.DialTimeout != DefaultSOCKS5DialTimeout {
 			t.Fatalf("dial = %v", cfg.DialTimeout)
 		}
-		if cfg.PaceTimeout != DefaultSOCKS5PaceTimeout {
-			t.Fatalf("pace = %v", cfg.PaceTimeout)
-		}
 		if cfg.DialContext == nil {
 			t.Fatal("dial context nil")
 		}
@@ -259,7 +256,7 @@ func TestWriteSOCKS5Reply(t *testing.T) {
 func TestReadSOCKS5UserPass(t *testing.T) {
 	t.Parallel()
 
-	callReadUserPass := func(t *testing.T, data []byte) (paced, ok bool) {
+	callReadUserPass := func(t *testing.T, data []byte) bool {
 		t.Helper()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -289,50 +286,43 @@ func TestReadSOCKS5UserPass(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		paced, ok = readSOCKS5UserPass(s)
+		ok := readSOCKS5UserPass(s)
 		s.Close()
 		<-done
-		return
+		return ok
 	}
 
-	t.Run("pace_marker", func(t *testing.T) {
-		user := []byte(paceUser)
+	t.Run("any_credentials", func(t *testing.T) {
+		user := []byte("someone")
 		pass := []byte("anything")
 		data := []byte{socks5UserPassVer, byte(len(user))}
 		data = append(data, user...)
 		data = append(data, byte(len(pass)))
 		data = append(data, pass...)
-		paced, ok := callReadUserPass(t, data)
-		if !paced || !ok {
-			t.Fatalf("paced=%v ok=%v", paced, ok)
+		if !callReadUserPass(t, data) {
+			t.Fatal("ok should be true")
 		}
 	})
 
-	t.Run("non_pace_user", func(t *testing.T) {
+	t.Run("empty_password", func(t *testing.T) {
 		user := []byte("someone")
 		data := []byte{socks5UserPassVer, byte(len(user))}
 		data = append(data, user...)
-		data = append(data, 0) // zero-length password
-		paced, ok := callReadUserPass(t, data)
-		if paced {
-			t.Fatal("should not be paced")
-		}
-		if !ok {
+		data = append(data, 0)
+		if !callReadUserPass(t, data) {
 			t.Fatal("ok should be true")
 		}
 	})
 
 	t.Run("bad_version", func(t *testing.T) {
 		data := []byte{0x02, 4, 't', 'e', 's', 't', 0}
-		_, ok := callReadUserPass(t, data)
-		if ok {
+		if callReadUserPass(t, data) {
 			t.Fatal("ok should be false for bad version")
 		}
 	})
 
 	t.Run("empty_read", func(t *testing.T) {
-		_, ok := callReadUserPass(t, nil)
-		if ok {
+		if callReadUserPass(t, nil) {
 			t.Fatal("ok should be false for empty input")
 		}
 	})

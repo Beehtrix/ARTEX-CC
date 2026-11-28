@@ -654,12 +654,10 @@ func (t *Traffic) stopping() bool {
 }
 func (t *Traffic) DB() *sql.DB { return t.db }
 
-// sink is the go-mitmproxy addon that records completed exchanges, and paces
-// the requests of client connections marked for pacing (see pace.go).
+// sink is the go-mitmproxy addon that records completed exchanges.
 type sink struct {
 	mproxy.BaseAddon
 	t       *Traffic
-	paced   sync.Map // ClientConn.Id of a marked connection -> struct{}
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }
@@ -809,7 +807,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 			slog.Error("failed to record rewritten exchange", "host", host, "step", step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("failed to record exchange", "url", url, "step", step, "err", err)
+		slog.Error("failed to record exchange", "host", host, "url", redactedURL(rq.url), "step", step, "err", err)
 	}
 
 	tx, err := t.db.Begin()
@@ -880,10 +878,31 @@ VALUES(?,?,?,?,?,?,?)`,
 		fail("committing", err)
 		return
 	}
-	slog.Debug("exchange recorded", "host", host, "method", method, "url", url)
+	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
 	if fn := t.onExchange.Load(); fn != nil && host != "" {
 		(*fn)(host)
 	}
+}
+
+// redactedURL is u for logs: scheme, host, the templated path and the query
+// keys only, since paths and query strings often carry tokens and signatures.
+func redactedURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	s := u.Scheme + "://" + u.Host + templatePath(u.EscapedPath())
+	if u.RawQuery == "" {
+		return s
+	}
+	pairs := strings.Split(u.RawQuery, "&")
+	for i, p := range pairs {
+		if k, _, ok := strings.Cut(p, "="); ok {
+			pairs[i] = k + "=REDACTED"
+		} else {
+			pairs[i] = "REDACTED"
+		}
+	}
+	return s + "?" + strings.Join(pairs, "&")
 }
 
 // appliedRules reports whether a trace rewrote its exchange, with the ids of

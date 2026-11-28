@@ -60,8 +60,6 @@ type TransparentTCPConfig struct {
 	HandshakeTimeout time.Duration
 	// DialTimeout bounds outbound TCP connect attempts (default 30s).
 	DialTimeout time.Duration
-	// PaceTimeout bounds waiting on the egress governor before refusing (default 30s).
-	PaceTimeout time.Duration
 	// DialContext dials the recovered original destination. In production the
 	// server wires intercept.Interceptor.DialSOCKS5 so asset block rules and
 	// target pinning are enforced before any socket is opened.
@@ -94,9 +92,6 @@ func (c TransparentTCPConfig) withDefaults() TransparentTCPConfig {
 	}
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = DefaultSOCKS5DialTimeout
-	}
-	if c.PaceTimeout <= 0 {
-		c.PaceTimeout = DefaultSOCKS5PaceTimeout
 	}
 	if c.DialContext == nil {
 		var d net.Dialer
