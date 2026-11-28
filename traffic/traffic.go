@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -297,6 +299,9 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// proxyAuth holds the credentials clients other than loopback must send in
+	// Proxy-Authorization. Nil refuses every non-loopback client.
+	proxyAuth atomic.Pointer[url.Userinfo]
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -322,8 +327,32 @@ type Traffic struct {
 	transparent   *transparentServer
 }
 
+// ListenAddr is the address the proxy binds for addr: a bare :port binds
+// loopback only, so listening more widely takes an explicit host.
+func ListenAddr(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return "127.0.0.1" + addr
+	}
+	return addr
+}
+
+// LoopbackOnly reports whether a proxy started on addr accepts connections
+// from this host only.
+func LoopbackOnly(addr string) bool {
+	host, _, err := net.SplitHostPort(ListenAddr(addr))
+	return err == nil && isLoopbackHost(host)
+}
+
+func isLoopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
+}
+
 // Open initializes the traffic tree, blob store and SQLite index under dir.
+// A proxy on addr beyond loopback refuses clients other than loopback until
+// SetProxyAuth gives it credentials to require.
 func Open(dir, addr string) (*Traffic, error) {
+	addr = ListenAddr(addr)
 	// go-mitmproxy binds its own listener from Options.Addr inside Start and
 	// never exposes it, so the address is bound once here: an address another
 	// process holds fails Open instead of a Start running in the background, and
@@ -396,6 +425,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	p.SetAuthProxy(t.authorizeClient)
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
@@ -545,13 +575,55 @@ func hostOnly(hostport string) string {
 	return hostport
 }
 
-// ProxyAddr returns the address workers should set as HTTP(S)_PROXY. A bare
-// ":port" means "bind all interfaces" (legacy default), so map it to loopback.
+// ProxyAddr returns the address workers should set as HTTP(S)_PROXY. A
+// listener on every interface is reached through loopback; one on another
+// address carries the proxy credentials, since its clients are not loopback.
 func (t *Traffic) ProxyAddr() string {
-	if strings.HasPrefix(t.addr, ":") {
-		return "http://127.0.0.1" + t.addr
+	host, port, err := net.SplitHostPort(t.addr)
+	if err != nil {
+		return "http://" + t.addr
 	}
-	return "http://" + t.addr
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}
+	if !isLoopbackHost(host) {
+		u.User = t.proxyAuth.Load()
+	}
+	return u.String()
+}
+
+// Addr is the address the proxy listens on.
+func (t *Traffic) Addr() string { return t.addr }
+
+// SetProxyAuth sets the user and password that clients other than loopback
+// must send as Basic Proxy-Authorization.
+func (t *Traffic) SetProxyAuth(user, password string) {
+	t.proxyAuth.Store(url.UserPassword(user, password))
+}
+
+// authorizeClient admits loopback clients, and others that send the
+// configured Proxy-Authorization, which is then removed so it is neither
+// forwarded to the target nor recorded. go-mitmproxy answers a refusal with 407.
+func (t *Traffic) authorizeClient(_ http.ResponseWriter, req *http.Request) (bool, error) {
+	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			req.Header.Del("Proxy-Authorization")
+			return true, nil
+		}
+	}
+	want := t.proxyAuth.Load()
+	if want == nil {
+		return false, errors.New("proxy credentials are not configured for non-loopback clients")
+	}
+	pass, _ := want.Password()
+	got, ok := strings.CutPrefix(req.Header.Get("Proxy-Authorization"), "Basic ")
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(got))
+	if !ok || err != nil || subtle.ConstantTimeCompare(decoded, []byte(want.Username()+":"+pass)) != 1 {
+		return false, errors.New("missing or wrong proxy credentials")
+	}
+	req.Header.Del("Proxy-Authorization")
+	return true, nil
 }
 
 // SetUpstreamProxy points every captured request at a global egress proxy

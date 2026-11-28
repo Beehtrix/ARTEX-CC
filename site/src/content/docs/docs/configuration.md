@@ -41,7 +41,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--web` | Enable the [web UI](/docs/web-ui/) and REST API | off |
 | `--auth` | Require password login for the web UI on a loopback listener (or `ARTEX_AUTH`) | off |
 | `--allowed-host HOST` | Accept `HOST` from a same-host reverse proxy, in the `Host` header and in the `Origin` of web UI writes (or `ARTEX_ALLOWED_HOSTS`). Repeat the flag or separate hosts with commas. Forces `--auth` with `--web`, requires `ARTEX_MCP_TOKEN` without it, and `serve --stdio` refuses to start with it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | none |
-| `--proxy ADDR` | Start the recording MITM proxy on `ADDR`. Use an explicit loopback address such as `127.0.0.1:8788`; a bare `:8788` binds all interfaces | off |
+| `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
 | `--plugin-dir DIR` | Plugin directory (or `ARTEX_PLUGIN_DIR`) | `~/.artex/plugins` |
@@ -89,6 +89,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_ALLOWED_HOSTS` | `--allowed-host` | Comma-separated hosts a same-host reverse proxy may send as `Host` or `Origin`. Ignored when `--allowed-host` is given | none |
 | `ARTEX_COOKIE_SECURE` | | Override the `Secure` flag on the web UI session cookie (`1`/`true` or `0`/`false`). Unset, the cookie is `Secure` when allowed hosts are set. `false` sends the session cookie in cleartext over any plain-HTTP hop between the browser and ARTEX. Any value that is not a boolean is a startup error. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | unset |
 | `ARTEX_CREDENTIAL_KEY` | | Hex-encoded 32-byte AES-256-GCM key for encrypting stored credentials | none (plaintext) |
+| `ARTEX_PROXY_AUTH` | | `user:password` the recording proxy requires, as Basic `Proxy-Authorization`, from clients other than loopback. Required when `--proxy` is not a loopback address | none |
 | `ARTEX_INTENT_LEASE` | | How long a `start_intent` claim stays exclusive, in whole minutes (Go duration such as `2m`). Shorten it only for tests and evals | `30m` |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | | How long an unrestored target change may go with no live claim on its restoration before `graph_overview`, `list_changes`, the report and the eval scorecard flag it, in whole minutes. Set it to about two `/loop` intervals if you loop slower than every 5 minutes | `10m` |
 | `ARTEX_REQUIRE_IDENTITY` | `--require-identity` | Refuse intent claims from callers without a verified identity (`1`/`true`). Any value that is not a boolean is a startup error. HTTP only | off |
@@ -100,7 +101,8 @@ The Docker image also reads these on startup:
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `ARTEX_GOAL` | Goal for the engagement created on first run | `Pentest engagement` |
-| `ARTEX_PROXY` | Recording proxy listen address | `:8788` |
+| `ARTEX_PROXY` | Recording proxy listen address | `0.0.0.0:8788` |
+| `ARTEX_PROXY_AUTH` | Proxy credentials for clients outside the container, generated into `/app/data/proxy-auth` when unset | generated |
 
 ## Data directory
 
@@ -125,6 +127,8 @@ If the server exits with `invalid credential key`, the variable is set but is no
 ## Recording proxy
 
 When `--proxy` is set, ARTEX starts a recording MITM proxy on the given address. Configure your HTTP client, browser or scanner to use it, and the proxy captures every request and response for the [traffic tools](/docs/tools/traffic/): search, inspection, replay, HAR export and binding to findings.
+
+A bare `:8788` listens on `127.0.0.1` only. To accept clients from other machines or containers, give an explicit address such as `0.0.0.0:8788` and set `ARTEX_PROXY_AUTH=user:password`; `serve` refuses to start without it. Clients on loopback are still admitted without credentials. Others get `407 Proxy Authentication Required` until they send the credentials, for example `curl --proxy http://user:password@proxy-host:8788`. The proxy removes `Proxy-Authorization` before forwarding, so it is neither sent to the target nor recorded.
 
 ## Proxy CA trust
 

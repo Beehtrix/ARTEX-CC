@@ -14,7 +14,7 @@ import urllib.request
 from urllib.parse import quote
 
 BASE = "http://127.0.0.1:19400"
-PROXY = "http://127.0.0.1:18788"
+PROXY = "http://artex-shots:artex-shots@127.0.0.1:18788"
 PASSWORD = "artex-demo-pass"
 CONTAINER = "artex-shots-artex-1"
 WORKSPACE = {
