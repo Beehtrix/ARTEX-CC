@@ -63,18 +63,19 @@ func (a *API) NotifyAlert(al Alert) {
 	a.Broadcast(al.Type, al.Data)
 }
 
-// RelayAlert broadcasts an alert another process encoded, if it is one this
-// version knows.
+// RelayAlert broadcasts a claims_released alert another process encoded.
+// It is rebuilt from its fields rather than passed through, and other types
+// are dropped: change_unowned_over_threshold comes only from the local watch.
 func (a *API) RelayAlert(raw json.RawMessage) {
 	var al struct {
-		Type string `json:"type"`
+		Type string         `json:"type"`
+		Data ClaimsReleased `json:"data"`
 	}
-	if json.Unmarshal(raw, &al) != nil {
+	if json.Unmarshal(raw, &al) != nil || al.Type != EventClaimsReleased {
 		return
 	}
-	switch al.Type {
-	case EventClaimsReleased, EventChangeUnownedOverThreshold:
-		a.hub.Publish(globalTopic, raw)
+	if r := al.Data; r.Holder != "" && r.Count > 0 && r.Reason != "" {
+		a.NotifyAlert(r.Alert())
 	}
 }
 
@@ -83,48 +84,58 @@ func (a *API) RelayAlert(raw json.RawMessage) {
 // whole minutes.
 const unownedCheckInterval = time.Minute
 
-// unownedAlerts remembers which unowned windows were already announced, by
-// change ID and the start of the window, so each crossing alerts once.
+// unownedAlerts remembers which changes are over the threshold, so each
+// crossing alerts once. A change is keyed by ID alone, since the start of its
+// window can move while it stays over, for one thing when the row of a closed
+// intent is updated.
 type unownedAlerts struct {
-	mu   sync.Mutex
-	seen map[int64]time.Time
+	mu      sync.Mutex
+	seen    map[int64]bool
+	failing bool
 }
 
 // WatchUnownedChanges alerts when an unrestored change goes unowned past the
-// threshold, until ctx is done. Each web server process runs its own watch
-// for its own SSE clients, so a crossing alerts each connected browser once.
+// threshold, until ctx is done. Changes already over it at startup are not
+// announced, since no browser is connected yet to see them; the Dashboard
+// banner lists them. Each web server process runs its own watch for its own
+// SSE clients, so a crossing alerts each connected browser once.
 func (a *API) WatchUnownedChanges(ctx context.Context) {
 	ticker := time.NewTicker(unownedCheckInterval)
 	defer ticker.Stop()
+	a.checkUnownedChanges(ctx, false)
 	for {
-		a.checkUnownedChanges(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			a.checkUnownedChanges(ctx, true)
 		}
 	}
 }
 
-func (a *API) checkUnownedChanges(ctx context.Context) {
+func (a *API) checkUnownedChanges(ctx context.Context, announce bool) {
 	changes, err := a.store.ListTargetChanges(ctx, a.explorationID, true)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("checking unowned target changes", "err", err)
-		}
-		return
-	}
 	u := &a.unowned
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	over := map[int64]time.Time{}
+	if err != nil {
+		if ctx.Err() == nil && !u.failing {
+			slog.Warn("checking unowned target changes", "err", err)
+		}
+		u.failing = true
+		return
+	}
+	if u.failing {
+		slog.Info("checking unowned target changes recovered")
+		u.failing = false
+	}
+	over := map[int64]bool{}
 	for _, c := range changes {
-		if c.RestoredAt != nil || c.UnownedSince == nil || c.UnownedFor() < tools.UnownedChangeThreshold {
+		if c.UnownedSince == nil || c.UnownedFor() < tools.UnownedChangeThreshold {
 			continue
 		}
-		since := *c.UnownedSince
-		over[c.ID] = since
-		if prev, ok := u.seen[c.ID]; ok && prev.Equal(since) {
+		over[c.ID] = true
+		if u.seen[c.ID] || !announce {
 			continue
 		}
 		a.NotifyAlert(ChangeUnownedOverThreshold{
@@ -133,7 +144,7 @@ func (a *API) checkUnownedChanges(ctx context.Context) {
 			Resource:         c.Resource,
 			IntentID:         c.IntentID,
 			Unowned:          c.Unowned,
-			UnownedSince:     since.UTC(),
+			UnownedSince:     c.UnownedSince.UTC(),
 			ThresholdMinutes: int(tools.UnownedChangeThreshold.Minutes()),
 		}.Alert())
 	}

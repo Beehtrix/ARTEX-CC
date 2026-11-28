@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func TestCheckUnownedChangesAlertsOncePerCrossing(t *testing.T) {
 	defer unsub()
 	ctx := context.Background()
 
-	a.checkUnownedChanges(ctx)
+	a.checkUnownedChanges(ctx, true)
 	evs := drainEvents(t, ch)
 	if len(evs) != 1 || evs[0].Type != EventChangeUnownedOverThreshold {
 		t.Fatalf("first check sent %+v, want one alert", evs)
@@ -74,24 +75,45 @@ func TestCheckUnownedChangesAlertsOncePerCrossing(t *testing.T) {
 		t.Errorf("alert = %+v, want %+v", got, want)
 	}
 
-	a.checkUnownedChanges(ctx)
+	a.checkUnownedChanges(ctx, true)
 	if evs := drainEvents(t, ch); len(evs) != 0 {
 		t.Fatalf("repeat check sent %+v, want nothing", evs)
 	}
 
 	st.targetChanges = nil
-	a.checkUnownedChanges(ctx)
+	a.checkUnownedChanges(ctx, true)
 	st.targetChanges = []tools.TargetChange{unownedChange(1, over, now)}
-	a.checkUnownedChanges(ctx)
+	a.checkUnownedChanges(ctx, true)
 	if evs := drainEvents(t, ch); len(evs) != 1 {
 		t.Fatalf("crossing again after dropping out sent %+v, want one alert", evs)
 	}
 
 	later := now.Add(time.Hour)
 	st.targetChanges = []tools.TargetChange{unownedChange(1, later.Add(-tools.UnownedChangeThreshold), later)}
-	a.checkUnownedChanges(ctx)
-	if evs := drainEvents(t, ch); len(evs) != 1 {
-		t.Fatalf("a new unowned window sent %+v, want one alert", evs)
+	a.checkUnownedChanges(ctx, true)
+	if evs := drainEvents(t, ch); len(evs) != 0 {
+		t.Fatalf("a window start that moved while over sent %+v, want nothing", evs)
+	}
+}
+
+func TestCheckUnownedChangesSeedsSilently(t *testing.T) {
+	now := time.Now()
+	over := now.Add(-tools.UnownedChangeThreshold - time.Minute)
+	st := &mockStore{targetChanges: []tools.TargetChange{unownedChange(1, over, now)}}
+	a := newTestAPI(st)
+	ch, unsub := a.hub.Subscribe(globalTopic)
+	defer unsub()
+	ctx := context.Background()
+
+	a.checkUnownedChanges(ctx, false)
+	if evs := drainEvents(t, ch); len(evs) != 0 {
+		t.Fatalf("seeding sent %+v, want nothing", evs)
+	}
+	st.targetChanges = append(st.targetChanges, unownedChange(2, over, now))
+	a.checkUnownedChanges(ctx, true)
+	evs := drainEvents(t, ch)
+	if len(evs) != 1 || !strings.Contains(string(evs[0].Data), `"change_id":2`) {
+		t.Fatalf("after seeding sent %+v, want only change 2", evs)
 	}
 }
 
@@ -105,8 +127,15 @@ func TestRelayAlertForwardsOnlyKnownAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.RelayAlert(raw)
-	a.RelayAlert(json.RawMessage(`{"type":"refresh","data":{}}`))
-	a.RelayAlert(json.RawMessage(`not json`))
+	for _, bad := range []string{
+		`{"type":"refresh","data":{}}`,
+		`not json`,
+		`{"type":"claims_released","data":null}`,
+		`{"type":"claims_released","data":{"holder":"x","count":0,"reason":"exited"}}`,
+		`{"type":"change_unowned_over_threshold","data":{"change_id":1,"target":"t","resource":"r"}}`,
+	} {
+		a.RelayAlert(json.RawMessage(bad))
+	}
 
 	evs := drainEvents(t, ch)
 	if len(evs) != 1 || evs[0].Type != EventClaimsReleased {
@@ -118,6 +147,25 @@ func TestRelayAlertForwardsOnlyKnownAlerts(t *testing.T) {
 	}
 	if got != (ClaimsReleased{Holder: "stdio-1", Count: 2, Reason: ReleaseSessionEnded}) {
 		t.Errorf("relayed %+v", got)
+	}
+}
+
+func TestRelayAlertRebuildsThePayload(t *testing.T) {
+	a := newTestAPI(&mockStore{})
+	ch, unsub := a.hub.Subscribe(globalTopic)
+	defer unsub()
+
+	a.RelayAlert(json.RawMessage(`{"type":"claims_released","extra":"\n\ndata: x","data":{"holder":"a\nb","count":1,"reason":"exited","other":1}}`))
+	select {
+	case msg := <-ch:
+		if strings.ContainsAny(string(msg), "\n\r") {
+			t.Errorf("relayed payload has a raw newline: %q", msg)
+		}
+		if strings.Contains(string(msg), "extra") || strings.Contains(string(msg), "other") {
+			t.Errorf("relayed unknown fields: %s", msg)
+		}
+	default:
+		t.Fatal("nothing relayed")
 	}
 }
 
