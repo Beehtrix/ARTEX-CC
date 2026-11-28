@@ -67,7 +67,7 @@ A browser write (POST, PUT, PATCH, DELETE) must come from an `Origin` that match
 
 ## Login works on localhost but not over HTTP on a LAN IP
 
-The password is accepted, but the next page asks for it again. The session cookie is marked `Secure`, because `ARTEX_COOKIE_SECURE=true` is set or allowed hosts are configured, and the browser is on plain HTTP. Chrome and Firefox keep a `Secure` cookie on `http://localhost` (Safari does not), but browsers drop it on any other plain-HTTP origin, such as `http://<lan-ip>:9400`. Serve the UI over HTTPS, for example through a reverse proxy, or unset `ARTEX_COOKIE_SECURE` so ARTEX marks the cookie `Secure` only over TLS. Setting `ARTEX_COOKIE_SECURE=false` also works, but then the cookie can leak over plain HTTP.
+The password is accepted, but the next page asks for it again. The session cookie is marked `Secure`, because `ARTEX_COOKIE_SECURE=true` is set or allowed hosts are configured, and the browser is on plain HTTP. Browsers drop a `Secure` cookie on plain-HTTP origins such as `http://<lan-ip>:9400`, and some also drop it on `http://localhost`. Serve the UI over HTTPS, for example through a reverse proxy, or unset `ARTEX_COOKIE_SECURE` so ARTEX marks the cookie `Secure` only over TLS. Setting `ARTEX_COOKIE_SECURE=false` also works, but then the cookie can leak over plain HTTP.
 
 ## Claude repeats work or forgets what it did
 
