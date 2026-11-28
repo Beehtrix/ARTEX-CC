@@ -316,6 +316,8 @@ func (r *Runner) releaseClaims(id, reason string) {
 		slog.Warn("releasing intent claims of a conversation", "conversation", id, "reason", reason, "err", err)
 	case n > 0:
 		slog.Info("released intent claims of a conversation", "conversation", id, "reason", reason, "claims", n)
+		al := ClaimsReleased{Holder: tools.OwnerLabel(holder), Count: n, Reason: reason, ConversationID: id}.Alert()
+		publishGlobal(r.hub, al.Type, al.Data)
 	}
 }
 
@@ -573,7 +575,7 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 	}
 	err := rc.cmd.Wait()
 	rc.exited.Store(true)
-	r.releaseClaims(id, "exited")
+	r.releaseClaims(id, ReleaseExited)
 	if r.afterExit != nil {
 		r.afterExit(id)
 	}
@@ -636,7 +638,7 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 		r.emit(id, ev)
 	}
 	if stuck {
-		r.releaseClaims(id, "stuck")
+		r.releaseClaims(id, ReleaseStuck)
 	}
 }
 

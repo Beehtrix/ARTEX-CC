@@ -46,6 +46,7 @@ type mockStore struct {
 	addNodeErr        error
 	addConstraintID   int64
 	addConstraintErr  error
+	targetChanges     []tools.TargetChange
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -109,7 +110,7 @@ func (m *mockStore) RecordTargetRestore(context.Context, int64, []int64, string,
 	return nil, nil
 }
 func (m *mockStore) ListTargetChanges(context.Context, int64, bool) ([]tools.TargetChange, error) {
-	return nil, nil
+	return m.targetChanges, nil
 }
 func (m *mockStore) AdoptTargetChanges(context.Context, int64, int64, string, []int64) (*tools.AdoptResult, error) {
 	return &tools.AdoptResult{}, nil
