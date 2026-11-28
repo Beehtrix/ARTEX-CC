@@ -27,6 +27,7 @@ var (
 	conflictRe   = regexp.MustCompile(`intent (\d+) is claimed by ([a-z0-9][a-z0-9._/-]*) until (\S+)`)
 	evalHolderRe = regexp.MustCompile(`^eval/[^/]+/i(\d+)(/|$)`)
 	doneRe       = regexp.MustCompile(`intent (\d+) (marked done|cancelled)`)
+	releaseRe    = regexp.MustCompile(`intent (\d+) released;`)
 	createdRe    = regexp.MustCompile(`^(intent|fact) created: (\d+)$`)
 )
 
@@ -501,6 +502,12 @@ func scoreCoordination(in CoordinationInput) *Coordination {
 				if conflictRe.MatchString(call.Result) {
 					c.RefusedCompletions++
 				} else if m := doneRe.FindStringSubmatch(call.Result); m != nil && !call.IsError {
+					id, _ := strconv.ParseInt(m[1], 10, 64)
+					releases = append(releases, releaseEvent{id, call.At, t.Instance})
+					ops = append(ops, claimOp{opRelease, claimEvent{instance: t.Instance, call: i, intent: id, at: call.At}})
+				}
+			case "release_intent":
+				if m := releaseRe.FindStringSubmatch(call.Result); m != nil && !call.IsError {
 					id, _ := strconv.ParseInt(m[1], 10, 64)
 					releases = append(releases, releaseEvent{id, call.At, t.Instance})
 					ops = append(ops, claimOp{opRelease, claimEvent{instance: t.Instance, call: i, intent: id, at: call.At}})
