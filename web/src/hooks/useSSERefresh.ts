@@ -1,11 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSSE, type SSEEvent } from './useSSE'
 import { toast } from 'sonner'
 import { incrementUnread } from './useUnreadFindings'
 import { conversationsKey } from './useConversations'
-import type { ChangeUnownedAlert, ClaimsReleasedAlert } from '../lib/types'
+import type { ChangeUnownedAlert, ClaimsReleasedAlert, EngagementData } from '../lib/types'
 
 function eventLabel(data: unknown): string | undefined {
   if (data && typeof data === 'object') {
@@ -69,6 +69,8 @@ function claimsReleasedToast(a: ClaimsReleasedAlert) {
   }
 }
 
+const unownedToastID = (changeID: number) => `unowned-change-${changeID}`
+
 function changeUnownedToast(a: ChangeUnownedAlert) {
   return {
     title: `Change #${a.change_id} on ${a.target} is unowned`,
@@ -80,6 +82,21 @@ function changeUnownedToast(a: ChangeUnownedAlert) {
 export function useSSERefresh() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const unownedToasts = useRef(new Set<number>())
+
+  useEffect(
+    () =>
+      queryClient.getQueryCache().subscribe((e) => {
+        if (e.type !== 'updated' || e.action.type !== 'success' || e.query.queryKey[0] !== 'engagement') return
+        const over = new Set((e.query.state.data as EngagementData | undefined)?.unowned_target_changes?.over_threshold ?? [])
+        for (const id of unownedToasts.current) {
+          if (over.has(id)) continue
+          toast.dismiss(unownedToastID(id))
+          unownedToasts.current.delete(id)
+        }
+      }),
+    [queryClient],
+  )
 
   const handleEvent = useCallback(
     (event: SSEEvent) => {
@@ -113,11 +130,12 @@ export function useSSERefresh() {
           const a = event.data as ChangeUnownedAlert
           const t = changeUnownedToast(a)
           toast.error(t.title, {
-            id: `unowned-change-${a.change_id}`,
+            id: unownedToastID(a.change_id),
             description: t.description,
             duration: Infinity,
             action: { label: 'View', onClick: () => navigate(t.link) },
           })
+          unownedToasts.current.add(a.change_id)
           break
         }
       }

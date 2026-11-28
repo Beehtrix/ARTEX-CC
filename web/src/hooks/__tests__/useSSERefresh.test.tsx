@@ -13,7 +13,7 @@ vi.mock('../useSSE', () => ({
   },
 }))
 
-vi.mock('sonner', () => ({ toast: { warning: vi.fn(), info: vi.fn(), success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { warning: vi.fn(), info: vi.fn(), success: vi.fn(), error: vi.fn(), dismiss: vi.fn() } }))
 const { toast } = await import('sonner')
 
 const { useSSERefresh } = await import('../useSSERefresh')
@@ -38,7 +38,7 @@ function setup() {
   const send = (type: string, data: unknown = null) => act(() => handler!({ type, data }))
   const invalidated = () => spy.mock.calls.map((c) => (c[0]!.queryKey as string[])[0])
   const location = () => hook.result.current.pathname + hook.result.current.search
-  return { spy, send, invalidated, unread, location }
+  return { client, spy, send, invalidated, unread, location }
 }
 
 type ToastOptions = { description?: string; id?: string; duration?: number; action: { label: string; onClick: () => void } }
@@ -124,6 +124,37 @@ describe('useSSERefresh', () => {
     expect(opts.duration).toBe(Infinity)
     act(() => opts.action.onClick())
     expect(location()).toBe('/graph?focus=41')
+  })
+
+  it('dismisses an unowned change toast once the change is no longer over the threshold', async () => {
+    const { client, send } = setup()
+    const unowned = (id: number) => ({
+      change_id: id,
+      target: '10.0.0.5',
+      resource: '/etc/sudoers',
+      unowned: 'claim_lapsed',
+      unowned_since: '2026-11-28T11:49:00Z',
+      threshold_minutes: 10,
+    })
+    send('change_unowned_over_threshold', unowned(7))
+    send('change_unowned_over_threshold', unowned(8))
+    const fetchEngagement = (over: number[]) =>
+      act(() =>
+        client.fetchQuery({
+          queryKey: ['engagement'],
+          queryFn: async () => ({ unowned_target_changes: { count: over.length, change_ids: over, over_threshold: over, threshold_minutes: 10 } }),
+          staleTime: 0,
+        }),
+      )
+
+    await fetchEngagement([7, 8])
+    expect(toast.dismiss).not.toHaveBeenCalled()
+    await fetchEngagement([8])
+    expect(toast.dismiss).toHaveBeenCalledTimes(1)
+    expect(toast.dismiss).toHaveBeenCalledWith('unowned-change-7')
+    await fetchEngagement([])
+    expect(toast.dismiss).toHaveBeenLastCalledWith('unowned-change-8')
+    expect(toast.dismiss).toHaveBeenCalledTimes(2)
   })
 
   it('ignores unknown event types', () => {
