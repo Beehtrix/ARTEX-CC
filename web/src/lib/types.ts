@@ -17,7 +17,7 @@ export interface EngagementData {
   recent_facts: GraphNode[]
   coverage: Record<string, unknown>
   task_credentials: Record<string, unknown>[]
-  hints: GraphNode[]
+  hints: Hint[]
   hints_active?: number
   stats?: {
     nodes: number
@@ -46,6 +46,11 @@ export interface GraphNode {
   state: string
   payload: Record<string, unknown>
   origin?: string
+}
+
+// Hint is a hint node; GET /api/hints sets expired from the server clock.
+export interface Hint extends GraphNode {
+  expired?: boolean
 }
 
 export interface GraphEdge {

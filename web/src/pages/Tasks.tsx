@@ -13,7 +13,7 @@ import { Textarea } from '../components/ui/textarea'
 import { StatusBadge } from '../components/StatusBadge'
 import { getActivity, getEngagement, getHints, reactivateHint } from '../lib/api'
 import { timeAgo } from '../lib/format'
-import type { GraphNode } from '../lib/types'
+import type { GraphNode, Hint } from '../lib/types'
 
 const Findings = lazy(() => import('./Findings'))
 const Assets = lazy(() => import('./Assets'))
@@ -176,12 +176,7 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
   )
 }
 
-function hintExpired(h: GraphNode): boolean {
-  const at = h.payload?.expires_at
-  return typeof at === 'string' && Date.parse(at) <= Date.now()
-}
-
-function ReactivateHintDialog({ hint, onOpenChange }: { hint: GraphNode | null; onOpenChange: (open: boolean) => void }) {
+function ReactivateHintDialog({ hint, onOpenChange }: { hint: Hint | null; onOpenChange: (open: boolean) => void }) {
   const qc = useQueryClient()
   const [reason, setReason] = useState('')
   const reactivate = useMutation({
@@ -229,7 +224,7 @@ function ReactivateHintDialog({ hint, onOpenChange }: { hint: GraphNode | null; 
   )
 }
 
-function HintStatus({ hint }: { hint: GraphNode }) {
+function HintStatus({ hint }: { hint: Hint }) {
   const p = hint.payload ?? {}
   if (hint.state === 'consumed') {
     return (
@@ -243,7 +238,7 @@ function HintStatus({ hint }: { hint: GraphNode }) {
   if (typeof p.expires_at === 'string') {
     return (
       <p className="text-xs text-muted-foreground" title={p.expires_at}>
-        {hintExpired(hint) ? 'Expired' : 'Expires'} {new Date(p.expires_at).toLocaleString()}
+        {hint.expired ? 'Expired' : 'Expires'} {new Date(p.expires_at).toLocaleString()}
       </p>
     )
   }
@@ -253,7 +248,7 @@ function HintStatus({ hint }: { hint: GraphNode }) {
 export function HintsTab() {
   const qc = useQueryClient()
   const [text, setText] = useState('')
-  const [reactivating, setReactivating] = useState<GraphNode | null>(null)
+  const [reactivating, setReactivating] = useState<Hint | null>(null)
   const hintsQuery = useQuery({ queryKey: ['hints'], queryFn: getHints, refetchInterval: 10_000 })
   const add = useMutation({
     mutationFn: addHint,
@@ -288,7 +283,7 @@ export function HintsTab() {
           ) : (
             <ul className="divide-y divide-border">
               {hints.map((h) => {
-                const expired = h.state === 'active' && hintExpired(h)
+                const expired = h.state === 'active' && !!h.expired
                 return (
                   <li key={h.id} className="flex items-start justify-between gap-3 py-2 text-sm">
                     <div className="min-w-0 space-y-0.5">

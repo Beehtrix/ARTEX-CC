@@ -1,5 +1,5 @@
 import { AUTH_REQUIRED_EVENT } from './auth'
-import type { EngagementData, GraphData, GraphNode, ReopenResult, Finding, FindingDetail, Asset, TrafficPage, TrafficDetail, Activity, CoverageStats, CoverageGaps, Credential, Constraint } from './types'
+import type { EngagementData, GraphData, Hint, ReopenResult, Finding, FindingDetail, Asset, TrafficPage, TrafficDetail, Activity, CoverageStats, CoverageGaps, Credential, Constraint } from './types'
 
 export type { Asset } from './types'
 
@@ -45,7 +45,7 @@ export async function reopenNode(id: number, reason: string): Promise<ReopenResu
 }
 
 export function getHints() {
-  return fetchJSON<GraphNode[]>(`${BASE}/hints`)
+  return fetchJSON<Hint[]>(`${BASE}/hints`)
 }
 
 export async function reactivateHint(id: number, reason: string): Promise<void> {

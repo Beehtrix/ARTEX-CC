@@ -1,11 +1,11 @@
-import type { Activity, Asset, EngagementData, Finding, GraphNode } from './types'
+import type { Activity, Asset, EngagementData, Finding, GraphNode, Hint } from './types'
 
 export function hintLabel(h: GraphNode): string {
   const loose = h as GraphNode & { label?: string; text?: string }
   return loose.label || loose.text || (h.payload?.text as string) || (h.payload?.label as string) || `Hint #${h.id}`
 }
 
-export function hintStatus(h: GraphNode, now = Date.now()): string {
+export function hintStatus(h: Hint): string {
   const p = h.payload ?? {}
   if (h.state === 'consumed') {
     let s = `consumed by ${String(p.consumed_by ?? 'unknown')}`
@@ -13,7 +13,7 @@ export function hintStatus(h: GraphNode, now = Date.now()): string {
     if (typeof p.consume_note === 'string' && p.consume_note) s += `: ${p.consume_note}`
     return s
   }
-  if (typeof p.expires_at === 'string' && Date.parse(p.expires_at) <= now) return `expired at ${p.expires_at}`
+  if (h.expired) return `expired at ${String(p.expires_at)}`
   return h.state
 }
 

@@ -3,13 +3,13 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import type { GraphNode } from '../../lib/types'
+import type { Hint } from '../../lib/types'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const { HintsTab } = await import('../Tasks')
 
-const hints: GraphNode[] = [
+const hints: Hint[] = [
   { id: 1, kind: 'hint', state: 'active', payload: { text: 'Try the admin panel' } },
   {
     id: 2,
@@ -17,7 +17,8 @@ const hints: GraphNode[] = [
     state: 'consumed',
     payload: { text: 'Check backups', consumed_by: 'qa-alice', consumed_at: '2026-11-25T12:00:00Z', consume_note: 'queued intent 9' },
   },
-  { id: 3, kind: 'hint', state: 'active', payload: { text: 'Old lead', expires_at: '2020-01-01T00:00:00Z' } },
+  { id: 3, kind: 'hint', state: 'active', payload: { text: 'Old lead', expires_at: '2020-01-01T00:00:00Z' }, expired: true },
+  { id: 4, kind: 'hint', state: 'active', payload: { text: 'Server says live', expires_at: '2000-01-01T00:00:00Z' } },
 ]
 
 function stubFetch() {
@@ -61,6 +62,10 @@ describe('HintsTab', () => {
     const active = screen.getByText('Try the admin panel').closest('li')!
     expect(within(active).getByText('Active')).toBeInTheDocument()
     expect(within(active).queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument()
+
+    const notExpired = screen.getByText('Server says live').closest('li')!
+    expect(within(notExpired).getByText('Active')).toBeInTheDocument()
+    expect(within(notExpired).queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument()
   })
 
   it('posts the reactivation with its optional reason', async () => {
