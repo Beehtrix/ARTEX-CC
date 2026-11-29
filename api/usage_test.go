@@ -141,6 +141,23 @@ func TestHandleUsage_NonResultEventsSkipped(t *testing.T) {
 	}
 }
 
+func TestHandleUsage_CumulativeCost(t *testing.T) {
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
+	conv, _ := a.chat.Create(CreateConversationRequest{Title: "turns"})
+	for _, cost := range []float64{1.5, 2.0, 2.25, 0.5, 0.75} {
+		a.chat.AppendEvent(conv.ID, ChatEvent{Kind: ChatKindResult, Usage: &ChatUsage{CostUSD: cost, NumTurns: 1}})
+	}
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+
+	_, body := agentsDo(t, srv, "GET", "/api/usage", "")
+	var out []UsageSummary
+	json.Unmarshal(body, &out)
+	if len(out) != 1 || out[0].TotalCostUSD != 3.0 {
+		t.Fatalf("want one process at 2.25 plus a restarted one at 0.75, got %+v", out)
+	}
+}
+
 func TestHandleUsage_NoChatStore(t *testing.T) {
 	a := newTestAPI(&mockStore{})
 	h := a.Handler()
