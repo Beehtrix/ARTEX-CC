@@ -15,7 +15,7 @@ function stubFetch(initial: Wrapup) {
       const body = JSON.parse(String(init.body)) as { level: Wrapup['level']; reason: string }
       state =
         body.level === 'none'
-          ? { level: 'none', last_level: state.level, automatic: true }
+          ? { level: 'none', last: { level: state.level, reason: state.reason ?? '', window: 'manual' }, automatic: true }
           : { level: body.level, reason: body.reason, window: 'manual', automatic: true, set_at: '2026-11-25T12:00:00Z' }
     }
     return Promise.resolve(new Response(JSON.stringify(state), { status: 200 }))
@@ -77,5 +77,32 @@ describe('WrapupControl', () => {
     await user.click(screen.getByRole('button', { name: 'Clear wrap-up' }))
     await waitFor(() => expect(posts(fetchMock)).toEqual([{ level: 'none', reason: '' }]))
     expect(await screen.findByRole('button', { name: 'Wrap up now' })).toBeInTheDocument()
+  })
+
+  it('shows other active windows', async () => {
+    stubFetch({
+      level: 'hard',
+      reason: 'five-hour window spent',
+      window: 'five_hour',
+      automatic: true,
+      windows: [
+        { window: 'five_hour', level: 'hard' },
+        { window: 'seven_day', level: 'soft' },
+      ],
+    })
+    renderControl()
+    expect(await screen.findByText('Wrapping up (hard)')).toBeInTheDocument()
+    expect(screen.getByText('also seven_day (soft)')).toBeInTheDocument()
+  })
+
+  it('shows an error when the state cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ error: 'internal error' }), { status: 500 }))))
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WrapupControl />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('internal error')
+    expect(screen.queryByRole('button', { name: 'Wrap up now' })).not.toBeInTheDocument()
   })
 })

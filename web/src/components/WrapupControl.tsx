@@ -28,6 +28,13 @@ export function WrapupControl() {
     onError: (err: Error) => toast.error(`Wrap-up failed: ${err.message}`),
   })
 
+  if (wrapup.isError) {
+    return (
+      <p className="text-xs text-rose-600 dark:text-rose-400" role="alert">
+        Wrap-up state unavailable: {(wrapup.error as Error).message}
+      </p>
+    )
+  }
   const w = wrapup.data
   if (!w) return null
   const submit = (level: WrapupLevel) => {
@@ -36,6 +43,7 @@ export function WrapupControl() {
   }
 
   if (w.level !== 'none') {
+    const others = (w.windows ?? []).filter((x) => x.window !== w.window)
     return (
       <div className="flex flex-wrap items-center gap-2" aria-label="Wrap-up state">
         <Badge variant={w.level === 'hard' ? 'critical' : 'medium'}>
@@ -43,9 +51,15 @@ export function WrapupControl() {
           Wrapping up ({w.level})
         </Badge>
         {w.reason && <span className="text-xs text-muted-foreground">{w.reason}</span>}
+        {w.window && w.window !== 'manual' && <span className="font-mono text-xs text-muted-foreground">{w.window}</span>}
         {w.set_at && (
           <span className="text-xs text-muted-foreground" title={w.set_at}>
             {timeAgo(w.set_at)}
+          </span>
+        )}
+        {others.length > 0 && (
+          <span className="text-xs text-muted-foreground">
+            also {others.map((x) => `${x.window} (${x.level})`).join(', ')}
           </span>
         )}
         <Button size="xs" variant="outline" disabled={change.isPending} onClick={() => change.mutate({ level: 'none' })}>

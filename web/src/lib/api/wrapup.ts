@@ -1,16 +1,28 @@
 export type WrapupLevel = 'none' | 'soft' | 'hard'
 
-export interface Wrapup {
+export interface WrapupWindow {
+  window: string
   level: WrapupLevel
   reason?: string
   source?: string
-  window?: string
+  by_agent?: boolean
   utilization?: number
   resets_at?: string
+  expires_at?: string
   set_at?: string
-  cleared_at?: string
-  cleared_by?: string
-  last_level?: WrapupLevel
+}
+
+export interface Wrapup {
+  level: WrapupLevel
+  reason?: string
+  window?: string
+  source?: string
+  utilization?: number
+  resets_at?: string
+  expires_at?: string
+  set_at?: string
+  windows?: WrapupWindow[]
+  last?: { level: WrapupLevel; reason: string; window: string; ended_at?: string; ended_by?: string }
   automatic: boolean
   checklist?: string[]
 }
