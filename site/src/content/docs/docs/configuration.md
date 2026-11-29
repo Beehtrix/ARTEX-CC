@@ -121,6 +121,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_CHAT_SHELL` | | Whether web UI chat agents get the `Bash` tool: `auto` gives it when `serve` runs as root on Linux, where each command drops to the executor user; `on` gives it anyway (unsafe without the drop); `off` never. See [Chat shell](/docs/web-ui/#chat-shell) | `auto` |
 | `ARTEX_APPROVAL_TIMEOUT` | | How long a chat tool call an intercept `ask` rule matches waits for the operator before it is denied (at least `1s`). See [Intercept rules](/docs/web-ui/#intercept-rules) | `5m` |
 | `ARTEX_CHAT_USER_CONFIG` | | Load the server user's own Claude Code settings, plugins, skills and `CLAUDE.md` in web UI chat conversations; off, they load only the runner's settings. Project and local settings never load. See [Chat isolation](/docs/web-ui/#chat-isolation) | off |
+| `ARTEX_NOISE_PROFILE` | | Pace traffic to targets: `off`, `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40). Applies to everything through the recording proxy and to the `enrich_*` HTTP probe. An unknown name is logged at startup and treated as `off`. See [Pacing](#pacing) | `off` |
 | `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | | The unprivileged uid and gid chat agents' `Bash` commands run as | `10001` |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | | How long an unrestored target change may go with no live claim on its restoration before `graph_overview`, `list_changes`, the report and the eval scorecard flag it, in whole minutes. Set it to about two `/loop` intervals if you loop slower than every 5 minutes | `10m` |
 | `ARTEX_WRAPUP` | | `off` (or a false boolean) ignores automatic [wrap-up](/docs/hands-free/#wrap-up) signals and reads any automatic wrap-up already stored as none; `request_wrapup`, `clear_wrapup` and the web UI's **Wrap up now** still work. Read per process, so set it on every `serve` sharing the database. Any other value that is not `on` or a boolean is a startup error | `on` |
@@ -151,7 +152,7 @@ The Docker image also reads these on startup:
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT` and `ARTEX_CHAT_USER_CONFIG`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG` and `ARTEX_NOISE_PROFILE`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -196,6 +197,20 @@ If the server exits with `invalid credential key`, the variable is set but is no
 When `--proxy` is set, ARTEX starts a recording MITM proxy on the given address. Configure your HTTP client, browser or scanner to use it, and the proxy captures every request and response for the [traffic tools](/docs/tools/traffic/): search, inspection, replay, HAR export and binding to findings.
 
 A bare `:8788` listens on `127.0.0.1` only. To accept clients from other machines or containers, give an explicit address such as `0.0.0.0:8788` and set `ARTEX_PROXY_AUTH=user:password`; `serve` refuses to start without it. Clients on loopback are still admitted without credentials. Others get `407 Proxy Authentication Required` until they send the credentials, for example `curl --proxy http://user:password@proxy-host:8788`. The proxy removes `Proxy-Authorization` before forwarding, so it is neither sent to the target nor recorded.
+
+### Pacing
+
+By default the proxy forwards requests as fast as the client sends them, so one `ffuf` run or a tight `curl` loop can trip a target's rate limits or a bug bounty program's request cap. Set `ARTEX_NOISE_PROFILE` to pace traffic per host:
+
+| Profile | Requests/s per host | Burst | `enrich_*` in flight per host |
+|---|---|---|---|
+| `quiet` | 2 | 4 | 1 |
+| `balanced` | 5 | 10 | 2 |
+| `aggressive` | 20 | 40 | 4 |
+
+Every request through the proxy waits for its host's budget, with a little jitter: each request inside an intercepted HTTPS tunnel and each plain-HTTP request, and a passthrough tunnel once per connection, since its requests are not visible. That covers chat agents' shell commands, which route through the proxy, and `traffic_replay`. The proxy applies the rate and jitter only: it does not limit how many requests are in flight or retry `429` and `503`. A request waits at most 30 seconds. When a host's queue is longer than that, the request is held for the full 30 seconds and then goes out unpaced without using the host's budget, and the proxy logs it. The `enrich_*` HTTP probe is paced the same way, is also limited to the in-flight count in the table, and backs off on `429` and `503`. Spellings of one host share its budget: case, a trailing dot, IDNA, IPv4-mapped IPv6 and default ports, and a passthrough tunnel to port 443 shares it with the intercepted HTTPS requests to that host. Each minute the log shows the requests per host that were paced.
+
+Pacing does not apply to traffic that bypasses the proxy, such as raw `nmap` scans or a command that clears the proxy variables.
 
 ## Proxy CA trust
 

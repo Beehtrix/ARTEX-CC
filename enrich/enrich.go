@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 )
 
 // Fact is one piece of reconnaissance intelligence tied to a parent asset.
@@ -179,7 +181,7 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 		TLSHandshakeTimeout: 5 * time.Second,
 	}
 	client := &http.Client{
-		Transport: transport,
+		Transport: egress.Dynamic("enrich", transport),
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {

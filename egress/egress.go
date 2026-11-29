@@ -1,10 +1,10 @@
-// Package egress is the governor the platform-owned HTTP requests to a target
-// pass through (WebFetch, the http custom tools, the enrich probe). A noise
-// profile (the noise_profile setting, else ARTEX_NOISE_PROFILE; SetProfile
-// changes it at runtime) sets every lever: a token bucket, a jitter and a
-// concurrency cap per host, a global concurrency cap, backoff on 429/503, and,
-// for the GET requests of one task, coalescing and a short cache. The default
-// profile, off, is a strict passthrough: requests and timing are unchanged.
+// Package egress paces traffic to targets: requests through the recording proxy
+// (agents' shell commands and traffic_replay) and the enrich HTTP probe. A noise
+// profile (ARTEX_NOISE_PROFILE; SetProfile changes it at runtime) sets every
+// lever: a token bucket, a jitter and a concurrency cap per host, a global
+// concurrency cap, backoff on 429/503, and, for the GET requests of one task,
+// coalescing and a short cache. The default profile, off, is a strict
+// passthrough: requests and timing are unchanged.
 package egress
 
 import (
@@ -14,9 +14,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -26,6 +28,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 // Profile is one noise level. The zero Profile is off. Later levers (scanner
@@ -95,7 +99,7 @@ var (
 
 // Current returns the governor of the process: the one SetProfile published
 // last, or, before any SetProfile, one built from the environment on first use.
-// WebFetch, the http custom tools and the enrich probe resolve it per request.
+// The recording proxy and the enrich probe resolve it per request.
 func Current() *Governor {
 	if g := current.Load(); g != nil {
 		return g
@@ -193,10 +197,26 @@ func (g *Governor) off() bool { return g.p.RPS <= 0 }
 // Profile is the profile g was built for.
 func (g *Governor) Profile() Profile { return g.p }
 
-// HostKey is the lowercased host, with the port when it is not the default.
+// HostKey names the pacing bucket of u's host. Spellings of one host share a
+// bucket (case, a trailing dot, IDNA, an IPv4-mapped IPv6 address, a port with
+// leading zeros, the scheme's default port), or a client could get a fresh
+// budget by rewriting the target. DNS is not resolved: virtual hosts on one
+// address keep separate budgets.
 func HostKey(u *url.URL) string {
-	h, p := strings.ToLower(u.Hostname()), u.Port()
-	if p == "" || (u.Scheme == "http" && p == "80") || (u.Scheme == "https" && p == "443") {
+	h, p := u.Hostname(), u.Port()
+	if addr, err := netip.ParseAddr(h); err == nil {
+		h = addr.Unmap().String()
+	} else {
+		h = strings.TrimSuffix(strings.ToLower(h), ".")
+		if ascii, err := idna.Lookup.ToASCII(h); err == nil {
+			h = strings.TrimSuffix(ascii, ".")
+		}
+	}
+	if port, err := strconv.ParseUint(p, 10, 16); err == nil {
+		p = strconv.FormatUint(port, 10)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if p == "" || (scheme == "http" && p == "80") || (scheme == "https" && p == "443") {
 		return h
 	}
 	return net.JoinHostPort(h, p)
@@ -257,12 +277,32 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 
 // reserve takes a token from h and returns how long to wait for it.
 func (g *Governor) reserve(h *hostState) time.Duration {
+	wait, _ := g.reserveWithin(h, math.MaxInt64)
+	return wait
+}
+
+// reserveWithin takes a token from h only if its wait is at most limit, and
+// returns the wait either way. A wait that is never served must not take a
+// token, or the debt delays every later request to the host.
+func (g *Governor) reserveWithin(h *hostState, limit time.Duration) (time.Duration, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	h.tokens = min(float64(g.p.Burst), h.tokens+now.Sub(h.last).Seconds()*g.p.RPS) - 1
-	h.last = now
-	return max(time.Duration(-h.tokens/g.p.RPS*float64(time.Second)), h.notBefore.Sub(now), 0)
+	tokens := min(float64(g.p.Burst), h.tokens+now.Sub(h.last).Seconds()*g.p.RPS)
+	wait := max(time.Duration((1-tokens)/g.p.RPS*float64(time.Second)), h.notBefore.Sub(now), 0)
+	h.tokens, h.last = tokens, now
+	if wait > limit {
+		return wait, false
+	}
+	h.tokens--
+	return wait, true
+}
+
+// refund gives back a token whose wait was cut short.
+func (g *Governor) refund(h *hostState) {
+	g.mu.Lock()
+	h.tokens = min(float64(g.p.Burst), h.tokens+1)
+	g.mu.Unlock()
 }
 
 // backoff is the wait after a 429/503: Retry-After (seconds or HTTP date), else
@@ -410,13 +450,11 @@ func (g *Governor) getTaskKey(ctx context.Context) string {
 	return g.taskKey(ctx)
 }
 
-// Do runs fn as one send to u for a caller whose HTTP client is not ours
-// (WebFetch): only the rate, jitter and concurrency of u's host. Nothing is
-// coalesced or cached: each WebFetch call carries its own proxy and its own
-// redirect and dial gate, which a shared key would have to fingerprint
-// completely; running every call keeps every gate decision, at the cost of a
-// duplicate request now and then. fn hides the response, so a 429/503 is not
-// retried here. Off, fn just runs.
+// Do runs fn as one send to u for a caller whose HTTP client is not ours: only
+// the rate, jitter and concurrency of u's host. Nothing is coalesced or cached,
+// since the caller's client may carry its own proxy and redirect handling that
+// a shared key would have to fingerprint. fn hides the response, so a 429/503
+// is not retried here. Off, fn just runs.
 func Do[T any](g *Governor, ctx context.Context, u *url.URL, fn func() (T, error)) (T, error) {
 	if g.off() {
 		return fn()
