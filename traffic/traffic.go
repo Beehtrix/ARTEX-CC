@@ -269,6 +269,9 @@ type Traffic struct {
 	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
 	seq   atomic.Int64
 	proxy *mproxy.Proxy
+	// ln is the proxy listener Open binds. Start serves on it, and Close closes it
+	// for a proxy that was never started.
+	ln net.Listener
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -356,19 +359,23 @@ func isLoopbackHost(host string) bool {
 // SetProxyAuth gives it credentials to require.
 func Open(dir, addr string) (*Traffic, error) {
 	addr = ListenAddr(addr)
-	// go-mitmproxy binds its own listener from Options.Addr inside Start and
-	// never exposes it, so the address is bound once here: an address another
+	// The proxy listener is bound here and handed to Start, so an address another
 	// process holds fails Open instead of a Start running in the background, and
-	// a port of 0 is resolved, otherwise ProxyAddr would hand plugins and replay
-	// a URL ending in ":0".
+	// a port of 0 resolves to the port actually served, otherwise ProxyAddr would
+	// hand plugins and replay a URL ending in ":0".
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
+	opened := false
+	defer func() {
+		if !opened {
+			ln.Close()
+		}
+	}()
 	if host, port, err := net.SplitHostPort(addr); err == nil && port == "0" {
 		addr = net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	}
-	ln.Close()
 	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -396,7 +403,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
+	t := &Traffic{dir: dir, addr: addr, ln: ln, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -443,6 +450,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	t.proxy = p
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
 	slog.Info("traffic store opened", "dir", dir)
+	opened = true
 	return t, nil
 }
 
@@ -690,7 +698,7 @@ func (t *Traffic) CACertPath() string {
 }
 
 // Start runs the proxy (blocking); run in a goroutine.
-func (t *Traffic) Start() error { return t.proxy.Start() }
+func (t *Traffic) Start() error { return t.proxy.Serve(t.ln) }
 
 // Shutdown stops the proxy listener gracefully, waiting for in-flight
 // connections to drain within the given context's deadline.
@@ -718,6 +726,9 @@ func (t *Traffic) Close() error {
 	t.transparentMu.Unlock()
 	if tsrv != nil {
 		_ = tsrv.Close()
+	}
+	if t.ln != nil {
+		_ = t.ln.Close()
 	}
 	t.reaping.Wait()
 	t.sweeping.Wait()
