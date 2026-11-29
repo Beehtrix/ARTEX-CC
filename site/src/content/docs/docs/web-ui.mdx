@@ -27,7 +27,7 @@ artex-cc serve --listen localhost:9400 --pg "postgres://localhost/ccartex" --pro
 
 Open `http://localhost:9400`. The Docker image runs with `--web` already.
 
-With `--web`, the HTTP MCP endpoint at `/mcp` requires an `Authorization: Bearer <token>` header. The token is regenerated on every start and written to `mcp-config.json` in the data directory.
+With `--web`, the HTTP MCP endpoint at `/mcp` requires an `Authorization: Bearer <token>` header. The token is generated on first start and kept in `mcp-token` in the data directory (owner-only), so it survives restarts; `ARTEX_MCP_TOKEN` overrides it, and deleting `mcp-token` and restarting rotates it. It is written to `mcp-config.json` in the data directory.
 
 ## Authentication
 

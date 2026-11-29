@@ -47,7 +47,7 @@ Run the exact command and args from the client config in a terminal to see the e
 
 ## HTTP clients get `401` from `/mcp`
 
-With `--web` (which the Docker image uses), `/mcp` requires `Authorization: Bearer <token>`. The token changes on every start; read the current one from `mcp-config.json` in the data directory:
+With `--web` (which the Docker image uses), `/mcp` requires `Authorization: Bearer <token>`. The token stays the same across restarts unless `mcp-token` in the data directory was deleted or `ARTEX_MCP_TOKEN` changed; read the current one from `mcp-config.json` in the data directory:
 
 ```sh
 docker compose exec artex cat /app/data/mcp-config.json

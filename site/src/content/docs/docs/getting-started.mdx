@@ -112,7 +112,7 @@ This starts PostgreSQL and ARTEX together, with the [web UI](/docs/web-ui/) on. 
   Open:         http://localhost:9400
   First login:  http://localhost:9400/setup#token=<setup token>
   Setup token:  <setup token>  (one time, then choose a password)
-  MCP:          http://localhost:9400/mcp  (bearer in /app/data/mcp-config.json, new on every start)
+  MCP:          http://localhost:9400/mcp  (bearer in /app/data/mcp-config.json)
   Proxy:        localhost:8788  (credentials in /app/data/proxy-auth)
   Show again:   docker compose exec artex artex-cc web-info --data /app/data
 ------------------------------------------------------------------------
@@ -144,7 +144,7 @@ Connect Claude Code over HTTP:
 }
 ```
 
-The container generates a new bearer token every time it starts and writes a ready-made config containing it to `/app/data/mcp-config.json`. Read it with `docker compose exec artex cat /app/data/mcp-config.json` and update the header after each restart.
+The container generates the bearer token on first start, keeps it in `/app/data/mcp-token` (owner-only) and reuses it on every restart, so this config keeps working. A ready-made config containing it is at `/app/data/mcp-config.json`: read it with `docker compose exec artex cat /app/data/mcp-config.json`. To rotate the token, run `docker compose exec artex rm /app/data/mcp-token` and `docker compose restart artex`, then update the header. Setting `ARTEX_MCP_TOKEN` uses your own token instead.
 
 Or use the stdio transport through Docker:
 

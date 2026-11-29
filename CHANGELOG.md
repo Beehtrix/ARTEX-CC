@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Upgrade every `serve` that shares the database. An older `serve` neither appends the wrap-up notice nor refuses new work at `hard`, so its agents keep working through a wrap-up.
 - `serve --web` now keeps the web UI setup token in `setup-token.json` in the data directory (owner-only) until a password is set, so a restart prints the same token instead of a new one. The file is deleted once the password is set.
 - The Docker compose file starts PostgreSQL with `log_checkpoints=off` and publishes the host ports from `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (still `127.0.0.1:9400` and `127.0.0.1:8788` by default). Rebuild the image (`docker compose up --build`) to get the banner and `web-info`.
+- `serve --web` no longer replaces the `/mcp` bearer token on every start. It is generated once, kept in `mcp-token` in the data directory (owner-only) and reused, so MCP client configs keep working across restarts. The first start after upgrading generates a fresh one. To rotate it, delete `mcp-token` and restart. `ARTEX_MCP_TOKEN`, which `--web` used to ignore, now replaces the stored token when set. Web UI chat agents are denied `mcp-token` and `setup-token.json` like the other files ARTEX keeps in the data directory.
 - The Docker first run no longer prints `artex-cc init`'s host stdio setup snippets; the startup banner replaces them.
 
 ### Added

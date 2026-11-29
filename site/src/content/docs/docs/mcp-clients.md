@@ -18,7 +18,7 @@ For any MCP client that can launch a stdio server:
 
 `artex-cc` must be on the `PATH` of the client process. Editors launched from a desktop menu often do not inherit your shell `PATH`; use an absolute path for `command` if the server fails to start.
 
-For clients that support streamable HTTP, run `artex-cc serve --listen localhost:9400 --pg "<dsn>"` and point the client at `http://localhost:9400/mcp`. With `--web` (which `docker compose up` uses), `/mcp` also requires an `Authorization: Bearer <token>` header; the token is regenerated on every start and written to `mcp-config.json` in the data directory.
+For clients that support streamable HTTP, run `artex-cc serve --listen localhost:9400 --pg "<dsn>"` and point the client at `http://localhost:9400/mcp`. With `--web` (which `docker compose up` uses), `/mcp` also requires an `Authorization: Bearer <token>` header; the token is generated on first start, kept across restarts in `mcp-token` in the data directory (delete it and restart to rotate, or set `ARTEX_MCP_TOKEN`), and written to `mcp-config.json` there.
 
 Without `--web`, a loopback listener (`localhost`, `127.0.0.0/8` or `[::1]`) serves `/mcp` without authentication. Any other address, including `:9400`, `0.0.0.0`, `[::]`, a LAN IP or a hostname, exposes every tool to the network, so `serve` refuses to start unless `ARTEX_MCP_TOKEN` is set. Clients then send that token as `Authorization: Bearer <token>`:
 
