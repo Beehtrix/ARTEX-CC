@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Upgrade notes
+- `docker-compose.yml` now sets its project name to `artex-cc` and tags the image `artex-cc:local`, so the image, containers (`artex-cc-artex-1`, `artex-cc-postgres-1`) and volumes no longer depend on the checkout folder's name. An existing Docker stack starts with empty `artex-cc_pgdata` and `artex-cc_data` volumes: start it with `COMPOSE_PROJECT_NAME=<old-folder>` to keep the old volumes, or copy them across once. See [Docker starts with an empty engagement after upgrading](https://artex-cc.com/docs/troubleshooting/#docker-starts-with-an-empty-engagement-after-upgrading).
+
 ### Added
 - The web UI runner sets wrap-up from each conversation's `rate_limit_event`s, one signal per window with source `web runner`: `five_hour` `soft` at 0.85 and `hard` at 0.95, `seven_day` `soft` at 0.95, `hard` at 0.95 or `status: rejected`, and a clear below soft (`ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT`). A window that resets in under ten minutes only pauses new claims at `hard`. Once per episode, each conversation in a turn gets a queued message with the checklist; at `hard`, one in a turn with no output or ARTEX tool call for `ARTEX_WRAPUP_GRACE` (default `3m`) is stopped and marked `limited`; idle conversations are left alone. With `ARTEX_WRAPUP_RESUME=1`, `limited` conversations resume shortly after their window resets. See [Web UI runner](https://artex-cc.com/docs/hands-free/#web-ui-runner).
 - `ARTEX_WRAPUP_BUDGET_USD` sets a spend budget for sessions without usage-limit readings (API key, Bedrock, Vertex, Foundry): the runner's spend over every web UI conversation in the data directory drives window `budget`, `soft` at the soft share and `hard` at 100%, re-signaled every five minutes while over it. CLI sessions can feed their own spend with `artex-cc wrapup signal`.

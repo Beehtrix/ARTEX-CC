@@ -65,7 +65,28 @@ The setup token only exists until a web UI password is set. If the `data` volume
 
 ## `docker logs artex` finds no container
 
-Compose names containers after the project, which defaults to the checkout's folder name, so the container is `<folder>-artex-1` (for example `artex-cc-artex-1`), not `artex`. Use `docker compose logs artex` from the checkout, or `docker ps` to find the full name.
+The compose project is named `artex-cc`, so the container is `artex-cc-artex-1`, not `artex`. Use `docker compose logs artex` from the checkout, or `docker logs artex-cc-artex-1`.
+
+## Docker starts with an empty engagement after upgrading
+
+`docker-compose.yml` now names its project `artex-cc`. Earlier versions took the project name from the checkout's folder, so an existing stack kept its database and data in volumes named after that folder (for example `cc-artex_pgdata` and `cc-artex_data`), and the new `artex-cc_*` volumes start empty. The old volumes are still there: `docker volume ls`. Either keep using them by starting with the old project name:
+
+```sh
+COMPOSE_PROJECT_NAME=<old-folder> docker compose up -d
+```
+
+or copy them into the new names once, with the stack stopped:
+
+```sh
+docker compose -p <old-folder> down
+for v in pgdata data; do
+  docker volume create artex-cc_$v
+  docker run --rm -v <old-folder>_$v:/from -v artex-cc_$v:/to alpine sh -c 'cp -a /from/. /to/'
+done
+docker compose up -d
+```
+
+`<old-folder>` is the checkout folder's name in lowercase. Remove the old volumes with `docker volume rm` once the new stack works.
 
 ## Setup fails with `invalid setup token`
 
