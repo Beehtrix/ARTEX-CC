@@ -13,7 +13,10 @@ import (
 // the database because stdio runs one server process per session.
 const wrapupTTL = 5 * time.Second
 
-// wrapupCache holds the active engagement's wrap-up state for wrapupTTL, so
+// wrapupReadTimeout bounds the read a tool result waits on.
+const wrapupReadTimeout = 2 * time.Second
+
+// wrapupCache holds the active engagement's wrap-up level for wrapupTTL, so
 // a burst of tool calls costs one query.
 type wrapupCache struct {
 	store  tools.Store
@@ -24,17 +27,18 @@ type wrapupCache struct {
 	mu            sync.Mutex
 	explorationID int64
 	fetched       time.Time
-	state         *tools.Wrapup
+	level         string
 }
 
 func newWrapupCache(store tools.Store, active func() int64) *wrapupCache {
 	return &wrapupCache{store: store, active: active, ttl: wrapupTTL, now: time.Now}
 }
 
-// level returns the wrap-up level agents should see now. A failed read
-// counts as none until the next refresh, so a database hiccup never blocks
-// tool results.
-func (c *wrapupCache) level(ctx context.Context) string {
+// current returns the wrap-up level agents should see now. A failed read is
+// not cached: it keeps the last level read for this engagement, or none,
+// and the next call reads again. The read ignores the request's
+// cancellation so a client hanging up cannot poison the cache.
+func (c *wrapupCache) current(ctx context.Context) string {
 	if c == nil {
 		return tools.WrapupNone
 	}
@@ -45,15 +49,24 @@ func (c *wrapupCache) level(ctx context.Context) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if c.state == nil || c.explorationID != explorationID || now.Sub(c.fetched) >= c.ttl {
-		w, err := tools.CurrentWrapup(ctx, c.store, explorationID)
-		if err != nil {
-			slog.Warn("reading wrap-up state failed", "err", err)
-			w = &tools.Wrapup{Level: tools.WrapupNone}
-		}
-		c.state, c.explorationID, c.fetched = w, explorationID, now
+	if c.explorationID != explorationID {
+		c.explorationID, c.level, c.fetched = explorationID, "", time.Time{}
 	}
-	return c.state.Level
+	if c.level != "" && now.Sub(c.fetched) < c.ttl {
+		return c.level
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wrapupReadTimeout)
+	defer cancel()
+	w, err := tools.CurrentWrapup(readCtx, c.store, explorationID)
+	if err != nil {
+		slog.Warn("reading wrap-up state failed", "err", err)
+		if c.level == "" {
+			return tools.WrapupNone
+		}
+		return c.level
+	}
+	c.level, c.fetched = w.Level, now
+	return c.level
 }
 
 func (c *wrapupCache) invalidate() {
@@ -61,9 +74,13 @@ func (c *wrapupCache) invalidate() {
 		return
 	}
 	c.mu.Lock()
-	c.state = nil
+	c.fetched = time.Time{}
 	c.mu.Unlock()
 }
+
+// InvalidateWrapup makes the next tool result reread the wrap-up state, for
+// a change made outside this server's tools, such as the web UI's.
+func (s *Server) InvalidateWrapup() { s.wrapup.invalidate() }
 
 // changesWrapup names the tools after which this process's cache is stale.
 func changesWrapup(name string) bool {

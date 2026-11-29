@@ -233,6 +233,6 @@ func TestLegacyHTTPSessionsHoldDistinctClaims(t *testing.T) {
 	}
 }
 
-func (m *claimStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
-	return &tools.Wrapup{Level: tools.WrapupNone}, nil
+func (m *claimStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	return &tools.WrapupRows{Now: time.Now()}, nil
 }

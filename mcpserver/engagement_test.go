@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
@@ -680,6 +681,6 @@ func TestReadOnlyAnnotation(t *testing.T) {
 	t.Error("ro_tool not found in tools list")
 }
 
-func (m *mockStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
-	return &tools.Wrapup{Level: tools.WrapupNone}, nil
+func (m *mockStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	return &tools.WrapupRows{Now: time.Now()}, nil
 }

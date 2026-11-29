@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +48,7 @@ type mockStore struct {
 	addConstraintID   int64
 	addConstraintErr  error
 	targetChanges     []tools.TargetChange
-	wrapup            *tools.Wrapup
+	wrapup            []tools.WrapupRow
 	wrapupErr         error
 	signals           []tools.WrapupSignal
 }
@@ -1462,28 +1463,28 @@ func TestHandleAssetDetail_StoreError(t *testing.T) {
 	}
 }
 
-func (m *mockStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
+func (m *mockStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
 	if m.wrapupErr != nil {
 		return nil, m.wrapupErr
 	}
-	if m.wrapup == nil {
-		return &tools.Wrapup{Level: tools.WrapupNone}, nil
-	}
-	w := *m.wrapup
-	return &w, nil
+	return &tools.WrapupRows{Rows: slices.Clone(m.wrapup), Now: time.Now()}, nil
 }
 
-func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.Wrapup, error) {
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.WrapupRows, error) {
 	if m.wrapupErr != nil {
 		return nil, m.wrapupErr
 	}
 	m.signals = append(m.signals, sig)
-	if sig.Level == tools.WrapupNone {
-		if m.wrapup != nil && m.wrapup.Active() {
-			m.wrapup.LastLevel, m.wrapup.Level, m.wrapup.ClearedBy = m.wrapup.Level, tools.WrapupNone, sig.Source
+	writes, err := tools.PlanWrapup(m.wrapup, sig, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range writes {
+		if i := slices.IndexFunc(m.wrapup, func(r tools.WrapupRow) bool { return r.Window == w.Window }); i >= 0 {
+			m.wrapup[i] = w
+		} else {
+			m.wrapup = append(m.wrapup, w)
 		}
-	} else {
-		m.wrapup = &tools.Wrapup{Level: sig.Level, Reason: sig.Reason, Source: sig.Source, Window: sig.Window}
 	}
 	return m.GetWrapup(context.Background(), 0)
 }

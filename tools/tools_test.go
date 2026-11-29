@@ -401,10 +401,12 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 	}
 }
 
-func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*Wrapup, error) {
-	return &Wrapup{Level: WrapupNone}, nil
+func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*WrapupRows, error) {
+	return &WrapupRows{Now: time.Now()}, nil
 }
 
-func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig WrapupSignal) (*Wrapup, error) {
-	return &Wrapup{Level: sig.Level, Reason: sig.Reason, Source: sig.Source, Window: sig.Window}, nil
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig WrapupSignal) (*WrapupRows, error) {
+	now := time.Now()
+	rows, err := PlanWrapup(nil, sig, now)
+	return &WrapupRows{Rows: rows, Now: now}, err
 }

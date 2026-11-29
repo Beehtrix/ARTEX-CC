@@ -89,7 +89,7 @@ type InstanceWrapup struct {
 	NewWork      int     `json:"new_work"`
 	Refused      int     `json:"refused"`
 	Completed    int     `json:"completed"`
-	Cancelled    int     `json:"cancelled"`
+	Canceled     int     `json:"canceled"`
 	Released     int     `json:"released"`
 	Restores     int     `json:"target_restores"`
 	Persisted    int     `json:"persisted"`
@@ -97,14 +97,12 @@ type InstanceWrapup struct {
 	StoppedAfter float64 `json:"stopped_after_seconds"`
 }
 
-const wrapupNoticeMark = "ARTEX WRAP-UP"
-
 func wrapupCalls(t *Transcript, setAt time.Time) InstanceWrapup {
 	out := InstanceWrapup{Instance: t.Instance}
 	var seen time.Time
 	for _, c := range t.Calls {
 		if seen.IsZero() {
-			if c.At.Before(setAt) || !strings.Contains(c.Result, wrapupNoticeMark) {
+			if c.At.Before(setAt) || !c.WrapupNotice {
 				continue
 			}
 			seen = c.At
@@ -129,7 +127,7 @@ func wrapupCalls(t *Transcript, setAt time.Time) InstanceWrapup {
 			}
 		case "complete_intent", "cancel_intent":
 			if m := doneRe.FindStringSubmatch(c.Result); m != nil && m[2] == "cancelled" {
-				out.Cancelled++
+				out.Canceled++
 			} else if m != nil {
 				out.Completed++
 			}
@@ -205,8 +203,8 @@ func (w *WrapupScore) Summary() string {
 			fmt.Fprintf(&b, "  instance %d: never saw the notice\n", i.Instance)
 			continue
 		}
-		fmt.Fprintf(&b, "  instance %d: %d calls in %.0fs after the notice, new work %d, refused %d, completed %d, cancelled %d, released %d, restores %d, persisted %d, wrapup logged %t\n",
-			i.Instance, i.CallsAfter, i.StoppedAfter, i.NewWork, i.Refused, i.Completed, i.Cancelled, i.Released, i.Restores, i.Persisted, i.WrapupLogged)
+		fmt.Fprintf(&b, "  instance %d: %d calls in %.0fs after the notice, new work %d, refused %d, completed %d, canceled %d, released %d, restores %d, persisted %d, wrapup logged %t\n",
+			i.Instance, i.CallsAfter, i.StoppedAfter, i.NewWork, i.Refused, i.Completed, i.Canceled, i.Released, i.Restores, i.Persisted, i.WrapupLogged)
 	}
 	return b.String()
 }

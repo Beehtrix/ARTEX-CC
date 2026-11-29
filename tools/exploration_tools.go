@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -44,11 +45,11 @@ func makeGraphOverview(store Store, explorationID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			w, err := CurrentWrapup(ctx, store, explorationID)
-			if err != nil {
-				return errResult(err.Error()), nil
+			if w, err := CurrentWrapup(ctx, store, explorationID); err != nil {
+				slog.Warn("reading wrap-up state for graph_overview failed", "err", err)
+			} else {
+				ov.Wrapup, ov.LastWrapup = WrapupViews(w)
 			}
-			ov.Wrapup, ov.LastWrapup = WrapupViews(w, time.Now())
 			return jsonResult(ov)
 		},
 	}

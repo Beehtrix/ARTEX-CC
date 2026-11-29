@@ -107,6 +107,6 @@ echo '{"content":[{"type":"text","text":"ok"}],"assets":[{"type":"subdomain","do
 	}
 }
 
-func (s *switchStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
-	return &tools.Wrapup{Level: tools.WrapupNone}, nil
+func (s *switchStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	return &tools.WrapupRows{Now: time.Now()}, nil
 }

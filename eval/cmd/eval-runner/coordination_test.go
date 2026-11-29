@@ -129,7 +129,7 @@ func TestParseTranscript(t *testing.T) {
 }
 
 func TestResultTextString(t *testing.T) {
-	if got := resultText(json.RawMessage(`"plain"`)); got != "plain" {
+	if got, notice := resultText(json.RawMessage(`"plain"`)); got != "plain" || notice {
 		t.Fatalf("got %q", got)
 	}
 }

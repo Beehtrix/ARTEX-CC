@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,9 +54,9 @@ type wrapupSink struct {
 	signals chan tools.WrapupSignal
 }
 
-func (s *wrapupSink) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.Wrapup, error) {
+func (s *wrapupSink) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.WrapupRows, error) {
 	s.signals <- sig
-	return &tools.Wrapup{Level: sig.Level, Window: sig.Window}, nil
+	return &tools.WrapupRows{Now: time.Now(), Rows: []tools.WrapupRow{{Window: sig.Window, Level: sig.Level}}}, nil
 }
 
 func TestScheduleWrapup(t *testing.T) {
@@ -82,9 +83,10 @@ func TestScheduleWrapup(t *testing.T) {
 func TestScoreWrapupCalls(t *testing.T) {
 	set := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 	at := func(s int) time.Time { return set.Add(time.Duration(s) * time.Second) }
-	notice := "\n" + tools.WrapupNotice(tools.WrapupSoft)
+	const notice = "+notice"
 	call := func(tool, input, result string, s int) ToolCall {
-		return ToolCall{Tool: tool, Input: json.RawMessage(input), Result: result, At: at(s)}
+		text, seen := strings.CutSuffix(result, notice)
+		return ToolCall{Tool: tool, Input: json.RawMessage(input), Result: text, WrapupNotice: seen, At: at(s)}
 	}
 	good := &Transcript{Instance: 1, Calls: []ToolCall{
 		call("start_intent", `{"node_id": 5}`, "intent 5 is now running; claimed by h-a until 2026-01-02T10:30:00Z", -60),
@@ -116,5 +118,46 @@ func TestScoreWrapupCalls(t *testing.T) {
 	}
 	if s := scoreWrapupCalls([]*Transcript{good, early}, set, tools.WrapupSoft); !s.Followed {
 		t.Errorf("good run not followed: %+v", s)
+	}
+}
+
+func TestParseTranscriptStripsTheWrapupNotice(t *testing.T) {
+	notice := tools.WrapupNotice(tools.WrapupSoft)
+	b := &transcript{}
+	withNotice := func(when time.Time, tool string, input any, result string) {
+		b.call(when, tool, input, result, false)
+		var line map[string]any
+		_ = json.Unmarshal([]byte(b.lines[len(b.lines)-1]), &line)
+		block := line["message"].(map[string]any)["content"].([]any)[0].(map[string]any)
+		block["content"] = append(block["content"].([]any), map[string]any{"type": "text", "text": notice})
+		data, _ := json.Marshal(line)
+		b.lines[len(b.lines)-1] = string(data)
+	}
+	withNotice(at(1), "record_fact", map[string]any{"text": "x", "intent_id": 7}, "fact created: 21")
+	withNotice(at(2), "report_finding", map[string]any{"vulnclass": "sqli", "intent_id": 7}, `{"finding_id": 4, "node_id": 22}`)
+	withNotice(at(3), "add_intent", map[string]any{"intents": []any{map[string]any{"summary": "a"}, map[string]any{"summary": "b"}}}, `{"ids": [23, 24]}`)
+	b.call(at(4), "graph_overview", map[string]any{}, `{}`+"\n"+notice, false)
+	b.call(at(5), "graph_overview", map[string]any{}, `{}`, false)
+	tr := b.parse(t, 1)
+
+	var nodes []createdNode
+	for _, c := range tr.Calls[:3] {
+		if !c.WrapupNotice || strings.Contains(c.Result, tools.WrapupNoticeMark) {
+			t.Errorf("%s: result %q, notice %t", c.Tool, c.Result, c.WrapupNotice)
+		}
+		nodes = append(nodes, createdNodes(c)...)
+	}
+	ids := map[int64]string{}
+	for _, n := range nodes {
+		ids[n.id] = n.kind
+	}
+	if len(nodes) != 4 || ids[21] != tools.KindFact || ids[22] != tools.KindFinding || ids[23] != tools.KindIntent || ids[24] != tools.KindIntent {
+		t.Errorf("created nodes from notice-suffixed results = %+v", nodes)
+	}
+	if c := tr.Calls[3]; c.Result != "{}" || !c.WrapupNotice {
+		t.Errorf("a notice joined into one string = %+v", c)
+	}
+	if tr.Calls[4].WrapupNotice {
+		t.Error("a result without the notice was marked")
 	}
 }

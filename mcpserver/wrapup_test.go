@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -16,14 +17,27 @@ type wrapupStore struct {
 	tools.Store
 	mu    sync.Mutex
 	level string
+	err   error
 	reads int
 }
 
-func (s *wrapupStore) GetWrapup(context.Context, int64) (*tools.Wrapup, error) {
+func (s *wrapupStore) GetWrapup(ctx context.Context, _ int64) (*tools.WrapupRows, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reads++
-	return &tools.Wrapup{Level: s.level, Reason: "near", Window: tools.WindowManual}, nil
+	if s.err != nil {
+		return nil, s.err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return &tools.WrapupRows{Now: time.Now(), Rows: []tools.WrapupRow{{Window: tools.WindowManual, Level: s.level, Reason: "near"}}}, nil
+}
+
+func (s *wrapupStore) fail(err error) {
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
 }
 
 func (s *wrapupStore) set(level string) {
@@ -116,10 +130,10 @@ func TestWrapupCacheRefreshesAfterTTL(t *testing.T) {
 	cache.now = func() time.Time { return clock }
 	ctx := context.Background()
 
-	cache.level(ctx)
+	cache.current(ctx)
 	st.set(tools.WrapupSoft)
 	for range 5 {
-		if got := cache.level(ctx); got != tools.WrapupNone {
+		if got := cache.current(ctx); got != tools.WrapupNone {
 			t.Fatalf("within the TTL the cache read %s", got)
 		}
 	}
@@ -127,27 +141,27 @@ func TestWrapupCacheRefreshesAfterTTL(t *testing.T) {
 		t.Errorf("%d reads within the TTL, want 1", n)
 	}
 	clock = clock.Add(wrapupTTL - time.Millisecond)
-	if got := cache.level(ctx); got != tools.WrapupNone {
+	if got := cache.current(ctx); got != tools.WrapupNone {
 		t.Errorf("just before the TTL = %s", got)
 	}
 	clock = clock.Add(time.Millisecond)
-	if got := cache.level(ctx); got != tools.WrapupSoft {
+	if got := cache.current(ctx); got != tools.WrapupSoft {
 		t.Errorf("after the TTL = %s", got)
 	}
 
 	st.set(tools.WrapupHard)
 	cache.invalidate()
-	if got := cache.level(ctx); got != tools.WrapupHard {
+	if got := cache.current(ctx); got != tools.WrapupHard {
 		t.Errorf("after invalidate = %s", got)
 	}
 	reads := st.readCount()
 	explorationID = 2
-	cache.level(ctx)
+	cache.current(ctx)
 	if st.readCount() != reads+1 {
 		t.Error("switching engagement did not refetch")
 	}
 	explorationID = 0
-	if got := cache.level(ctx); got != tools.WrapupNone {
+	if got := cache.current(ctx); got != tools.WrapupNone {
 		t.Errorf("without an engagement = %s", got)
 	}
 }
@@ -160,7 +174,7 @@ func TestRequestWrapupShowsItsOwnNotice(t *testing.T) {
 		st.set(tools.WrapupSoft)
 		return tools.Result{Content: "{}"}, nil
 	}}, nil, cache)
-	cache.level(context.Background())
+	cache.current(context.Background())
 	res, err := h(context.Background(), mcp.CallToolRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -189,5 +203,39 @@ func TestServerAppendsNoticeOverMCP(t *testing.T) {
 	}
 	if got := resultTexts(t, res); len(got) != 2 || got[1] != tools.WrapupNotice(tools.WrapupHard) {
 		t.Errorf("tools/call at hard = %q", got)
+	}
+}
+
+func TestWrapupCacheDoesNotCacheReadErrors(t *testing.T) {
+	t.Parallel()
+	st := &wrapupStore{level: tools.WrapupSoft}
+	cache := newWrapupCache(st, func() int64 { return 1 })
+	clock := time.Now()
+	cache.now = func() time.Time { return clock }
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := cache.current(canceled); got != tools.WrapupSoft {
+		t.Fatalf("a canceled request read %s, want the stored level", got)
+	}
+
+	st.fail(errors.New("db down"))
+	clock = clock.Add(wrapupTTL)
+	if got := cache.current(context.Background()); got != tools.WrapupSoft {
+		t.Errorf("a failed read = %s, want the last level kept", got)
+	}
+	reads := st.readCount()
+	cache.current(context.Background())
+	if st.readCount() != reads+1 {
+		t.Error("a failed read was cached")
+	}
+
+	fresh := newWrapupCache(st, func() int64 { return 1 })
+	if got := fresh.current(context.Background()); got != tools.WrapupNone {
+		t.Errorf("a failed first read = %s, want none", got)
+	}
+	st.fail(nil)
+	if got := fresh.current(context.Background()); got != tools.WrapupSoft {
+		t.Errorf("after the database recovers = %s", got)
 	}
 }
