@@ -71,8 +71,8 @@ type WrapupSignal struct {
 
 // WrapupRow is one window's stored state. ExpiresAt ends it without a
 // clear: resets_at or WrapupStaleAfter after the last signal for an
-// automatic window, AgentWrapupTTL for an agent's request, never for an
-// operator's.
+// automatic window, AgentWrapupTTL for an agent's request, and for an
+// operator's request its resets_at, or never without one.
 type WrapupRow struct {
 	ID              int64      `json:"-"`
 	Window          string     `json:"window"`
@@ -346,7 +346,7 @@ func wrapupExpiry(sig WrapupSignal, now time.Time) *time.Time {
 	switch {
 	case sig.Window == WindowManual && sig.ByAgent:
 		at = now.Add(AgentWrapupTTL)
-	case sig.Window == WindowManual:
+	case sig.Window == WindowManual && sig.ResetsAt == nil:
 		return nil
 	case sig.ResetsAt != nil:
 		at = *sig.ResetsAt
