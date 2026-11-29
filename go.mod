@@ -5,7 +5,7 @@ go 1.26.11
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/lqqyt2423/go-mitmproxy v1.9.5
+	github.com/lqqyt2423/go-mitmproxy v1.9.6-0.20261129040222-c58f1cc93aea
 	github.com/mark3labs/mcp-go v1.6.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0

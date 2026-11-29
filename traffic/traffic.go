@@ -269,10 +269,16 @@ type Traffic struct {
 	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
 	seq   atomic.Int64
 	proxy *mproxy.Proxy
+	// ln is the proxy listener Open binds. Start serves on it, and Close closes it
+	// for a proxy that was never started.
+	ln net.Listener
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
 	fts bool
+	// ftsq writes the full-text index off the request path (fts_queue.go). Nil
+	// when fts is off, and on a zero value, where recording indexes inline.
+	ftsq *ftsQueue
 	// reaping tracks background reclamation of legacy trees and index space, so
 	// shutdown and tests can wait for it instead of racing it.
 	reaping sync.WaitGroup
@@ -353,19 +359,23 @@ func isLoopbackHost(host string) bool {
 // SetProxyAuth gives it credentials to require.
 func Open(dir, addr string) (*Traffic, error) {
 	addr = ListenAddr(addr)
-	// go-mitmproxy binds its own listener from Options.Addr inside Start and
-	// never exposes it, so the address is bound once here: an address another
+	// The proxy listener is bound here and handed to Start, so an address another
 	// process holds fails Open instead of a Start running in the background, and
-	// a port of 0 is resolved, otherwise ProxyAddr would hand plugins and replay
-	// a URL ending in ":0".
+	// a port of 0 resolves to the port actually served, otherwise ProxyAddr would
+	// hand plugins and replay a URL ending in ":0".
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
+	opened := false
+	defer func() {
+		if !opened {
+			ln.Close()
+		}
+	}()
 	if host, port, err := net.SplitHostPort(addr); err == nil && port == "0" {
 		addr = net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	}
-	ln.Close()
 	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -393,10 +403,14 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
+	t := &Traffic{dir: dir, addr: addr, ln: ln, db: db, closed: make(chan struct{}), snaps: newSnapTable()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if t.fts {
+		t.ftsq = newFTSQueue(t)
+		t.ftsq.resume()
 	}
 
 	p, err := mproxy.NewProxy(&mproxy.Options{
@@ -436,6 +450,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	t.proxy = p
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
 	slog.Info("traffic store opened", "dir", dir)
+	opened = true
 	return t, nil
 }
 
@@ -497,6 +512,9 @@ func (t *Traffic) initIndex() error {
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		slog.Warn("full-text index unavailable; body search will be disabled", "err", err)
 		return nil
+	}
+	if _, err := conn.ExecContext(ctx, ftsPendingSchema); err != nil {
+		return err
 	}
 	t.fts = true
 	return nil
@@ -680,7 +698,7 @@ func (t *Traffic) CACertPath() string {
 }
 
 // Start runs the proxy (blocking); run in a goroutine.
-func (t *Traffic) Start() error { return t.proxy.Start() }
+func (t *Traffic) Start() error { return t.proxy.Serve(t.ln) }
 
 // Shutdown stops the proxy listener gracefully, waiting for in-flight
 // connections to drain within the given context's deadline.
@@ -709,8 +727,14 @@ func (t *Traffic) Close() error {
 	if tsrv != nil {
 		_ = tsrv.Close()
 	}
+	if t.ln != nil {
+		_ = t.ln.Close()
+	}
 	t.reaping.Wait()
 	t.sweeping.Wait()
+	if t.ftsq != nil {
+		t.ftsq.close()
+	}
 	return t.db.Close()
 }
 
@@ -834,10 +858,16 @@ const unavailableMarker = "[original request unavailable]\n"
 
 // recordViews writes one exchange from explicit views, with its rewrite trace,
 // in one transaction: the exchange row, its bodies, blob references, the trace
-// and the full-text index of the views only. A failure rolls everything back,
-// so there is never a rewritten exchange without its trace. Without trace
-// lines this is exactly what record always wrote.
+// and the full-text text of the views only, which waits in ex_fts_pending for
+// the background indexer (fts_queue.go). A failure rolls everything back, so
+// there is never a rewritten exchange without its trace.
 func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
+	if job := t.writeViews(rq, rs, lines); job != nil {
+		t.ftsq.add(*job)
+	}
+}
+
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) *ftsJob {
 	// Decode before taking the write lock so concurrent records don't wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
 	respIdx, respDecoded := indexBody(rs.header, rs.body)
@@ -885,7 +915,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	tx, err := t.db.Begin()
 	if err != nil {
 		fail("beginning transaction", err)
-		return
+		return nil
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
@@ -893,7 +923,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 	// exchange it replaces must not stay attached to this one.
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		fail("clearing rewrite trace", err)
-		return
+		return nil
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
@@ -903,19 +933,19 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		len(rq.body), len(rs.body))
 	if err != nil {
 		fail("writing index", err)
-		return
+		return nil
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
 		fail("fetching rowid", err)
-		return
+		return nil
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		fail("writing body", err)
-		return
+		return nil
 	}
 
 	for _, h := range []string{reqB.hash, respB.hash} {
@@ -924,7 +954,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
 			fail("registering blob reference", err)
-			return
+			return nil
 		}
 	}
 
@@ -932,28 +962,36 @@ VALUES(?,?,?,?,?,?,?)`,
 		var re *recordError
 		errors.As(err, &re)
 		fail(re.step, re.err)
-		return
+		return nil
 	}
 
+	var job *ftsJob
 	if t.fts {
 		// The index is fed from memory, so a body that spilled to _blobs is still
 		// fully searchable even though only its preview is stored inline. Only the
 		// recorded views are indexed, never a value a rule wrote.
 		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
-		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
+		if t.ftsq != nil {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
+				fail("queueing full-text index", err)
+				return nil
+			}
+			job = &ftsJob{rowid: rowid, id: id}
+		} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
 			fail("writing full-text index", err)
-			return
+			return nil
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		fail("committing", err)
-		return
+		return nil
 	}
 	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
 	if fn := t.onExchange.Load(); fn != nil && host != "" {
 		(*fn)(host)
 	}
+	return job
 }
 
 // redactedURL is u for logs: scheme, host, the templated path and the query
@@ -1361,6 +1399,18 @@ func (t *Traffic) ftsFilter(term string) (cond string, arg any, ok bool) {
 	return `rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ?)`, ftsQuote(term), true
 }
 
+// bodyFilter is ftsFilter for searches that only match captured text. It first
+// waits for the indexer, so an exchange recorded just before the search is
+// found. The broad search box skips the wait: it also matches metadata, and a
+// crawl's backlog should not stall the traffic list.
+func (t *Traffic) bodyFilter(term string) (cond string, arg any, ok bool) {
+	cond, arg, ok = t.ftsFilter(term)
+	if ok && t.ftsq != nil {
+		t.ftsq.wait()
+	}
+	return cond, arg, ok
+}
+
 // ftsQuote wraps a term as an FTS5 string literal so that punctuation and query
 // operators inside it (quotes, AND/OR/NEAR, *, ^) are matched literally instead
 // of being parsed as query syntax.
@@ -1486,7 +1536,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	// term too short for the trigram tokenizer cannot be served and is skipped
 	// rather than guessed at — the UI hints at the three-character minimum.
 	if b := strings.TrimSpace(f.Body); b != "" {
-		if cond, arg, ok := t.ftsFilter(b); ok {
+		if cond, arg, ok := t.bodyFilter(b); ok {
 			add(cond, arg)
 		}
 	}
@@ -1631,42 +1681,78 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	like := "%" + host + "%"
+	n, _, err := t.DeleteHostExcept(host, nil)
+	return n, err
+}
+
+// DeleteHostExcept is DeleteHost that leaves the exchanges in keep in place,
+// along with the on-disk tree of any host where a kept exchange is itself a
+// legacy one. kept counts the matching exchanges it left.
+//
+// keep is read before the delete, and binding a finding doesn't take wmu, so a
+// bind that lands in between can still point at an exchange this removes.
+func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept int64, err error) {
+	where, args := `host LIKE ?`, []any{"%" + host + "%"}
+	treeWhere, treeArgs := where, args
+	if len(keep) > 0 {
+		// One JSON parameter instead of one per id, so a large evidence set
+		// doesn't run into SQLite's variable limit.
+		raw, err := json.Marshal(keep)
+		if err != nil {
+			return 0, 0, err
+		}
+		ids := string(raw)
+		where += ` AND id NOT IN (SELECT value FROM json_each(?))`
+		treeWhere = where + ` AND host NOT IN (SELECT host FROM exchanges WHERE path<>'' AND id IN (SELECT value FROM json_each(?)))`
+		args = []any{args[0], ids}
+		treeArgs = []any{args[0], ids, ids}
+	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if len(keep) > 0 {
+		var matched int64
+		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE host LIKE ?`, args[0]).Scan(&matched); err != nil {
+			return 0, 0, err
+		}
+		var unkept int64
+		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE `+where, args...).Scan(&unkept); err != nil {
+			return 0, 0, err
+		}
+		kept = matched - unkept
+	}
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
-	legacy, err := t.hostTrees(`host LIKE ?`, like)
+	legacy, err := t.hostTrees(treeWhere, treeArgs...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	tx, err := t.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	n, err := t.deleteWhere(tx, `host LIKE ?`, like)
+	n, err := t.deleteWhere(tx, where, args...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, and before gcBlobs so reference collection sees the correct live
 	// set — a staged tree is invisible to it.
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
 		if err := t.gcBlobs(); err != nil {
-			return n, err
+			return n, kept, err
 		}
 	}
-	return n, nil
+	return n, kept, nil
 }
 
 // DeleteAll removes every recorded exchange — the page's clear-everything
@@ -1780,13 +1866,17 @@ func (t *Traffic) compactIndex() error {
 }
 
 // deleteWhere removes every trace of the exchanges matching the condition:
-// full-text index rows, bodies, blob references, and finally the index rows.
+// full-text index rows (indexed and pending), bodies, blob references, and finally the index rows.
 // Order matters — each sub-select reads exchanges, so that table is emptied last.
 func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, error) {
 	if t.fts {
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
+		}
+		// Text still waiting for the indexer holds the full request and response.
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("delete pending full-text entries: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
@@ -2545,7 +2635,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		args = append(args, "%"+contains+"%", "%"+contains+"%")
 	}
 	if b := strings.TrimSpace(bodyContains); b != "" {
-		cond, arg, ok := t.ftsFilter(b)
+		cond, arg, ok := t.bodyFilter(b)
 		if !ok {
 			if !t.fts {
 				return nil, fmt.Errorf("the current instance has no full-text index; body search is unavailable")
