@@ -143,3 +143,31 @@ func TestRunnerWithoutShellAllowsOnlyArtexTools(t *testing.T) {
 		t.Errorf("scope endpoint without a shell = %d", rec.Code)
 	}
 }
+
+func TestRunnerLoadsNoSettingsSourceButItsOwn(t *testing.T) {
+	for _, userConfig := range []bool{false, true} {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "args")
+		bin := writeFakeClaude(t, `for a in "$@"; do printf '[%s]\n' "$a"; done > '`+out+`'; env > '`+out+`.env'; cat >/dev/null`+"\n")
+		r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
+		r.SetUserConfig(userConfig)
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
+		conv, err := a.chat.Create(CreateConversationRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { b, _ := os.ReadFile(out + ".env"); return len(b) > 0 })
+		r.StopAll(context.Background())
+		args, _ := os.ReadFile(out)
+		env, _ := os.ReadFile(out + ".env")
+		isolated := strings.Contains(string(args), "[--setting-sources]\n[]\n") && strings.Contains(string(args), "[--disable-slash-commands]") &&
+			strings.Contains(string(env), "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
+		user := strings.Contains(string(args), "[--setting-sources]\n[user]\n") && !strings.Contains(string(env), "CLAUDE_CODE_DISABLE_CLAUDE_MDS")
+		if userConfig && !user || !userConfig && !isolated {
+			t.Errorf("userConfig=%v: args %s", userConfig, args)
+		}
+	}
+}

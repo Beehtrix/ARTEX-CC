@@ -62,6 +62,7 @@ type Runner struct {
 	wrapup    *runnerWrapup
 
 	shell          ShellConfig
+	userConfig     bool
 	shellExe       string
 	dropScript     string
 	scopeToken     string
@@ -455,6 +456,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--allowedTools", "mcp__artex__*",
 	}
 	args = append(args, r.shellArgs()...)
+	args = append(args, r.configArgs()...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -464,7 +466,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if conv.SessionID != "" {
 		args = append(args, "--resume", conv.SessionID)
 	}
-	env := r.shellEnv()
+	env := append(r.shellEnv(), r.configEnv()...)
 	if settings.SubagentModel != "" {
 		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL="+settings.SubagentModel)
 	}
