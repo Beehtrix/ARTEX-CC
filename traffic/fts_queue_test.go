@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 )
 
 func recordScript(tr *Traffic, path string, body []byte) {
@@ -99,5 +100,59 @@ func TestPendingIndexSurvivesRestart(t *testing.T) {
 	got, err := tr.query("", "", "restart-marker-77", 0, 10)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("body search after restart = %d results, %v; want 1", len(got), err)
+	}
+}
+
+// Deleting traffic also drops text still waiting for the indexer, so captured
+// requests do not outlive the purge in ex_fts_pending.
+func TestDeleteClearsPendingIndexText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		del  func(*Traffic) error
+	}{
+		{"host", func(tr *Traffic) error { _, err := tr.DeleteHost("app.example.com"); return err }},
+		{"all", func(tr *Traffic) error { _, _, err := tr.DeleteAll(); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := openTestTraffic(t)
+			if tr.ftsq == nil {
+				t.Skip("no full-text index in this build")
+			}
+			tr.ftsq.close() // keep entries pending
+			recordScript(tr, "/login", []byte("password=hunter2-pending"))
+			var pending int
+			if err := tr.db.QueryRow(`SELECT count(*) FROM ex_fts_pending`).Scan(&pending); err != nil || pending != 1 {
+				t.Fatalf("pending before delete = %d, %v; want 1", pending, err)
+			}
+			if err := tc.del(tr); err != nil {
+				t.Fatal(err)
+			}
+			if err := tr.db.QueryRow(`SELECT count(*) FROM ex_fts_pending`).Scan(&pending); err != nil || pending != 0 {
+				t.Fatalf("pending after delete = %d, %v; want 0", pending, err)
+			}
+		})
+	}
+}
+
+// The broad search box does not wait for an indexing backlog; it still matches
+// metadata at once.
+func TestBroadSearchDoesNotWaitForIndexer(t *testing.T) {
+	tr := openTestTraffic(t)
+	if tr.ftsq == nil {
+		t.Skip("no full-text index in this build")
+	}
+	recordScript(tr, "/static/app.js", []byte("var a=1;"))
+	tr.ftsq.wait()
+	tr.ftsq.mu.Lock()
+	tr.ftsq.queued++ // a job the worker never finishes
+	tr.ftsq.mu.Unlock()
+
+	start := time.Now()
+	rows, _, err := tr.Page(PageQuery{Query: "app.example.com", RespMin: -1, RespMax: -1}, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("broad search = %d rows, %v; want 1", len(rows), err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("broad search waited %v for the indexer", d)
 	}
 }

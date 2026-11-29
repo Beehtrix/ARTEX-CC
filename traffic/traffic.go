@@ -1385,10 +1385,19 @@ func (t *Traffic) ftsFilter(term string) (cond string, arg any, ok bool) {
 	if !t.fts || utf8.RuneCountInString(term) < minTrigram {
 		return "", nil, false
 	}
-	if t.ftsq != nil {
+	return `rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ?)`, ftsQuote(term), true
+}
+
+// bodyFilter is ftsFilter for searches that only match captured text. It first
+// waits for the indexer, so an exchange recorded just before the search is
+// found. The broad search box skips the wait: it also matches metadata, and a
+// crawl's backlog should not stall the traffic list.
+func (t *Traffic) bodyFilter(term string) (cond string, arg any, ok bool) {
+	cond, arg, ok = t.ftsFilter(term)
+	if ok && t.ftsq != nil {
 		t.ftsq.wait()
 	}
-	return `rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ?)`, ftsQuote(term), true
+	return cond, arg, ok
 }
 
 // ftsQuote wraps a term as an FTS5 string literal so that punctuation and query
@@ -1516,7 +1525,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	// term too short for the trigram tokenizer cannot be served and is skipped
 	// rather than guessed at — the UI hints at the three-character minimum.
 	if b := strings.TrimSpace(f.Body); b != "" {
-		if cond, arg, ok := t.ftsFilter(b); ok {
+		if cond, arg, ok := t.bodyFilter(b); ok {
 			add(cond, arg)
 		}
 	}
@@ -1810,13 +1819,17 @@ func (t *Traffic) compactIndex() error {
 }
 
 // deleteWhere removes every trace of the exchanges matching the condition:
-// full-text index rows, bodies, blob references, and finally the index rows.
+// full-text index rows (indexed and pending), bodies, blob references, and finally the index rows.
 // Order matters — each sub-select reads exchanges, so that table is emptied last.
 func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, error) {
 	if t.fts {
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
+		}
+		// Text still waiting for the indexer holds the full request and response.
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("delete pending full-text entries: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
@@ -2575,7 +2588,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		args = append(args, "%"+contains+"%", "%"+contains+"%")
 	}
 	if b := strings.TrimSpace(bodyContains); b != "" {
-		cond, arg, ok := t.ftsFilter(b)
+		cond, arg, ok := t.bodyFilter(b)
 		if !ok {
 			if !t.fts {
 				return nil, fmt.Errorf("the current instance has no full-text index; body search is unavailable")

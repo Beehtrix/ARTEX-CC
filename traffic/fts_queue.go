@@ -27,8 +27,8 @@ type ftsJob struct {
 // ftsQueue writes the full-text index on one background goroutine. Trigram
 // indexing is almost all of the cost of recording a large text body, and the
 // proxy records before it replies, so inline indexing held the client for it.
-// The text waits in ex_fts_pending, so jobs are only (rowid, id). ftsFilter
-// calls wait, so a search still sees every exchange recorded before it.
+// The text waits in ex_fts_pending, so jobs are only (rowid, id). bodyFilter
+// calls wait, so a body search still sees every exchange recorded before it.
 type ftsQueue struct {
 	t      *Traffic
 	mu     sync.Mutex
@@ -54,14 +54,19 @@ func (q *ftsQueue) resume() {
 		slog.Error("failed to read pending full-text entries", "err", err)
 		return
 	}
+	defer rows.Close()
 	var jobs []ftsJob
 	for rows.Next() {
 		var j ftsJob
-		if err := rows.Scan(&j.rowid, &j.id); err == nil {
-			jobs = append(jobs, j)
+		if err := rows.Scan(&j.rowid, &j.id); err != nil {
+			slog.Error("failed to read pending full-text entry", "err", err)
+			continue
 		}
+		jobs = append(jobs, j)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		slog.Error("failed to read pending full-text entries", "err", err)
+	}
 	if len(jobs) > 0 {
 		slog.Info("indexing exchanges left unindexed by the last run", "count", len(jobs))
 	}
