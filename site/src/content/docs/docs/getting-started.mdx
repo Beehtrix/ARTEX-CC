@@ -122,7 +122,7 @@ Open the **First login** link, which fills in the setup token, and choose a pass
 
 Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (for example `ARTEX_WEB_PORT=19400 docker compose up`); the banner shows the ports you chose.
 
-The recording proxy listens on `localhost:8788` (or the `ARTEX_PROXY_PORT` you chose). Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`. To set your own, add `ARTEX_PROXY_AUTH` to the `artex` service's environment (see [Docker overrides](/docs/configuration/#docker-overrides)). Tools inside the container use `http://127.0.0.1:8788` without credentials.
+The recording proxy listens on `localhost:8788` (or the `ARTEX_PROXY_PORT` you chose). Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`. To choose your own, start with `ARTEX_PROXY_AUTH=user:password docker compose up -d` (see [Docker overrides](/docs/configuration/#docker-overrides)). Tools inside the container use `http://127.0.0.1:8788` without credentials.
 
 To intercept HTTPS from the host, trust the proxy CA the container generated, after copying it out of the volume:
 

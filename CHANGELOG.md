@@ -24,6 +24,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `serve --web` prints a short banner at every start with the URL to open, how to log in (the setup token and a `/setup#token=...` link that fills it in while no password is set), the MCP endpoint and where its bearer is, and the proxy address and where its credentials are. The setup page reads the token from that link.
 - `artex-cc web-info --data DIR` prints the same banner from the data directory, for a server already running, for example `docker compose exec artex artex-cc web-info --data /app/data`. The Docker image puts `artex-cc` on `PATH`.
 
+### Changed
+- `docker-compose.yml` also passes `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY` and `ARTEX_AGENT_SCOPE_AUTO_APPROVE` from the shell into the container, so `ARTEX_PROXY_AUTH=user:password docker compose up` works without an override file. Unset or empty, each keeps its default.
+- When `ARTEX_PROXY_AUTH` differs from `proxy-auth` in the data directory, the banner and `web-info` say the proxy credentials come from `ARTEX_PROXY_AUTH` instead of pointing at the stale file.
+
 ## [0.7.2] - 2026-11-28
 
 ### Upgrade notes

@@ -114,14 +114,22 @@ The Docker image also reads these on startup:
 
 ### Docker overrides
 
-`docker-compose.yml` passes only `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN` and the two public addresses into the `artex` container, so other variables set in your shell, such as `ARTEX_PROXY_AUTH`, `ARTEX_CREDENTIAL_KEY` or `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, do not reach it. Add them in a `docker-compose.override.yml` next to `docker-compose.yml`, which `docker compose` reads automatically:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY` and `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default. For example:
+
+```sh
+ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
+```
+
+Keep a credential key somewhere durable and pass the same one on every start, or the stored credentials cannot be decrypted. `ARTEX_PROXY` must stay on a non-loopback address such as `0.0.0.0:8788`, or the published port cannot reach the proxy. Compose reads these values when it creates the container, so after changing one run `docker compose up -d` again rather than `docker compose restart`.
+
+Other variables, such as `ARTEX_INTENT_LEASE`, `ARTEX_REQUIRE_IDENTITY` or `ARTEX_WRAPUP`, do not reach the container. Add them in a `docker-compose.override.yml` next to `docker-compose.yml`, which `docker compose` reads automatically:
 
 ```yaml
 services:
   artex:
     environment:
-      ARTEX_PROXY_AUTH: ${ARTEX_PROXY_AUTH}
-      ARTEX_CREDENTIAL_KEY: ${ARTEX_CREDENTIAL_KEY}
+      ARTEX_REQUIRE_IDENTITY: "1"
+      ARTEX_WRAPUP: "off"
 ```
 
 The same file can change the PostgreSQL service, for example `command: ["postgres"]` to bring back its checkpoint log lines.
