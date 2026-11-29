@@ -1,3 +1,5 @@
+name: artex-cc
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -17,6 +19,7 @@ services:
     restart: unless-stopped
 
   artex:
+    image: artex-cc:local
     build: .
     depends_on:
       postgres:
