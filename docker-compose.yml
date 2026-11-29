@@ -39,6 +39,12 @@ services:
       ARTEX_PROXY: ${ARTEX_PROXY:-}
       ARTEX_CREDENTIAL_KEY: ${ARTEX_CREDENTIAL_KEY:-}
       ARTEX_AGENT_SCOPE_AUTO_APPROVE: ${ARTEX_AGENT_SCOPE_AUTO_APPROVE:-}
+      # Chat agents' shell (auto, on, off), how long an Intercept ask waits,
+      # and whether chat loads your own Claude Code config. Empty keeps the
+      # defaults: shell on as an unprivileged user, 5m, off.
+      ARTEX_CHAT_SHELL: ${ARTEX_CHAT_SHELL:-}
+      ARTEX_APPROVAL_TIMEOUT: ${ARTEX_APPROVAL_TIMEOUT:-}
+      ARTEX_CHAT_USER_CONFIG: ${ARTEX_CHAT_USER_CONFIG:-}
     ports:
       - "127.0.0.1:${ARTEX_WEB_PORT:-9400}:9400"
       - "127.0.0.1:${ARTEX_PROXY_PORT:-8788}:8788"
