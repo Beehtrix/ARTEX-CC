@@ -14,6 +14,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc health` | Check PostgreSQL, the schema and optionally the traffic database |
 | `artex-cc tools` | List the MCP tool catalog, marking the proxy-only tools (`--json` for machine output) |
 | `artex-cc identity` | Issue, rotate or inspect `X-Artex-Identity` tokens for HTTP clients (see [MCP clients](/docs/mcp-clients/#separate-claim-holders)) |
+| `artex-cc web-info` | Print the web UI URL, how to log in (the setup token while no password is set) and where the MCP bearer and proxy credentials are, read from `--data` |
 | `artex-cc completion` | Print a shell completion script (`bash`, `zsh`, `fish`) |
 | `artex-cc version` | Print the version (`--json` for build details) |
 
@@ -106,6 +107,10 @@ The Docker image also reads these on startup:
 | `ARTEX_GOAL` | Goal for the engagement created on first run | `Pentest engagement` |
 | `ARTEX_PROXY` | Recording proxy listen address | `0.0.0.0:8788` |
 | `ARTEX_PROXY_AUTH` | Proxy credentials for clients outside the container, generated into `/app/data/proxy-auth` when unset | generated |
+| `ARTEX_PUBLIC_URL` | Web UI URL the startup banner and `web-info` show | `http://localhost:9400` |
+| `ARTEX_PUBLIC_PROXY` | Proxy address the startup banner and `web-info` show | `localhost:8788` |
+
+`docker-compose.yml` also reads `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, the host ports it publishes on `127.0.0.1` (defaults `9400` and `8788`), and sets the two variables above to match.
 
 ## Data directory
 

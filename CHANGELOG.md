@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Upgrade notes
 - Migration 0014 adds the `engagement_wrapup` table, one row of wrap-up state per engagement and window. It rewrites no rows.
 - Upgrade every `serve` that shares the database. An older `serve` neither appends the wrap-up notice nor refuses new work at `hard`, so its agents keep working through a wrap-up.
+- `serve --web` now keeps the web UI setup token in `setup-token.json` in the data directory (owner-only) until a password is set, so a restart prints the same token instead of a new one. The file is deleted once the password is set.
+- The Docker compose file starts PostgreSQL with `log_checkpoints=off` and publishes the host ports from `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (still `127.0.0.1:9400` and `127.0.0.1:8788` by default). Rebuild the image (`docker compose up --build`) to get the banner and `web-info`.
+- The Docker first run no longer prints `artex-cc init`'s host stdio setup snippets; the startup banner replaces them.
 
 ### Added
 - The web UI shows a toast when intent claims are released early: a chat conversation's `claude` process exits, the conversation becomes limited or stuck, or an MCP session ends in any `serve` process on the same database. The toast names the holder, the number of claims and why, and links to the conversation or the graph. The server sends these as a new `claims_released` SSE event (`holder`, `count`, `reason`, `conversation_id`), and releases in another process, by a session end or another web server's runner, reach the web server through the existing change notifications.
@@ -17,6 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `request_wrapup {reason, level}` lets an agent start a wrap-up, which lasts two hours unless cleared and never lowers one someone else set. `clear_wrapup` ends only what agents requested and is refused while the operator or an automatic source has the engagement wrapping up.
 - `ARTEX_WRAPUP=off` ignores automatic wrap-up signals; manual requests still work. It is read per process. Wrap-up is on by default and inert until something sets it. Automatic signal sources follow in later releases; their state ends at its `resets_at`, or 30 minutes after the last signal without one.
 - The eval runner's scenarios take a `wrapup` block that sets a manual wrap-up partway through a run, and the scorecard reports how each instance followed the checklist. `scenarios/vulnapp-wrapup.yml` uses it.
+- `serve --web` prints a short banner at every start with the URL to open, how to log in (the setup token and a `/setup#token=...` link that fills it in while no password is set), the MCP endpoint and where its bearer is, and the proxy address and where its credentials are. The setup page reads the token from that link.
+- `artex-cc web-info --data DIR` prints the same banner from the data directory, for a server already running, for example `docker compose exec artex artex-cc web-info --data /app/data`. The Docker image puts `artex-cc` on `PATH`.
 
 ## [0.7.2] - 2026-11-28
 

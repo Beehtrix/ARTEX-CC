@@ -88,7 +88,15 @@ ARTEX + Claude Opus 5.5 against [Forest](https://app.hackthebox.com/machines/For
 brew install --cask sresarehumantoo/tap/artex-cc
 ```
 
-Docker Compose, pre-built binaries and `go install` are covered in [Getting started](https://artex-cc.com/docs/getting-started/).
+Or run everything, web UI included, with Docker from a checkout:
+
+```sh
+docker compose up
+```
+
+The `artex` container prints the URL to open (`http://localhost:9400`) and a one-time setup token for the first login. If the containers were already running, print it again with `docker compose exec artex artex-cc web-info --data /app/data`.
+
+Pre-built binaries, `go install` and more Docker options are covered in [Getting started](https://artex-cc.com/docs/getting-started/).
 
 ## Quick start
 
