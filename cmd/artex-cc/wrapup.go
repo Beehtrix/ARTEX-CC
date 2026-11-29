@@ -21,6 +21,10 @@ import (
 
 const wrapupSignalTimeout = 10 * time.Second
 
+// maxResetsAhead bounds --resets-at, so a unit mistake such as
+// milliseconds cannot keep a wrap-up alive for years.
+const maxResetsAhead = 31 * 24 * time.Hour
+
 func cmdWrapup(args []string) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	os.Exit(runWrapup(args, os.Getenv, os.Stderr))
@@ -63,7 +67,7 @@ type signalRequest struct {
 
 var signalWindows = []string{tools.WindowFiveHour, tools.WindowSevenDay, tools.WindowSpend, tools.WindowBudget}
 
-func parseSignalArgs(args []string, stderr io.Writer) (signalRequest, int, bool) {
+func parseSignalArgs(args []string, now time.Time, stderr io.Writer) (signalRequest, int, bool) {
 	fs := flag.NewFlagSet("wrapup signal", flag.ContinueOnError)
 	var req signalRequest
 	fs.StringVar(&req.pg, "pg", "", "PostgreSQL connection string (or ARTEX_PG env)")
@@ -72,9 +76,9 @@ func parseSignalArgs(args []string, stderr io.Writer) (signalRequest, int, bool)
 	fs.StringVar(&req.level, "level", "", "level to set: none, soft or hard (default: from the utilization)")
 	utilFlag := fs.String("utilization", "", "fraction of the window used, from 0 to 1")
 	pctFlag := fs.String("used-percentage", "", "percentage of the window used, from 0 to 100 (above 100 counts as 100)")
-	resetsFlag := fs.String("resets-at", "", "when the window resets: Unix epoch seconds or RFC 3339")
-	fs.StringVar(&req.reason, "reason", "", "reason agents see (default names the window and level; keep it stable)")
-	fs.StringVar(&req.source, "source", "cli", "what sent the signal, shown with the state")
+	resetsFlag := fs.String("resets-at", "", "when the window resets: Unix epoch seconds or RFC 3339, at most 31 days ahead; a past time counts as none")
+	fs.StringVar(&req.reason, "reason", "", "reason agents see, up to 500 characters (default names the window and level; keep it stable)")
+	fs.StringVar(&req.source, "source", "cli", "what sent the signal, shown with the state, up to 100 characters")
 	if code, ok := parseFlags(fs, args, stderr); !ok {
 		return req, code, false
 	}
@@ -96,13 +100,13 @@ func parseSignalArgs(args []string, stderr io.Writer) (signalRequest, int, bool)
 		return fail("pass --utilization or --used-percentage, not both")
 	case *utilFlag != "":
 		u, err := strconv.ParseFloat(*utilFlag, 64)
-		if err != nil || math.IsNaN(u) || u < 0 || u > 1 {
+		if err != nil || math.IsNaN(u) || math.IsInf(u, 0) || u < 0 || u > 1 {
 			return fail("--utilization must be a fraction from 0 to 1, got %q", *utilFlag)
 		}
 		req.utilization = &u
 	case *pctFlag != "":
 		p, err := strconv.ParseFloat(*pctFlag, 64)
-		if err != nil || math.IsNaN(p) || p < 0 {
+		if err != nil || math.IsNaN(p) || math.IsInf(p, 0) || p < 0 {
 			return fail("--used-percentage must be a number from 0 to 100, got %q", *pctFlag)
 		}
 		u := min(p, 100) / 100
@@ -116,7 +120,12 @@ func parseSignalArgs(args []string, stderr io.Writer) (signalRequest, int, bool)
 		if err != nil {
 			return fail("%v", err)
 		}
-		req.resetsAt = &at
+		if at.After(now.Add(maxResetsAhead)) {
+			return fail("--resets-at %s is more than 31 days ahead", at.Format(time.RFC3339))
+		}
+		if at.After(now) {
+			req.resetsAt = &at
+		}
 	}
 	return req, 0, true
 }
@@ -157,7 +166,7 @@ func (r signalRequest) signal(th tools.WrapupThresholds) tools.WrapupSignal {
 }
 
 func wrapupSignal(args []string, getenv func(string) string, stderr io.Writer) int {
-	req, code, ok := parseSignalArgs(args, stderr)
+	req, code, ok := parseSignalArgs(args, time.Now(), stderr)
 	if !ok {
 		return code
 	}
@@ -175,6 +184,11 @@ func wrapupSignal(args []string, getenv func(string) string, stderr io.Writer) i
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+	}
+	sig := req.signal(th)
+	if err := sig.Validate(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
 	}
 	dsn := req.pg
 	if dsn == "" {
@@ -196,17 +210,17 @@ func wrapupSignal(args []string, getenv func(string) string, stderr io.Writer) i
 
 	ctx, cancel := context.WithTimeout(context.Background(), wrapupSignalTimeout)
 	defer cancel()
-	s, err := store.Open(ctx, dsn)
+	s, err := store.OpenExisting(ctx, dsn)
+	if errors.Is(err, store.ErrSchemaMismatch) {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "failed to open store: %v\n", err)
 		return 1
 	}
 	defer s.Close()
-	if _, err := tools.SignalWrapup(ctx, s, eng.ExplorationID, req.signal(th)); err != nil {
-		if errors.Is(err, tools.ErrInvalidWrapup) {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
+	if _, err := tools.SignalWrapup(ctx, s, eng.ExplorationID, sig); err != nil {
 		fmt.Fprintf(stderr, "wrap-up signal failed: %v\n", err)
 		return 1
 	}
