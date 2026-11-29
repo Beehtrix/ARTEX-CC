@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { toast } from 'sonner'
-import { FALLBACK_MODELS, getLLMSettings, getLLMStatus, updateLLMSettings, llmSettingsKey, llmStatusKey } from '../lib/api/llm'
+import {
+  FALLBACK_MODELS,
+  getLLMSettings,
+  getLLMStatus,
+  resetWrapupSettings,
+  updateLLMSettings,
+  llmSettingsKey,
+  llmStatusKey,
+} from '../lib/api/llm'
 import type { LLMSettings } from '../lib/api/llm'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -13,6 +21,8 @@ import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group'
 import { Slider } from '../components/ui/slider'
 import { Textarea } from '../components/ui/textarea'
 import { Label } from '../components/ui/label'
+import { Input } from '../components/ui/input'
+import { Switch } from '../components/ui/switch'
 
 const THINKING_LEVELS = ['default', 'off', 'low', 'medium', 'high']
 
@@ -92,6 +102,15 @@ export default function LlmTab() {
       toast.success('LLM settings saved')
     },
     onError: (err: Error) => toast.error(`Failed to save: ${err.message}`),
+  })
+
+  const resetWrapup = useMutation({
+    mutationFn: (current: LLMSettings) => resetWrapupSettings(current),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: llmSettingsKey })
+      toast.success('Wrap-up settings follow the environment again')
+    },
+    onError: (err: Error) => toast.error(`Failed to reset: ${err.message}`),
   })
 
   if (!draft || !settings) {
@@ -243,6 +262,91 @@ export default function LlmTab() {
 
       <Card>
         <CardHeader>
+          <CardTitle>Wrap-up</CardTitle>
+          <CardDescription>
+            When the runner sets wrap-up from Claude usage limits or spend, and how it winds conversations down.
+            Fields you have not saved follow the ARTEX_WRAPUP_* environment defaults.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+            <SliderField
+              label="Five-hour soft (%)"
+              value={Math.round(draft.wrapup_soft * 100)}
+              min={1}
+              max={100}
+              onChange={v => patch({ wrapup_soft: v / 100 })}
+            />
+            <SliderField
+              label="Hard (%)"
+              value={Math.round(draft.wrapup_hard * 100)}
+              min={1}
+              max={100}
+              onChange={v => patch({ wrapup_hard: v / 100 })}
+            />
+            <SliderField
+              label="Weekly soft (%)"
+              value={Math.round(draft.wrapup_weekly_soft * 100)}
+              min={1}
+              max={100}
+              onChange={v => patch({ wrapup_weekly_soft: v / 100 })}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="wrapup-grace">Grace before stop (seconds)</Label>
+              <Input
+                id="wrapup-grace"
+                type="number"
+                min={1}
+                max={3600}
+                value={draft.wrapup_grace_seconds ?? ''}
+                onChange={e => patch({ wrapup_grace_seconds: e.target.value === '' ? null : Number(e.target.value) })}
+              />
+              <p className="text-xs text-muted-foreground">
+                At hard, a conversation in a turn with no activity for this long is stopped. Leave empty for the default.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="wrapup-budget">Spend budget (USD)</Label>
+              <Input
+                id="wrapup-budget"
+                type="number"
+                min={0}
+                step="any"
+                value={draft.wrapup_budget_usd ?? ''}
+                onChange={e => patch({ wrapup_budget_usd: e.target.value === '' ? null : Number(e.target.value) })}
+              />
+              <p className="text-xs text-muted-foreground">Runner spend for the engagement; 0 turns it off. Leave empty for the default.</p>
+            </div>
+            <div className="flex items-start gap-3">
+              <Switch
+                id="wrapup-resume"
+                checked={draft.wrapup_resume}
+                onCheckedChange={v => patch({ wrapup_resume: v })}
+                className="mt-0.5"
+              />
+              <div className="space-y-0.5">
+                <Label htmlFor="wrapup-resume">Resume at reset</Label>
+                <p className="text-xs text-muted-foreground">Resume limited conversations once their usage limit resets.</p>
+              </div>
+            </div>
+          </div>
+          {(settings.wrapup_saved?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                {settings.wrapup_saved?.length} wrap-up {settings.wrapup_saved?.length === 1 ? 'field is' : 'fields are'} saved here.
+              </p>
+              <Button variant="outline" size="sm" disabled={resetWrapup.isPending} onClick={() => resetWrapup.mutate(settings)}>
+                Reset to environment defaults
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>Global system prompt</CardTitle>
           <CardDescription>Appended to every conversation's system prompt.</CardDescription>
         </CardHeader>
@@ -286,7 +390,7 @@ export default function LlmTab() {
 
       {dirty && (
         <div className="sticky bottom-0 flex flex-col gap-3 rounded-lg border bg-background/95 p-3 backdrop-blur sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">Changes apply to new conversations, not running ones.</p>
+          <p className="text-sm text-muted-foreground">Model and limit changes apply to new conversations; wrap-up changes apply at once.</p>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" disabled={save.isPending} onClick={() => setDraft(settings)}>
               Reset

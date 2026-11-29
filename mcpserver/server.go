@@ -40,6 +40,7 @@ type Server struct {
 	notifier      ToolNotifier
 	onRelease     func(holder string, claims int64)
 	wrapup        *wrapupCache
+	callHook      func(identity string) (done func())
 	version       string
 }
 
@@ -75,6 +76,13 @@ func WithNotifier(fn ToolNotifier) Option {
 // each holder whose claims an ended session released, by its label.
 func WithReleaseNotifier(fn func(holder string, claims int64)) Option {
 	return func(s *Server) { s.onRelease = fn }
+}
+
+// WithToolCallHook installs a callback run as each tool call starts, with
+// the caller's verified identity or "", whose returned func runs as the call
+// ends.
+func WithToolCallHook(fn func(identity string) (done func())) Option {
+	return func(s *Server) { s.callHook = fn }
 }
 
 // WithVersion returns an Option that sets the version reported to MCP clients.
@@ -137,6 +145,9 @@ func (s *Server) addTool(t tools.Tool) {
 	handle := makeHandlerWithNotifier(t, s.notifier, s.wrapup)
 	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		s.noteIdentity(ctx)
+		if s.callHook != nil {
+			defer s.callHook(tools.IdentityName(ctx))()
+		}
 		return handle(ctx, req)
 	})
 }

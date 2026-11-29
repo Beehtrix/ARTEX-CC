@@ -59,6 +59,7 @@ func (a *API) scanUsage(conv string) ([]UsageSummary, error) {
 			continue
 		}
 		s := UsageSummary{ConversationID: c.ID, ConversationTitle: c.Title, Model: c.Model}
+		var lastCost float64
 		for _, ev := range events {
 			if ev.Kind != ChatKindResult || ev.Usage == nil {
 				continue
@@ -68,7 +69,8 @@ func (a *API) scanUsage(conv string) ([]UsageSummary, error) {
 			s.TotalOutputTokens += u.OutputTokens
 			s.TotalCacheReadTokens += u.CacheReadTokens
 			s.TotalCacheCreationTokens += u.CacheCreationTokens
-			s.TotalCostUSD += u.CostUSD
+			s.TotalCostUSD += turnCost(lastCost, u)
+			lastCost = u.CostUSD
 			s.TotalDurationMS += u.DurationMS
 			s.TotalTurns += u.NumTurns
 			s.ResultCount++
@@ -122,4 +124,25 @@ func (a *API) handleUsageTotals(w http.ResponseWriter, _ *http.Request) {
 		t.ByModel[m] = mu
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// costDelta is what a result adds to a conversation's spend. A result's
+// total_cost_usd is the claude process's running total, not the turn's
+// cost, so only the rise since the previous result counts; a drop means a
+// new process started counting from zero.
+func costDelta(prev, cost float64) float64 {
+	if cost >= prev {
+		return cost - prev
+	}
+	return cost
+}
+
+// turnCost is what a result adds to its conversation's spend: the turn cost
+// the runner recorded, or for an older event without one, costDelta from
+// the previous result.
+func turnCost(prev float64, u *ChatUsage) float64 {
+	if u.TurnCostUSD != nil {
+		return *u.TurnCostUSD
+	}
+	return costDelta(prev, u.CostUSD)
 }

@@ -547,6 +547,12 @@ func cmdServe(args []string) {
 	if !wrapupAuto {
 		slog.Info("automatic wrap-up is off; manual wrap-up requests still apply")
 	}
+	wrapupDefaults, err := api.ParseWrapupEnv(os.Getenv)
+	if err != nil {
+		slog.Error("invalid wrap-up setting", "err", err)
+		os.Exit(1)
+	}
+	api.WrapupDefaults = wrapupDefaults
 
 	if key, err := config.OwnerLabelKey(*dataDir); err != nil {
 		slog.Warn("claim holder labels will differ between processes", "err", err)
@@ -671,6 +677,9 @@ func cmdServe(args []string) {
 		runner.SetAlertPublisher(alerts.publishAlert)
 	}
 	srvOpts = append(srvOpts, mcpserver.WithVersion(strings.TrimPrefix(version, "v")))
+	if runner != nil {
+		srvOpts = append(srvOpts, mcpserver.WithToolCallHook(runner.ToolCall))
+	}
 	srv = mcpserver.New(reg, srvOpts...)
 	if t != nil {
 		renewer := tools.NewHostClaimRenewer(func(ctx context.Context, host string, lease time.Duration) ([]int64, error) {
@@ -687,6 +696,7 @@ func cmdServe(args []string) {
 		go store.ListenChanges(ctx, dsn, changeOrigin, webExploration, func(c store.Change) {
 			handleRemoteChange(restAPI, c)
 		})
+		go runner.RunWrapup(ctx)
 	}
 	if watchesUnowned(restAPI, *stdio) {
 		go restAPI.WatchUnownedChanges(ctx)
@@ -734,8 +744,9 @@ func cmdServe(args []string) {
 		case <-ctx.Done():
 			sdCtx, sdCancel := context.WithTimeout(context.Background(), time.Duration(*shutdownSecs)*time.Second)
 			defer sdCancel()
+			// Conversations wrap up through /mcp, so stop them before the HTTP server.
+			runner.StopAll(sdCtx)
 			httpServer.Shutdown(sdCtx)
-			runner.StopAll()
 		}
 	} else {
 		middleware := listenMiddleware(srv, loadIdentitySigner(*dataDir), listenToken)

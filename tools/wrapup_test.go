@@ -283,6 +283,26 @@ func TestWrapupStaleAutomaticStateExpires(t *testing.T) {
 	}
 }
 
+func TestWrapupTimedOperatorRequestExpires(t *testing.T) {
+	t.Parallel()
+	p := newPlanner(t)
+	p.signal(operator(WrapupSoft, "operator wants a report"))
+	if r := p.row(WindowManual); r.ExpiresAt != nil {
+		t.Fatalf("an untimed operator request expires: %+v", r)
+	}
+	until := p.now.Add(30 * time.Second)
+	sig := operator(WrapupHard, "shutting down")
+	sig.ResetsAt = &until
+	p.signal(sig)
+	if r := p.row(WindowManual); r.ExpiresAt == nil || !r.ExpiresAt.Equal(until) {
+		t.Fatalf("a timed operator request = %+v, want it to expire at its resets_at", r)
+	}
+	p.now = until.Add(time.Second)
+	if w := p.effective(); w.Level != WrapupNone {
+		t.Errorf("after the timed request = %+v", w)
+	}
+}
+
 func TestWrapupOperatorClearSuppressesAutomatic(t *testing.T) {
 	t.Parallel()
 	p := newPlanner(t)

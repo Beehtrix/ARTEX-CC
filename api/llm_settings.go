@@ -2,11 +2,20 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 const llmSettingsPath = "settings/llm.json"
@@ -22,8 +31,86 @@ type LLMSettings struct {
 	MaxParallelSubagents int    `json:"max_parallel_subagents"`
 	MaxTurns             int    `json:"max_turns"`
 	MaxConversations     int    `json:"max_conversations"`
-	Thinking             string `json:"thinking"`
-	GlobalSystemPrompt   string `json:"global_system_prompt"`
+	WrapupSettings
+	Thinking           string `json:"thinking"`
+	GlobalSystemPrompt string `json:"global_system_prompt"`
+}
+
+// WrapupSettings are the web runner's wrap-up knobs. Soft and Hard are
+// five-hour utilization fractions and WeeklySoft the seven-day soft one. A
+// zero BudgetUSD turns the spend budget off.
+type WrapupSettings struct {
+	Soft         float64 `json:"wrapup_soft"`
+	Hard         float64 `json:"wrapup_hard"`
+	WeeklySoft   float64 `json:"wrapup_weekly_soft"`
+	GraceSeconds int     `json:"wrapup_grace_seconds"`
+	Resume       bool    `json:"wrapup_resume"`
+	BudgetUSD    float64 `json:"wrapup_budget_usd"`
+}
+
+// WrapupDefaults are the wrap-up settings in force until the operator saves
+// others in LLM settings. Serve sets them from the ARTEX_WRAPUP_* variables.
+var WrapupDefaults = WrapupSettings{
+	Soft:         tools.DefaultWrapupThresholds.Soft,
+	Hard:         tools.DefaultWrapupThresholds.Hard,
+	WeeklySoft:   tools.DefaultWrapupThresholds.WeeklySoft,
+	GraceSeconds: 180,
+}
+
+const maxWrapupGraceSeconds = 3600
+
+func (w WrapupSettings) thresholds() tools.WrapupThresholds {
+	return tools.WrapupThresholds{Soft: w.Soft, Hard: w.Hard, WeeklySoft: w.WeeklySoft}
+}
+
+func (w WrapupSettings) validate() error {
+	if err := w.thresholds().Validate(); err != nil {
+		return err
+	}
+	switch {
+	case w.GraceSeconds < 1 || w.GraceSeconds > maxWrapupGraceSeconds:
+		return fmt.Errorf("wrapup_grace_seconds must be between 0 and %d", maxWrapupGraceSeconds)
+	case !(w.BudgetUSD >= 0) || math.IsInf(w.BudgetUSD, 0):
+		return errors.New("wrapup_budget_usd must be zero or a positive amount")
+	}
+	return nil
+}
+
+// ParseWrapupEnv reads the thresholds with tools.ParseWrapupThresholds, then
+// ARTEX_WRAPUP_GRACE (a duration), ARTEX_WRAPUP_RESUME (a boolean) and
+// ARTEX_WRAPUP_BUDGET_USD over the built-in defaults.
+func ParseWrapupEnv(getenv func(string) string) (WrapupSettings, error) {
+	w := WrapupDefaults
+	t, err := tools.ParseWrapupThresholds(getenv)
+	if err != nil {
+		return w, err
+	}
+	w.Soft, w.Hard, w.WeeklySoft = t.Soft, t.Hard, t.WeeklySoft
+	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_GRACE")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 || d%time.Second != 0 {
+			return w, fmt.Errorf("ARTEX_WRAPUP_GRACE=%q is not a whole number of seconds, such as 3m or 90s", v)
+		}
+		w.GraceSeconds = int(d / time.Second)
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_RESUME")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return w, fmt.Errorf("ARTEX_WRAPUP_RESUME=%q is not a boolean", v)
+		}
+		w.Resume = b
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_BUDGET_USD")); v != "" {
+		n, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return w, fmt.Errorf("ARTEX_WRAPUP_BUDGET_USD=%q is not a number", v)
+		}
+		w.BudgetUSD = n
+	}
+	if err := w.validate(); err != nil {
+		return w, fmt.Errorf("ARTEX_WRAPUP_*: %w", err)
+	}
+	return w, nil
 }
 
 type LLMStatus struct {
@@ -97,6 +184,7 @@ func defaultLLMSettings() LLMSettings {
 		MaxParallelSubagents: 3,
 		MaxTurns:             50,
 		MaxConversations:     4,
+		WrapupSettings:       WrapupDefaults,
 		Thinking:             "default",
 		GlobalSystemPrompt:   "You are an autonomous pentesting assistant driving an ARTEX engagement through ARTEX-CC. Use the MCP tools (graph_overview, insert_asset, insert_finding, etc.) to track assets, findings, and coverage. When a conversation starts, even with a greeting, orient to the engagement by calling graph_overview, then ask what target or technique to focus on. Be direct and task-focused, and skip small talk.",
 	}
@@ -134,50 +222,134 @@ func validateLLMSettings(s *LLMSettings) error {
 	default:
 		return fmt.Errorf("invalid thinking %q", s.Thinking)
 	}
-	return nil
+	return s.validate()
 }
 
-func (a *API) loadLLMSettings() (LLMSettings, error) {
-	s := defaultLLMSettings()
-	if err := a.files.ReadJSON(llmSettingsPath, &s); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return defaultLLMSettings(), err
+// wrapupKeys are the wrap-up fields of llm.json. Each is stored only once
+// the operator saves a value for it; until then it follows WrapupDefaults,
+// and so the ARTEX_WRAPUP_* variables.
+var wrapupKeys = []string{"wrapup_soft", "wrapup_hard", "wrapup_weekly_soft", "wrapup_grace_seconds", "wrapup_resume", "wrapup_budget_usd"}
+
+type llmSettingsResponse struct {
+	LLMSettings
+	WrapupSaved []string `json:"wrapup_saved"`
+}
+
+// loadLLMSettings reads llm.json once and returns the settings in force and
+// the wrap-up fields it stores. A file that does not parse or validate is
+// ignored, with a warning, so the runner keeps working on the defaults.
+func (a *API) loadLLMSettings() (LLMSettings, []string, error) {
+	var raw json.RawMessage
+	if err := a.files.ReadJSON(llmSettingsPath, &raw); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return defaultLLMSettings(), []string{}, nil
+		}
+		return defaultLLMSettings(), []string{}, err
 	}
-	return s, nil
+	s := defaultLLMSettings()
+	var fields map[string]json.RawMessage
+	err := json.Unmarshal(raw, &s)
+	if err == nil {
+		err = json.Unmarshal(raw, &fields)
+	}
+	if err == nil {
+		err = validateLLMSettings(&s)
+	}
+	if err != nil {
+		slog.Warn("ignoring invalid LLM settings", "path", llmSettingsPath, "err", err)
+		return defaultLLMSettings(), []string{}, nil
+	}
+	saved := []string{}
+	for _, k := range wrapupKeys {
+		if _, ok := fields[k]; ok {
+			saved = append(saved, k)
+		}
+	}
+	return s, saved, nil
 }
 
 func (a *API) llmSettings() LLMSettings {
-	s, _ := a.loadLLMSettings()
+	s, _, _ := a.loadLLMSettings()
 	return s
 }
 
 func (a *API) handleGetLLMSettings(w http.ResponseWriter, r *http.Request) {
-	s, err := a.loadLLMSettings()
+	s, saved, err := a.loadLLMSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s)
+	writeJSON(w, http.StatusOK, llmSettingsResponse{LLMSettings: s, WrapupSaved: saved})
 }
 
+func settingsMap(s LLMSettings) map[string]any {
+	data, _ := json.Marshal(s)
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	return m
+}
+
+// handleUpdateLLMSettings replaces the settings with the body over the
+// defaults. A wrap-up field is stored when the body sets it to a value other
+// than its default, or it was stored already; null unsets it, and leaving
+// it out keeps what is stored. So saving another field does not pin the
+// wrap-up fields to today's environment.
 func (a *API) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request) {
-	s := defaultLLMSettings()
-	if err := decodeBody(r, &s); err != nil {
+	var body map[string]json.RawMessage
+	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := validateLLMSettings(&s); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	raw, _ := json.Marshal(body)
+	s := defaultLLMSettings()
+	if err := json.Unmarshal(raw, &s); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	llmSettingsMu.Lock()
 	defer llmSettingsMu.Unlock()
-	if err := a.files.WriteJSON(llmSettingsPath, s); err != nil {
+	cur, curSaved, err := a.loadLLMSettings()
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s)
+	full, curMap, defMap := settingsMap(s), settingsMap(cur), settingsMap(defaultLLMSettings())
+	saved := []string{}
+	for _, k := range wrapupKeys {
+		v, present := body[k]
+		stored := slices.Contains(curSaved, k)
+		switch {
+		case !present && stored:
+			full[k] = curMap[k]
+		case !present || string(v) == "null":
+			full[k] = defMap[k]
+			continue
+		case !stored && full[k] == defMap[k]:
+			continue
+		}
+		saved = append(saved, k)
+	}
+	data, _ := json.Marshal(full)
+	eff := defaultLLMSettings()
+	if err := json.Unmarshal(data, &eff); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := validateLLMSettings(&eff); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, k := range wrapupKeys {
+		if !slices.Contains(saved, k) {
+			delete(full, k)
+		}
+	}
+	if err := a.files.WriteJSON(llmSettingsPath, full); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, llmSettingsResponse{LLMSettings: eff, WrapupSaved: saved})
 }
-
 func (a *API) handleGetLLMStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, LLMStatus{
 		Backends: []BackendStatus{a.claudeBackendStatus(r.Context())},

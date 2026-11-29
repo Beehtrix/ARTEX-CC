@@ -49,7 +49,7 @@ func newHealthRunner(t *testing.T, script string) (*Runner, *ChatStore, *release
 	r.Bind(store, NewHub())
 	rec := &releaseRecorder{}
 	r.SetClaimReleaser(rec.release)
-	t.Cleanup(r.StopAll)
+	t.Cleanup(func() { r.StopAll(context.Background()) })
 	return r, store, rec
 }
 
@@ -117,8 +117,8 @@ func TestRunnerReplaysUsageLimitStream(t *testing.T) {
 	if err := r.Stop(conv.ID); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := store.Get(conv.ID); c.Status != ChatStatusLimited {
-		t.Errorf("status after stop = %s, want limited to stay", c.Status)
+	if c, _ := store.Get(conv.ID); c.Status != ChatStatusIdle {
+		t.Errorf("status after an operator stop = %s, want idle", c.Status)
 	}
 }
 

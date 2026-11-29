@@ -85,6 +85,12 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
 			a.runner.Bind(a.chat, a.hub)
 			if r, ok := a.runner.(*Runner); ok {
 				r.SetSettings(a.llmSettings)
+				r.SetWrapup(a.store, a.explorationID, func(level string) {
+					if a.wrapupChanged != nil {
+						a.wrapupChanged()
+					}
+					a.Broadcast(eventWrapupChanged, map[string]any{"level": level})
+				})
 			}
 		}
 	}

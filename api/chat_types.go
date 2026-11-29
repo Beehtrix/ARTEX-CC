@@ -85,8 +85,11 @@ type ChatUsage struct {
 	CacheReadTokens     int     `json:"cache_read_tokens,omitempty"`
 	CacheCreationTokens int     `json:"cache_creation_tokens,omitempty"`
 	CostUSD             float64 `json:"cost_usd,omitempty"`
-	DurationMS          int64   `json:"duration_ms,omitempty"`
-	NumTurns            int     `json:"num_turns,omitempty"`
+	// TurnCostUSD is what this turn added to CostUSD, claude's running
+	// total for its process. Events from before it was recorded lack it.
+	TurnCostUSD *float64 `json:"turn_cost_usd,omitempty"`
+	DurationMS  int64    `json:"duration_ms,omitempty"`
+	NumTurns    int      `json:"num_turns,omitempty"`
 }
 
 type ChatEvent struct {
