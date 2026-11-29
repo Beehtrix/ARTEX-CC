@@ -6,6 +6,7 @@ import { resetTime } from './HealthBar'
 import { ScrollArea } from '../ui/scroll-area'
 import { MarkdownBody } from './MarkdownBody'
 import { WrapupHoldCard } from './WrapupPrompt'
+import { ApprovalCard } from './ApprovalCard'
 import { Expandable, RESULT_PREVIEW, ResultBlock, ToolRenderer } from './tools'
 
 function OrphanResult({ event }: { event: ChatEvent }) {
@@ -80,6 +81,7 @@ function EventRow({ event, results, holdActive }: { event: ChatEvent; results: M
     const label = rl.status === 'rejected' ? 'Usage limit reached' : 'Approaching usage limit'
     return <Notice>{[label, rl.rate_limit_type, at && `resets ${at}`].filter(Boolean).join(' · ')}</Notice>
   }
+  if (event.kind === 'approval' && event.approval) return <ApprovalCard approval={event.approval} />
   if (event.kind === 'wrapup_hold' && event.wrapup) return <WrapupHoldCard hold={event.wrapup} active={holdActive} />
   if (event.kind === 'error') {
     return (

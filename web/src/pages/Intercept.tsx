@@ -127,10 +127,16 @@ function RuleDialog({
               value={pattern}
               onChange={e => setPattern(e.target.value)}
               className="font-mono"
-              placeholder="Bash or mcp__artex__*"
+              placeholder={scope === 'risk' ? 'high' : scope === 'input' ? 'rm -rf' : 'Bash or mcp__artex__*'}
               required
             />
-            <p className="text-xs text-muted-foreground">Exact name or glob.</p>
+            <p className="text-xs text-muted-foreground">
+              {scope === 'risk'
+                ? 'low, medium or high: matches shell commands at that risk or above.'
+                : scope === 'input'
+                  ? 'Text a shell command, or any other tool\'s JSON input, contains.'
+                  : 'Exact tool name or glob.'}
+            </p>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
@@ -142,6 +148,7 @@ function RuleDialog({
                 <SelectContent>
                   <SelectItem value="tool_name">tool_name</SelectItem>
                   <SelectItem value="input">input</SelectItem>
+                  <SelectItem value="risk">risk</SelectItem>
                 </SelectContent>
               </SelectRoot>
             </div>
@@ -326,6 +333,14 @@ function ApprovalRow({
         )}
       </TableCell>
       <TableCell className="max-w-sm truncate font-mono text-muted-foreground" title={inputPreview(approval.tool_input)}>
+        {approval.risk && approval.risk.level !== 'low' && (
+          <span
+            className={cn('mr-1.5 font-sans text-xs font-medium', approval.risk.level === 'high' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400')}
+            title={approval.risk.reasons?.join('; ')}
+          >
+            {approval.risk.level} risk
+          </span>
+        )}
         {inputPreview(approval.tool_input)}
       </TableCell>
       <TableCell className="text-muted-foreground whitespace-nowrap">{timeAgo(approval.created_at)}</TableCell>

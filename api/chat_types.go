@@ -25,6 +25,7 @@ const (
 	ChatKindRateLimit  = "rate_limit"
 	ChatKindAPIRetry   = "api_retry"
 	ChatKindWrapupHold = "wrapup_hold"
+	ChatKindApproval   = "approval"
 )
 
 type Conversation struct {
@@ -111,6 +112,15 @@ type ChatWrapupHold struct {
 	ResetsAt    *time.Time `json:"resets_at,omitempty"`
 }
 
+// ChatApproval is a tool call waiting for the operator's approval.
+type ChatApproval struct {
+	ID       string          `json:"id"`
+	ToolName string          `json:"tool_name"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	Rule     string          `json:"rule"`
+	Risk     *RiskReport     `json:"risk,omitempty"`
+}
+
 type ChatEvent struct {
 	Seq      int64           `json:"seq"`
 	Kind     string          `json:"kind"`
@@ -127,7 +137,8 @@ type ChatEvent struct {
 	APIErrorStatus int            `json:"api_error_status,omitempty"`
 	APIErrorType   string         `json:"api_error_type,omitempty"`
 
-	Wrapup *ChatWrapupHold `json:"wrapup,omitempty"`
+	Wrapup   *ChatWrapupHold `json:"wrapup,omitempty"`
+	Approval *ChatApproval   `json:"approval,omitempty"`
 
 	Time string `json:"time"`
 }

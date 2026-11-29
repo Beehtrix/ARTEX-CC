@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCommandTargets(t *testing.T) {
@@ -68,10 +69,16 @@ func TestResolveShell(t *testing.T) {
 
 func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
-	bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\n' "$a"; done > '`+argsFile+`'; cat >/dev/null`+"\n")
+	bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\n' "$a"; done > '`+argsFile+`.tmp'; mv '`+argsFile+`.tmp' '`+argsFile+`'; cat >/dev/null`+"\n")
 	dataDir := t.TempDir()
 	r := NewRunner(bin, "/tmp/mcp.json", dataDir, 2)
-	if err := r.SetShell(ShellConfig{Enabled: true, ScopeURL: "http://127.0.0.1:9400/runner/scope"}); err != nil {
+	if err := r.SetShell(ShellConfig{Enabled: true}); err == nil {
+		t.Fatal("SetShell without hooks succeeded")
+	}
+	if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.StopAll(context.Background()) })
@@ -106,27 +113,27 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	if err := json.Unmarshal(settings, &s); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Permissions.Deny) == 0 || len(s.Hooks.PreToolUse) != 1 || s.Hooks.PreToolUse[0].Matcher != "Bash" ||
-		!strings.Contains(s.Hooks.PreToolUse[0].Hooks[0].Command, "hook bash-scope") {
+	if len(s.Permissions.Deny) == 0 || len(s.Hooks.PreToolUse) != 1 || s.Hooks.PreToolUse[0].Matcher != "*" ||
+		!strings.Contains(s.Hooks.PreToolUse[0].Hooks[0].Command, "hook pre-tool-use") {
 		t.Errorf("settings = %s", settings)
 	}
 
-	scope := a.RunnerScopeHandler()
+	scope := a.RunnerHookHandler()
 	post := func(token, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/runner/scope", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(body))
 		req.Header.Set("X-Artex-Runner-Token", token)
 		rec := httptest.NewRecorder()
 		scope.ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := post("wrong", `{"targets":["10.0.0.1"]}`); rec.Code != http.StatusUnauthorized {
+	if rec := post("wrong", `{"tool_name":"Bash","tool_input":{"command":"nmap 10.0.0.1"}}`); rec.Code != http.StatusUnauthorized {
 		t.Errorf("wrong token = %d", rec.Code)
 	}
 	tok, _ := os.ReadFile(filepath.Join(dataDir, scopeTokenFile))
 	if string(tok) != r.ScopeToken() {
 		t.Errorf("token file does not hold the token")
 	}
-	if rec := post(r.ScopeToken(), `{"targets":["10.0.0.1"]}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"target":"10.0.0.1"`) {
+	if rec := post(r.ScopeToken(), `{"tool_name":"Bash","tool_input":{"command":"nmap 10.0.0.1"}}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"decision":"deny"`) || !strings.Contains(rec.Body.String(), "10.0.0.1") {
 		t.Errorf("out-of-scope target = %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -138,9 +145,9 @@ func TestRunnerWithoutShellAllowsOnlyArtexTools(t *testing.T) {
 	}
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithRunner(r))
 	rec := httptest.NewRecorder()
-	a.RunnerScopeHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/runner/scope", strings.NewReader("{}")))
+	a.RunnerHookHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader("{}")))
 	if rec.Code != http.StatusNotFound {
-		t.Errorf("scope endpoint without a shell = %d", rec.Code)
+		t.Errorf("hook endpoint without hooks = %d", rec.Code)
 	}
 }
 
@@ -148,7 +155,7 @@ func TestRunnerLoadsNoSettingsSourceButItsOwn(t *testing.T) {
 	for _, userConfig := range []bool{false, true} {
 		dir := t.TempDir()
 		out := filepath.Join(dir, "args")
-		bin := writeFakeClaude(t, `for a in "$@"; do printf '[%s]\n' "$a"; done > '`+out+`'; env > '`+out+`.env'; cat >/dev/null`+"\n")
+		bin := writeFakeClaude(t, `for a in "$@"; do printf '[%s]\n' "$a"; done > '`+out+`'; env > '`+out+`.env.tmp'; mv '`+out+`.env.tmp' '`+out+`.env'; cat >/dev/null`+"\n")
 		r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
 		r.SetUserConfig(userConfig)
 		a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
@@ -168,6 +175,77 @@ func TestRunnerLoadsNoSettingsSourceButItsOwn(t *testing.T) {
 		user := strings.Contains(string(args), "[--setting-sources]\n[user]\n") && !strings.Contains(string(env), "CLAUDE_CODE_DISABLE_CLAUDE_MDS")
 		if userConfig && !user || !userConfig && !isolated {
 			t.Errorf("userConfig=%v: args %s", userConfig, args)
+		}
+	}
+}
+
+func TestRunnerHookApprovals(t *testing.T) {
+	dataDir := t.TempDir()
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dataDir), WithRunner(r), WithApprovalTimeout(300*time.Millisecond))
+	conv, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.loadRules(); err != nil {
+		t.Fatal(err)
+	}
+	h := a.RunnerHookHandler()
+	call := func(tool, input string) hookDecision {
+		body := `{"conversation":"` + conv.ID + `","tool_name":"` + tool + `","tool_input":` + input + `}`
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(body))
+		req.Header.Set("X-Artex-Runner-Token", r.ScopeToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var d hookDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return d
+	}
+	if d := call("mcp__artex__dismiss_finding", `{}`); d.Decision != "deny" || !strings.Contains(d.Reason, "Block auto-dismissing findings") {
+		t.Errorf("seeded deny = %+v", d)
+	}
+	if d := call("mcp__artex__graph_overview", `{}`); d.Decision != "allow" {
+		t.Errorf("artex tool = %+v", d)
+	}
+
+	if d := call("Bash", `{"command":"rm -rf ./old"}`); d.Decision != "deny" || !strings.Contains(d.Reason, "No operator decision") {
+		t.Errorf("unanswered high-risk = %+v", d)
+	}
+	list, _ := a.loadApprovals()
+	if len(list) != 1 || list[0].Status != "expired" || list[0].Risk == nil || list[0].Risk.Level != riskHigh {
+		t.Errorf("approvals after a timeout = %+v", list)
+	}
+	evs, _ := a.chat.Events(conv.ID, 0)
+	if len(evs) != 1 || evs[0].Kind != ChatKindApproval || evs[0].Approval == nil || evs[0].Approval.ID != list[0].ID {
+		t.Errorf("transcript = %+v", evs)
+	}
+
+	for _, decision := range []string{"approve", "deny"} {
+		done := make(chan hookDecision, 1)
+		go func() { done <- call("Bash", `{"command":"rm -rf ./tmp"}`) }()
+		var id string
+		waitFor(t, func() bool {
+			l, _ := a.loadApprovals()
+			for _, ap := range l {
+				if ap.Status == "pending" && a.approvals.waiting(ap.ID) {
+					id = ap.ID
+					return true
+				}
+			}
+			return false
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/approvals/"+id+"/decide", strings.NewReader(`{"action":"`+decision+`"}`))
+		req.SetPathValue("id", id)
+		a.handleDecideApproval(rec, req)
+		d := <-done
+		if want := map[string]string{"approve": "allow", "deny": "deny"}[decision]; d.Decision != want {
+			t.Errorf("%s = %+v", decision, d)
 		}
 	}
 }

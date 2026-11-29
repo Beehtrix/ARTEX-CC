@@ -51,6 +51,7 @@ export type ChatEventKind =
   | 'rate_limit'
   | 'api_retry'
   | 'wrapup_hold'
+  | 'approval'
 
 export interface ChatUsage {
   input_tokens: number
@@ -70,6 +71,14 @@ export interface ChatWrapupHold {
   resets_at?: string
 }
 
+export interface ChatApproval {
+  id: string
+  tool_name: string
+  input?: Record<string, unknown>
+  rule: string
+  risk?: { score: number; level: 'low' | 'medium' | 'high'; reasons?: string[] }
+}
+
 export interface ChatEvent {
   seq: number
   kind: ChatEventKind
@@ -85,6 +94,7 @@ export interface ChatEvent {
   api_error_status?: number
   api_error_type?: string
   wrapup?: ChatWrapupHold
+  approval?: ChatApproval
   time: string
 }
 
