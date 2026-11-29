@@ -28,7 +28,7 @@ const bashCompletion = `_artex_cc() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="serve init health tools identity web-info version completion help"
+    commands="serve init health tools identity web-info wrapup version completion help"
 
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -68,6 +68,23 @@ const bashCompletion = `_artex_cc() {
                     ;;
             esac
             ;;
+        wrapup)
+            if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "signal" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --window)
+                    COMPREPLY=( $(compgen -W "five_hour seven_day spend budget" -- "${cur}") )
+                    return 0
+                    ;;
+                --level)
+                    COMPREPLY=( $(compgen -W "none soft hard" -- "${cur}") )
+                    return 0
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "--pg --data --window --level --utilization --used-percentage --resets-at --reason --source" -- "${cur}") )
+            ;;
         completion)
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
             ;;
@@ -88,6 +105,7 @@ _artex_cc() {
         'tools:List the MCP tool catalog'
         'identity:Issue, rotate or inspect client identity tokens'
         'web-info:Show the web UI URL and how to log in'
+        'wrapup:Send a usage-limit wrap-up signal'
         'version:Print version'
         'completion:Generate shell completion script'
         'help:Show usage information'
@@ -160,6 +178,25 @@ _artex_cc() {
                             ;;
                     esac
                     ;;
+                wrapup)
+                    _arguments -C \
+                        '1:wrapup command:((signal\:"Set or clear one automatic wrap-up window"))' \
+                        '*::arg:->wrapup_args'
+                    case $words[1] in
+                        signal)
+                            _arguments \
+                                '--pg[PostgreSQL connection string]:dsn:' \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--window[Usage window]:window:(five_hour seven_day spend budget)' \
+                                '--level[Level to set]:level:(none soft hard)' \
+                                '--utilization[Fraction of the window used, 0 to 1]:fraction:' \
+                                '--used-percentage[Percentage of the window used, 0 to 100]:percent:' \
+                                '--resets-at[Reset time, epoch seconds or RFC 3339]:time:' \
+                                '--reason[Reason agents see]:reason:' \
+                                '--source[What sent the signal]:source:'
+                            ;;
+                    esac
+                    ;;
                 completion)
                     _arguments '1:shell:(bash zsh fish)'
                     ;;
@@ -215,6 +252,18 @@ complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_s
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue' -l url -d 'MCP endpoint URL for claude-json' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue' -l bearer-env -d 'Environment variable holding the bearer token' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from show' -l format -d 'Output format (text or json)' -r -a 'text json'
+
+complete -c artex-cc -n '__fish_use_subcommand' -a wrapup -d 'Send a usage-limit wrap-up signal'
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and not __fish_seen_subcommand_from signal' -a signal -d 'Set or clear one automatic wrap-up window'
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l pg -d 'PostgreSQL connection string' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l window -d 'Usage window' -r -a 'five_hour seven_day spend budget'
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l level -d 'Level to set' -r -a 'none soft hard'
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l utilization -d 'Fraction of the window used, 0 to 1' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l used-percentage -d 'Percentage of the window used, 0 to 100' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l resets-at -d 'Reset time, epoch seconds or RFC 3339' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l reason -d 'Reason agents see' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l source -d 'What sent the signal' -r
 
 complete -c artex-cc -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 `
