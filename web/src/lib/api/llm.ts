@@ -7,6 +7,12 @@ export interface LLMSettings {
   max_parallel_subagents: number
   max_turns: number
   max_conversations: number
+  wrapup_soft: number
+  wrapup_hard: number
+  wrapup_weekly_soft: number
+  wrapup_grace_seconds: number
+  wrapup_resume: boolean
+  wrapup_budget_usd: number
   thinking: string
   global_system_prompt: string
 }
