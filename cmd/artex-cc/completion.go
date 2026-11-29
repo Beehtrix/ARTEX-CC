@@ -28,7 +28,7 @@ const bashCompletion = `_artex_cc() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="serve init health tools identity version completion help"
+    commands="serve init health tools identity web-info version completion help"
 
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -47,6 +47,9 @@ const bashCompletion = `_artex_cc() {
             ;;
         tools)
             COMPREPLY=( $(compgen -W "--json" -- "${cur}") )
+            ;;
+        web-info)
+            COMPREPLY=( $(compgen -W "--data" -- "${cur}") )
             ;;
         identity)
             if [[ ${COMP_CWORD} -eq 2 ]]; then
@@ -84,6 +87,7 @@ _artex_cc() {
         'health:Check PostgreSQL connectivity'
         'tools:List the MCP tool catalog'
         'identity:Issue, rotate or inspect client identity tokens'
+        'web-info:Show the web UI URL and how to log in'
         'version:Print version'
         'completion:Generate shell completion script'
         'help:Show usage information'
@@ -127,6 +131,9 @@ _artex_cc() {
                     ;;
                 tools)
                     _arguments '--json[Print JSON]'
+                    ;;
+                web-info)
+                    _arguments '--data[Data directory]:dir:_files -/'
                     ;;
                 identity)
                     _arguments -C \
@@ -193,6 +200,9 @@ complete -c artex-cc -n '__fish_seen_subcommand_from init' -l version -d 'Print 
 complete -c artex-cc -n '__fish_seen_subcommand_from health' -l pg -d 'PostgreSQL connection string' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from health' -l format -d 'Output format (text or json)' -r -a 'text json'
 complete -c artex-cc -n '__fish_seen_subcommand_from health' -l timeout -d 'Health check timeout' -r
+
+complete -c artex-cc -n '__fish_use_subcommand' -a web-info -d 'Show the web UI URL and how to log in'
+complete -c artex-cc -n '__fish_seen_subcommand_from web-info' -l data -d 'Data directory' -r -F
 
 complete -c artex-cc -n '__fish_use_subcommand' -a identity -d 'Issue, rotate or inspect client identity tokens'
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show' -a issue -d 'Print a signed identity token'

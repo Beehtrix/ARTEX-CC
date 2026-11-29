@@ -56,6 +56,8 @@ func main() {
 		cmdTools(os.Args[2:])
 	case "identity":
 		cmdIdentity(os.Args[2:])
+	case "web-info":
+		cmdWebInfo(os.Args[2:])
 	case "completion":
 		cmdCompletion(os.Args[2:])
 	case "version":
@@ -76,6 +78,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  health      Check PostgreSQL connectivity")
 	fmt.Fprintln(os.Stderr, "  tools       List the MCP tool catalog (--json for machine output)")
 	fmt.Fprintln(os.Stderr, "  identity    Issue, rotate or inspect client identity tokens")
+	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
 	os.Exit(1)
@@ -663,10 +666,21 @@ func cmdServe(args []string) {
 			slog.Error("generating setup token failed", "err", err)
 			os.Exit(1)
 		}
-		if setupToken != "" {
-			// Written to stderr directly so the token stays out of the /api/logs buffer.
-			fmt.Fprintf(os.Stderr, "\nNo web UI password is set. Open %s and enter this one-time setup token:\n\n    %s\n\n", setupURL(*listen), setupToken)
+		proxyShown := ""
+		if t != nil {
+			proxyShown = publicProxy(t.Addr())
 		}
+		passwordSet, _ := api.LoginState(*dataDir)
+		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
+		printWebInfo(os.Stderr, webInfo{
+			URL:          publicURL(*listen),
+			AuthRequired: webAuthReason(*authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts) != "",
+			PasswordSet:  passwordSet,
+			SetupToken:   setupToken,
+			DataDir:      *dataDir,
+			ProxyAddr:    proxyShown,
+			InDocker:     inDocker(),
+		})
 		errCh := make(chan error, 1)
 		go func() { errCh <- httpServer.ListenAndServe() }()
 
