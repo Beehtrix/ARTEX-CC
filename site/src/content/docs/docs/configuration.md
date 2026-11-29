@@ -39,7 +39,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--pg DSN` | PostgreSQL connection string (or `ARTEX_PG`) | none, required |
 | `--stdio` | Use the stdio transport instead of HTTP | off |
 | `--listen ADDR` | HTTP listen address (or `ARTEX_LISTEN`). Without `--web`, a non-loopback address requires `ARTEX_MCP_TOKEN` | `localhost:9400` |
-| `--web` | Enable the [web UI](/docs/web-ui/) and REST API | off |
+| `--web` | Enable the [web UI](/docs/web-ui/) and REST API. `/mcp` then requires a bearer token, generated once into `mcp-token` in the data directory (or `ARTEX_MCP_TOKEN`), and `serve` prints a [startup banner](/docs/web-ui/#authentication) | off |
 | `--auth` | Require password login for the web UI on a loopback listener (or `ARTEX_AUTH`) | off |
 | `--allowed-host HOST` | Accept `HOST` from a same-host reverse proxy, in the `Host` header and in the `Origin` of web UI writes (or `ARTEX_ALLOWED_HOSTS`). Repeat the flag or separate hosts with commas. Forces `--auth` with `--web`, requires `ARTEX_MCP_TOKEN` without it, and `serve --stdio` refuses to start with it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | none |
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
@@ -111,6 +111,20 @@ The Docker image also reads these on startup:
 | `ARTEX_PUBLIC_PROXY` | Proxy address the startup banner and `web-info` show | `localhost:8788` |
 
 `docker-compose.yml` also reads `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, the host ports it publishes on `127.0.0.1` (defaults `9400` and `8788`), and sets the two variables above to match.
+
+### Docker overrides
+
+`docker-compose.yml` passes only `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN` and the two public addresses into the `artex` container, so other variables set in your shell, such as `ARTEX_PROXY_AUTH`, `ARTEX_CREDENTIAL_KEY` or `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, do not reach it. Add them in a `docker-compose.override.yml` next to `docker-compose.yml`, which `docker compose` reads automatically:
+
+```yaml
+services:
+  artex:
+    environment:
+      ARTEX_PROXY_AUTH: ${ARTEX_PROXY_AUTH}
+      ARTEX_CREDENTIAL_KEY: ${ARTEX_CREDENTIAL_KEY}
+```
+
+The same file can change the PostgreSQL service, for example `command: ["postgres"]` to bring back its checkpoint log lines.
 
 ## Data directory
 
