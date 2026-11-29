@@ -3162,6 +3162,7 @@
   "wrapup_grace_seconds": 180,
   "wrapup_resume": false,
   "wrapup_budget_usd": 0,
+  "wrapup_saved": [],
   "thinking": "default",
   "global_system_prompt": "You are an autonomous pentesting assistant driving an ARTEX engagement through ARTEX-CC. Use the MCP tools (graph_overview, insert_asset, insert_finding, etc.) to track assets, findings, and coverage. When a conversation starts, even with a greeting, orient to the engagement by calling graph_overview, then ask what target or technique to focus on. Be direct and task-focused, and skip small talk."
  },

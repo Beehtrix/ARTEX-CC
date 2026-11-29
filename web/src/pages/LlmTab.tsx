@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { toast } from 'sonner'
-import { FALLBACK_MODELS, getLLMSettings, getLLMStatus, updateLLMSettings, llmSettingsKey, llmStatusKey } from '../lib/api/llm'
+import {
+  FALLBACK_MODELS,
+  getLLMSettings,
+  getLLMStatus,
+  resetWrapupSettings,
+  updateLLMSettings,
+  llmSettingsKey,
+  llmStatusKey,
+} from '../lib/api/llm'
 import type { LLMSettings } from '../lib/api/llm'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -94,6 +102,15 @@ export default function LlmTab() {
       toast.success('LLM settings saved')
     },
     onError: (err: Error) => toast.error(`Failed to save: ${err.message}`),
+  })
+
+  const resetWrapup = useMutation({
+    mutationFn: (current: LLMSettings) => resetWrapupSettings(current),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: llmSettingsKey })
+      toast.success('Wrap-up settings follow the environment again')
+    },
+    onError: (err: Error) => toast.error(`Failed to reset: ${err.message}`),
   })
 
   if (!draft || !settings) {
@@ -248,6 +265,7 @@ export default function LlmTab() {
           <CardTitle>Wrap-up</CardTitle>
           <CardDescription>
             When the runner sets wrap-up from Claude usage limits or spend, and how it winds conversations down.
+            Fields you have not saved follow the ARTEX_WRAPUP_* environment defaults.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -255,21 +273,21 @@ export default function LlmTab() {
             <SliderField
               label="Five-hour soft (%)"
               value={Math.round(draft.wrapup_soft * 100)}
-              min={50}
+              min={1}
               max={100}
               onChange={v => patch({ wrapup_soft: v / 100 })}
             />
             <SliderField
               label="Hard (%)"
               value={Math.round(draft.wrapup_hard * 100)}
-              min={50}
+              min={1}
               max={100}
               onChange={v => patch({ wrapup_hard: v / 100 })}
             />
             <SliderField
               label="Weekly soft (%)"
               value={Math.round(draft.wrapup_weekly_soft * 100)}
-              min={50}
+              min={1}
               max={100}
               onChange={v => patch({ wrapup_weekly_soft: v / 100 })}
             />
@@ -280,12 +298,14 @@ export default function LlmTab() {
               <Input
                 id="wrapup-grace"
                 type="number"
-                min={0}
+                min={1}
                 max={3600}
-                value={draft.wrapup_grace_seconds}
-                onChange={e => patch({ wrapup_grace_seconds: Number(e.target.value) })}
+                value={draft.wrapup_grace_seconds ?? ''}
+                onChange={e => patch({ wrapup_grace_seconds: e.target.value === '' ? null : Number(e.target.value) })}
               />
-              <p className="text-xs text-muted-foreground">At hard, a conversation with no ARTEX calls for this long is stopped.</p>
+              <p className="text-xs text-muted-foreground">
+                At hard, a conversation in a turn with no activity for this long is stopped. Leave empty for the default.
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="wrapup-budget">Spend budget (USD)</Label>
@@ -294,10 +314,10 @@ export default function LlmTab() {
                 type="number"
                 min={0}
                 step="any"
-                value={draft.wrapup_budget_usd}
-                onChange={e => patch({ wrapup_budget_usd: Number(e.target.value) })}
+                value={draft.wrapup_budget_usd ?? ''}
+                onChange={e => patch({ wrapup_budget_usd: e.target.value === '' ? null : Number(e.target.value) })}
               />
-              <p className="text-xs text-muted-foreground">Runner spend for the engagement; 0 turns it off.</p>
+              <p className="text-xs text-muted-foreground">Runner spend for the engagement; 0 turns it off. Leave empty for the default.</p>
             </div>
             <div className="flex items-start gap-3">
               <Switch
@@ -312,6 +332,16 @@ export default function LlmTab() {
               </div>
             </div>
           </div>
+          {(settings.wrapup_saved?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                {settings.wrapup_saved?.length} wrap-up {settings.wrapup_saved?.length === 1 ? 'field is' : 'fields are'} saved here.
+              </p>
+              <Button variant="outline" size="sm" disabled={resetWrapup.isPending} onClick={() => resetWrapup.mutate(settings)}>
+                Reset to environment defaults
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 

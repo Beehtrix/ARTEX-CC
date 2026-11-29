@@ -10,9 +10,10 @@ export interface LLMSettings {
   wrapup_soft: number
   wrapup_hard: number
   wrapup_weekly_soft: number
-  wrapup_grace_seconds: number
+  wrapup_grace_seconds: number | null
   wrapup_resume: boolean
-  wrapup_budget_usd: number
+  wrapup_budget_usd: number | null
+  wrapup_saved?: string[]
   thinking: string
   global_system_prompt: string
 }
@@ -87,6 +88,23 @@ export function getLLMSettings() {
 
 export function updateLLMSettings(settings: Partial<LLMSettings>) {
   return request<LLMSettings>('/api/llm/settings', jsonInit('PUT', settings))
+}
+
+export const WRAPUP_KEYS = [
+  'wrapup_soft',
+  'wrapup_hard',
+  'wrapup_weekly_soft',
+  'wrapup_grace_seconds',
+  'wrapup_resume',
+  'wrapup_budget_usd',
+] as const
+
+// A null wrap-up field unsets it, so it follows the ARTEX_WRAPUP_* default again.
+export function resetWrapupSettings(settings: LLMSettings) {
+  return request<LLMSettings>(
+    '/api/llm/settings',
+    jsonInit('PUT', { ...settings, ...Object.fromEntries(WRAPUP_KEYS.map(k => [k, null])) }),
+  )
 }
 
 export function getLLMStatus() {
