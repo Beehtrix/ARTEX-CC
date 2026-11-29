@@ -36,8 +36,11 @@ type Conversation struct {
 	SessionID    string      `json:"session_id,omitempty"`
 	Status       string      `json:"status"`
 	Health       *ChatHealth `json:"health,omitempty"`
-	CreatedAt    string      `json:"created_at"`
-	UpdatedAt    string      `json:"updated_at"`
+	// HeldMessage is what the operator sent while the conversation was
+	// held over a wrap-up threshold, sent once they proceed.
+	HeldMessage string `json:"held_message,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 // ChatHealth holds the degraded-agent signals the runner reads from

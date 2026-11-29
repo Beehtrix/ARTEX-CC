@@ -48,11 +48,12 @@ func cmdHook(args []string) {
 	fs := flag.NewFlagSet("hook bash-scope", flag.ExitOnError)
 	scopeURL := fs.String("url", "", "the server's /runner/scope endpoint")
 	tokenFile := fs.String("token-file", "", "file holding the runner scope token")
+	conversation := fs.String("conversation", "", "the conversation whose command this is")
 	fs.Parse(args[1:])
-	os.Exit(runBashScopeHook(os.Stdin, os.Stderr, *scopeURL, *tokenFile))
+	os.Exit(runBashScopeHook(os.Stdin, os.Stderr, *scopeURL, *tokenFile, *conversation))
 }
 
-func runBashScopeHook(stdin io.Reader, stderr io.Writer, scopeURL, tokenFile string) int {
+func runBashScopeHook(stdin io.Reader, stderr io.Writer, scopeURL, tokenFile, conversation string) int {
 	var ev struct {
 		ToolName  string `json:"tool_name"`
 		ToolInput struct {
@@ -67,12 +68,16 @@ func runBashScopeHook(stdin io.Reader, stderr io.Writer, scopeURL, tokenFile str
 		return 0
 	}
 	targets := api.CommandTargets(ev.ToolInput.Command)
-	if len(targets) == 0 {
+	if len(targets) == 0 && conversation == "" {
 		return 0
 	}
-	denied, err := checkScope(scopeURL, tokenFile, targets)
+	blocked, denied, err := checkScope(scopeURL, tokenFile, conversation, targets)
 	if err != nil {
-		fmt.Fprintf(stderr, "Blocked: the ARTEX scope gate could not check %s (%v). Try again shortly.\n", strings.Join(targets, ", "), err)
+		fmt.Fprintf(stderr, "Blocked: the ARTEX scope gate could not check this command (%v). Try again shortly.\n", err)
+		return 2
+	}
+	if blocked != "" {
+		fmt.Fprintln(stderr, blocked)
 		return 2
 	}
 	if len(denied) == 0 {
@@ -86,31 +91,35 @@ func runBashScopeHook(stdin io.Reader, stderr io.Writer, scopeURL, tokenFile str
 	return 2
 }
 
-func checkScope(scopeURL, tokenFile string, targets []string) ([]api.ScopeDenial, error) {
+func checkScope(scopeURL, tokenFile, conversation string, targets []string) (string, []api.ScopeDenial, error) {
 	token, err := os.ReadFile(tokenFile) //nolint:gosec // the runner names its own token file
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	body, _ := json.Marshal(map[string]any{"targets": targets})
+	if targets == nil {
+		targets = []string{}
+	}
+	body, _ := json.Marshal(map[string]any{"conversation": conversation, "targets": targets})
 	req, err := http.NewRequest(http.MethodPost, scopeURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Artex-Runner-Token", strings.TrimSpace(string(token)))
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %s", resp.Status)
+		return "", nil, fmt.Errorf("status %s", resp.Status)
 	}
 	var out struct {
-		Denied []api.ScopeDenial `json:"denied"`
+		Blocked string            `json:"blocked"`
+		Denied  []api.ScopeDenial `json:"denied"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return out.Denied, nil
+	return out.Blocked, out.Denied, nil
 }

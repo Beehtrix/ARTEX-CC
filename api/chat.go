@@ -193,6 +193,10 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if payload, err := json.Marshal(ev); err == nil {
 		a.hub.Publish(chatTopic(id), payload)
 	}
+	if rr, ok := a.runner.(*Runner); ok && rr.HoldBeforeSend(r.Context(), id, req.Message) {
+		writeJSON(w, http.StatusAccepted, ev)
+		return
+	}
 	if err := a.runner.Send(id, req.Message); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -133,7 +133,7 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 
 func TestRunnerWithoutShellAllowsOnlyArtexTools(t *testing.T) {
 	r := NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
-	if r.shellArgs() != nil || r.shellEnv() != nil || r.shellHooks() != nil {
+	if r.shellArgs() != nil || r.shellEnv() != nil || r.shellHooks("x") != nil {
 		t.Error("a runner without SetShell adds shell arguments")
 	}
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithRunner(r))
