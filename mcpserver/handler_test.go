@@ -46,3 +46,23 @@ func TestHandlerPassesSessionIDToTools(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCallHookSeesIdentityAndCallEnd(t *testing.T) {
+	t.Parallel()
+	var events []string
+	reg := tools.NewRegistry()
+	reg.Register(tools.Tool{Name: "ping", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		events = append(events, "run")
+		return tools.Result{Content: "pong"}, nil
+	}})
+	srv := New(reg, WithToolCallHook(func(identity string) func() {
+		events = append(events, "start "+identity)
+		return func() { events = append(events, "end "+identity) }
+	}))
+	ctx := tools.WithIdentity(context.Background(), "chat/one")
+	srv.MCPServer().HandleMessage(ctx, json.RawMessage(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{}}}`))
+	if got := strings.Join(events, ", "); got != "start chat/one, run, end chat/one" {
+		t.Errorf("hook events = %q", got)
+	}
+}
