@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +68,7 @@ func (w WrapupSettings) validate() error {
 		return err
 	}
 	switch {
-	case w.GraceSeconds < 0 || w.GraceSeconds > maxWrapupGraceSeconds:
+	case w.GraceSeconds < 1 || w.GraceSeconds > maxWrapupGraceSeconds:
 		return fmt.Errorf("wrapup_grace_seconds must be between 0 and %d", maxWrapupGraceSeconds)
 	case !(w.BudgetUSD >= 0) || math.IsInf(w.BudgetUSD, 0):
 		return errors.New("wrapup_budget_usd must be zero or a positive amount")
@@ -222,47 +225,131 @@ func validateLLMSettings(s *LLMSettings) error {
 	return s.validate()
 }
 
-func (a *API) loadLLMSettings() (LLMSettings, error) {
-	s := defaultLLMSettings()
-	if err := a.files.ReadJSON(llmSettingsPath, &s); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return defaultLLMSettings(), err
+// wrapupKeys are the wrap-up fields of llm.json. Each is stored only once
+// the operator saves a value for it; until then it follows WrapupDefaults,
+// and so the ARTEX_WRAPUP_* variables.
+var wrapupKeys = []string{"wrapup_soft", "wrapup_hard", "wrapup_weekly_soft", "wrapup_grace_seconds", "wrapup_resume", "wrapup_budget_usd"}
+
+type llmSettingsResponse struct {
+	LLMSettings
+	WrapupSaved []string `json:"wrapup_saved"`
+}
+
+// loadLLMSettings reads llm.json once and returns the settings in force and
+// the wrap-up fields it stores. A file that does not parse or validate is
+// ignored, with a warning, so the runner keeps working on the defaults.
+func (a *API) loadLLMSettings() (LLMSettings, []string, error) {
+	var raw json.RawMessage
+	if err := a.files.ReadJSON(llmSettingsPath, &raw); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return defaultLLMSettings(), []string{}, nil
+		}
+		return defaultLLMSettings(), []string{}, err
 	}
-	return s, nil
+	s := defaultLLMSettings()
+	var fields map[string]json.RawMessage
+	err := json.Unmarshal(raw, &s)
+	if err == nil {
+		err = json.Unmarshal(raw, &fields)
+	}
+	if err == nil {
+		err = validateLLMSettings(&s)
+	}
+	if err != nil {
+		slog.Warn("ignoring invalid LLM settings", "path", llmSettingsPath, "err", err)
+		return defaultLLMSettings(), []string{}, nil
+	}
+	saved := []string{}
+	for _, k := range wrapupKeys {
+		if _, ok := fields[k]; ok {
+			saved = append(saved, k)
+		}
+	}
+	return s, saved, nil
 }
 
 func (a *API) llmSettings() LLMSettings {
-	s, _ := a.loadLLMSettings()
+	s, _, _ := a.loadLLMSettings()
 	return s
 }
 
 func (a *API) handleGetLLMSettings(w http.ResponseWriter, r *http.Request) {
-	s, err := a.loadLLMSettings()
+	s, saved, err := a.loadLLMSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s)
+	writeJSON(w, http.StatusOK, llmSettingsResponse{LLMSettings: s, WrapupSaved: saved})
 }
 
+func settingsMap(s LLMSettings) map[string]any {
+	data, _ := json.Marshal(s)
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	return m
+}
+
+// handleUpdateLLMSettings replaces the settings with the body over the
+// defaults. A wrap-up field is stored when the body sets it to a value other
+// than its default, or it was stored already; null unsets it, and leaving
+// it out keeps what is stored. So saving another field does not pin the
+// wrap-up fields to today's environment.
 func (a *API) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request) {
-	s := defaultLLMSettings()
-	if err := decodeBody(r, &s); err != nil {
+	var body map[string]json.RawMessage
+	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := validateLLMSettings(&s); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	raw, _ := json.Marshal(body)
+	s := defaultLLMSettings()
+	if err := json.Unmarshal(raw, &s); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	llmSettingsMu.Lock()
 	defer llmSettingsMu.Unlock()
-	if err := a.files.WriteJSON(llmSettingsPath, s); err != nil {
+	cur, curSaved, err := a.loadLLMSettings()
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s)
+	full, curMap, defMap := settingsMap(s), settingsMap(cur), settingsMap(defaultLLMSettings())
+	saved := []string{}
+	for _, k := range wrapupKeys {
+		v, present := body[k]
+		stored := slices.Contains(curSaved, k)
+		switch {
+		case !present && stored:
+			full[k] = curMap[k]
+		case !present || string(v) == "null":
+			full[k] = defMap[k]
+			continue
+		case !stored && full[k] == defMap[k]:
+			continue
+		}
+		saved = append(saved, k)
+	}
+	data, _ := json.Marshal(full)
+	eff := defaultLLMSettings()
+	if err := json.Unmarshal(data, &eff); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if err := validateLLMSettings(&eff); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, k := range wrapupKeys {
+		if !slices.Contains(saved, k) {
+			delete(full, k)
+		}
+	}
+	if err := a.files.WriteJSON(llmSettingsPath, full); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, llmSettingsResponse{LLMSettings: eff, WrapupSaved: saved})
 }
-
 func (a *API) handleGetLLMStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, LLMStatus{
 		Backends: []BackendStatus{a.claudeBackendStatus(r.Context())},
