@@ -1,6 +1,12 @@
-export type RuleScope = 'tool_name' | 'input'
+export type RuleScope = 'tool_name' | 'input' | 'risk'
 export type RuleAction = 'allow' | 'ask' | 'deny'
-export type ApprovalStatus = 'pending' | 'approved' | 'denied'
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired'
+
+export interface RiskReport {
+  score: number
+  level: 'low' | 'medium' | 'high'
+  reasons?: string[]
+}
 
 export interface InterceptRule {
   id: string
@@ -20,6 +26,7 @@ export interface Approval {
   tool_name: string
   tool_input: unknown
   rule_id: string
+  risk?: RiskReport
   status: ApprovalStatus
   decided_by: string
   decided_at: string
