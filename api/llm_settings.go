@@ -219,7 +219,7 @@ func validateLLMSettings(s *LLMSettings) error {
 	default:
 		return fmt.Errorf("invalid thinking %q", s.Thinking)
 	}
-	return s.WrapupSettings.validate()
+	return s.validate()
 }
 
 func (a *API) loadLLMSettings() (LLMSettings, error) {
