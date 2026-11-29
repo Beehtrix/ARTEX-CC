@@ -81,7 +81,7 @@ See [Plugins](/docs/plugins/) for how the plugin directory is scanned and what a
 
 ## `wrapup signal` flags
 
-`wrapup signal` writes one automatic window of the engagement's [wrap-up](/docs/hands-free/#wrap-up) state and notifies running web UIs, for sources outside `serve` such as the [statusline bridge](/docs/hands-free/#feeding-wrap-up-from-the-statusline). It finds the engagement as `serve` does, from `.artex.json` in `--data`. It prints nothing and exits 0 on success, and it does nothing (still exiting 0) when `ARTEX_WRAPUP=off`. It exits 2 on bad flags and 1 on any other failure, with the reason on stderr.
+`wrapup signal` writes one automatic window of the engagement's [wrap-up](/docs/hands-free/#wrap-up) state and notifies running web UIs, for sources outside `serve` such as the [statusline bridge](/docs/hands-free/#feeding-wrap-up-from-the-statusline). It finds the engagement as `serve` does, from `.artex.json` in `--data`. It never creates a database or migrates one: it refuses a database that `serve` or `init` of the same version has not migrated, with `database schema is behind or ahead of this binary`, and gives up on an unreachable server within a few seconds (a `connect_timeout` in the DSN overrides the 3-second default). The whole call is bounded at 10 seconds. It prints nothing and exits 0 on success, and it does nothing (still exiting 0) when `ARTEX_WRAPUP=off`. It exits 2 on bad flags or an invalid signal, checked before it connects, and 1 on any other failure, with the reason on stderr.
 
 | Flag | Purpose | Default |
 |------|---------|---------|
@@ -91,11 +91,11 @@ See [Plugins](/docs/plugins/) for how the plugin directory is scanned and what a
 | `--utilization F` | Fraction of the window used, from 0 to 1 | |
 | `--used-percentage P` | The same as a percentage from 0 to 100, as Claude Code reports it; above 100 counts as 100 | |
 | `--level L` | `none`, `soft` or `hard`, overriding the level the utilization maps to. With `none`, clears the window | from the utilization |
-| `--resets-at T` | When the window resets, as Unix epoch seconds or RFC 3339. The state ends then; without it, 30 minutes after the last signal | none |
-| `--reason TEXT` | Reason agents see. Keep it the same across calls, so only level changes show up as changes | `<window> usage reached the <level> wrap-up threshold` |
-| `--source TEXT` | What sent the signal, shown with the state | `cli` |
+| `--resets-at T` | When the window resets, as Unix epoch seconds or RFC 3339, at most 31 days ahead. The state ends then; without it, 30 minutes after the last signal. A time already past counts as none | none |
+| `--reason TEXT` | Reason agents see, up to 500 characters. Keep it the same across calls, so only level changes show up as changes | `<window> usage reached the <level> wrap-up threshold` |
+| `--source TEXT` | What sent the signal, shown with the state, up to 100 characters | `cli` |
 
-Pass `--utilization`, `--used-percentage` or `--level`, and at most one of the first two. Without `--level`, the utilization maps to `hard` at `ARTEX_WRAPUP_HARD` or above, to `soft` at `ARTEX_WRAPUP_SOFT` or above (`ARTEX_WRAPUP_WEEKLY_SOFT` for `seven_day`), and to `none` below, which clears the window. A cost feed sends its share of the budget the same way: `--window spend --utilization 0.9`.
+Pass `--utilization`, `--used-percentage` or `--level`, and at most one of the first two. Without `--level`, the utilization maps to `soft` at `ARTEX_WRAPUP_SOFT` or above (`ARTEX_WRAPUP_WEEKLY_SOFT` for `seven_day`) and to `none` below, which clears the window. It maps to `hard` at `ARTEX_WRAPUP_HARD` or above for `five_hour` and `seven_day`, and only at 1 (the whole cap) for `spend` and `budget`. A cost feed sends its share of the budget the same way: `--window spend --utilization 0.9`. The thresholds are read by the process that runs `wrapup signal`, so for the statusline bridge they come from Claude Code's environment.
 
 ```sh
 artex-cc wrapup signal --data ./pentest --window five_hour --utilization 0.93 --resets-at 1767225600
@@ -120,9 +120,9 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_INTENT_LEASE` | | How long a `start_intent` claim stays exclusive, in whole minutes (Go duration such as `2m`). Shorten it only for tests and evals | `30m` |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | | How long an unrestored target change may go with no live claim on its restoration before `graph_overview`, `list_changes`, the report and the eval scorecard flag it, in whole minutes. Set it to about two `/loop` intervals if you loop slower than every 5 minutes | `10m` |
 | `ARTEX_WRAPUP` | | `off` (or a false boolean) ignores automatic [wrap-up](/docs/hands-free/#wrap-up) signals and reads any automatic wrap-up already stored as none; `request_wrapup`, `clear_wrapup` and the web UI's **Wrap up now** still work. Read per process, so set it on every `serve` sharing the database. Any other value that is not `on` or a boolean is a startup error | `on` |
-| `ARTEX_WRAPUP_SOFT` | | Utilization fraction at which an automatic usage window reaches `soft` wrap-up, for every window but `seven_day` | `0.85` |
-| `ARTEX_WRAPUP_WEEKLY_SOFT` | | The same for the `seven_day` window | `0.95` |
-| `ARTEX_WRAPUP_HARD` | | Utilization fraction at which an automatic window reaches `hard`. Each threshold is above 0 and at most 1, and neither soft threshold may exceed it | `0.95` |
+| `ARTEX_WRAPUP_SOFT` | | Utilization fraction at which an automatic window reaches `soft` wrap-up, for every window but `seven_day`. Read by whatever runs [`wrapup signal`](#wrapup-signal-flags) (Claude Code's environment, for the statusline bridge), not by `serve` | `0.85`, or `ARTEX_WRAPUP_HARD` when that is lower |
+| `ARTEX_WRAPUP_WEEKLY_SOFT` | | The same for the `seven_day` window | `0.95`, or `ARTEX_WRAPUP_HARD` when that is lower |
+| `ARTEX_WRAPUP_HARD` | | Utilization fraction at which `five_hour` and `seven_day` reach `hard`; `spend` and `budget` reach it only at 1. Each threshold is above 0 and at most 1, and a soft threshold set above it is an error | `0.95` |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | | Enforce agents' scope widening at once instead of holding it pending (`1`/`true`), or force it off (`0`/`false`). Overrides the engagement's `agent_scope_auto_approve` either way; any value that is not a boolean is a startup error. Reopens the scope-widening risk on purpose; see [Agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) | the engagement's setting, else off |
 | `ARTEX_REQUIRE_IDENTITY` | `--require-identity` | Refuse intent claims from callers without a verified identity (`1`/`true`). Any value that is not a boolean is a startup error. HTTP only | off |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
