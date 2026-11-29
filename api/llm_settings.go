@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 const llmSettingsPath = "settings/llm.json"
@@ -32,8 +34,8 @@ type LLMSettings struct {
 }
 
 // WrapupSettings are the web runner's wrap-up knobs. Soft and Hard are
-// five-hour utilization fractions and WeeklySoft the seven-day one. A zero
-// BudgetUSD turns the spend budget off.
+// five-hour utilization fractions and WeeklySoft the seven-day soft one. A
+// zero BudgetUSD turns the spend budget off.
 type WrapupSettings struct {
 	Soft         float64 `json:"wrapup_soft"`
 	Hard         float64 `json:"wrapup_hard"`
@@ -45,17 +47,24 @@ type WrapupSettings struct {
 
 // WrapupDefaults are the wrap-up settings in force until the operator saves
 // others in LLM settings. Serve sets them from the ARTEX_WRAPUP_* variables.
-var WrapupDefaults = WrapupSettings{Soft: 0.85, Hard: 0.95, WeeklySoft: 0.95, GraceSeconds: 180}
+var WrapupDefaults = WrapupSettings{
+	Soft:         tools.DefaultWrapupThresholds.Soft,
+	Hard:         tools.DefaultWrapupThresholds.Hard,
+	WeeklySoft:   tools.DefaultWrapupThresholds.WeeklySoft,
+	GraceSeconds: 180,
+}
 
 const maxWrapupGraceSeconds = 3600
 
+func (w WrapupSettings) thresholds() tools.WrapupThresholds {
+	return tools.WrapupThresholds{Soft: w.Soft, Hard: w.Hard, WeeklySoft: w.WeeklySoft}
+}
+
 func (w WrapupSettings) validate() error {
-	fraction := func(v float64) bool { return v > 0 && v <= 1 }
+	if err := w.thresholds().Validate(); err != nil {
+		return err
+	}
 	switch {
-	case !fraction(w.Soft) || !fraction(w.Hard) || w.Soft >= w.Hard:
-		return errors.New("wrapup_soft and wrapup_hard must be fractions above 0 and at most 1, with wrapup_soft below wrapup_hard")
-	case !fraction(w.WeeklySoft):
-		return errors.New("wrapup_weekly_soft must be a fraction above 0 and at most 1")
 	case w.GraceSeconds < 0 || w.GraceSeconds > maxWrapupGraceSeconds:
 		return fmt.Errorf("wrapup_grace_seconds must be between 0 and %d", maxWrapupGraceSeconds)
 	case !(w.BudgetUSD >= 0) || math.IsInf(w.BudgetUSD, 0):
@@ -64,29 +73,16 @@ func (w WrapupSettings) validate() error {
 	return nil
 }
 
-// ParseWrapupEnv reads ARTEX_WRAPUP_SOFT, ARTEX_WRAPUP_HARD and
-// ARTEX_WRAPUP_WEEKLY_SOFT (fractions), ARTEX_WRAPUP_GRACE (a duration),
-// ARTEX_WRAPUP_RESUME (a boolean) and ARTEX_WRAPUP_BUDGET_USD over the
-// built-in defaults.
+// ParseWrapupEnv reads the thresholds with tools.ParseWrapupThresholds, then
+// ARTEX_WRAPUP_GRACE (a duration), ARTEX_WRAPUP_RESUME (a boolean) and
+// ARTEX_WRAPUP_BUDGET_USD over the built-in defaults.
 func ParseWrapupEnv(getenv func(string) string) (WrapupSettings, error) {
 	w := WrapupDefaults
-	for _, f := range []struct {
-		name string
-		dst  *float64
-	}{
-		{"ARTEX_WRAPUP_SOFT", &w.Soft},
-		{"ARTEX_WRAPUP_HARD", &w.Hard},
-		{"ARTEX_WRAPUP_WEEKLY_SOFT", &w.WeeklySoft},
-		{"ARTEX_WRAPUP_BUDGET_USD", &w.BudgetUSD},
-	} {
-		if v := strings.TrimSpace(getenv(f.name)); v != "" {
-			n, err := strconv.ParseFloat(v, 64)
-			if err != nil {
-				return w, fmt.Errorf("%s=%q is not a number", f.name, v)
-			}
-			*f.dst = n
-		}
+	t, err := tools.ParseWrapupThresholds(getenv)
+	if err != nil {
+		return w, err
 	}
+	w.Soft, w.Hard, w.WeeklySoft = t.Soft, t.Hard, t.WeeklySoft
 	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_GRACE")); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d < 0 || d%time.Second != 0 {
@@ -100,6 +96,13 @@ func ParseWrapupEnv(getenv func(string) string) (WrapupSettings, error) {
 			return w, fmt.Errorf("ARTEX_WRAPUP_RESUME=%q is not a boolean", v)
 		}
 		w.Resume = b
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_BUDGET_USD")); v != "" {
+		n, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return w, fmt.Errorf("ARTEX_WRAPUP_BUDGET_USD=%q is not a number", v)
+		}
+		w.BudgetUSD = n
 	}
 	if err := w.validate(); err != nil {
 		return w, fmt.Errorf("ARTEX_WRAPUP_*: %w", err)
