@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -16,6 +17,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 // Values of ARTEX_CHAT_SHELL.
@@ -164,7 +168,7 @@ func (r *Runner) shellEnv() []string {
 
 // shellHooks is the settings' hooks block: a PreToolUse hook on Bash that
 // refuses commands naming a target outside the engagement scope.
-func (r *Runner) shellHooks() map[string]any {
+func (r *Runner) shellHooks(id string) map[string]any {
 	if !r.shell.Enabled {
 		return nil
 	}
@@ -172,6 +176,7 @@ func (r *Runner) shellHooks() map[string]any {
 		shellQuote(r.shellExe), "hook", "bash-scope",
 		"--url", shellQuote(r.shell.ScopeURL),
 		"--token-file", shellQuote(r.scopeTokenPath),
+		"--conversation", shellQuote(id),
 	}, " ")
 	return map[string]any{
 		"PreToolUse": []any{map[string]any{
@@ -179,6 +184,56 @@ func (r *Runner) shellHooks() map[string]any {
 			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": 30}},
 		}},
 	}
+}
+
+const (
+	shellBeforeUsage = "Blocked: ARTEX checks this session's usage limits before it runs shell commands, and claude reports them only after the session's first tool result. Run the command again."
+	shellHeld        = "Blocked: this session started over a wrap-up threshold and is paused until the operator chooses whether to proceed."
+	// usageGrace is how long the gate waits, after the first tool result,
+	// for the usage reading claude sends right after it, if it sends one.
+	usageGrace = 2 * time.Second
+)
+
+// shellGate is why a conversation may not run a shell command yet, or
+// empty. Before its process reports a tool result, claude has sent no usage
+// reading, so a command could run in a session the runner would hold; one
+// that is being held may not run anything. Without readings, as with an API
+// key, only the first command waits for a tool result.
+func (r *Runner) shellGate(ctx context.Context, id string) string {
+	w := r.wrapup
+	if w == nil || !tools.WrapupAutomatic {
+		return ""
+	}
+	r.mu.Lock()
+	rc := r.processes[id]
+	r.mu.Unlock()
+	if rc == nil {
+		return ""
+	}
+	if !rc.readUsage.Load() {
+		if !rc.toolResulted.Load() {
+			return shellBeforeUsage
+		}
+		t := time.NewTimer(usageGrace)
+		defer t.Stop()
+		for !rc.readUsage.Load() {
+			select {
+			case <-ctx.Done():
+				return shellBeforeUsage
+			case <-t.C:
+				// No reading came, so this session reports none; stop waiting.
+				rc.readUsage.Store(true)
+				return ""
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.holding[id] {
+		return shellHeld
+	}
+	return ""
 }
 
 // chownWorkspace hands a conversation's workspace to the executor, so its
@@ -220,7 +275,8 @@ func (a *API) RunnerScopeHandler() http.Handler {
 			return
 		}
 		var body struct {
-			Targets []string `json:"targets"`
+			Conversation string   `json:"conversation"`
+			Targets      []string `json:"targets"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid body")
@@ -229,6 +285,12 @@ func (a *API) RunnerScopeHandler() http.Handler {
 		if len(body.Targets) > maxScopeTargets {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d targets", maxScopeTargets))
 			return
+		}
+		if body.Conversation != "" {
+			if msg := runner.shellGate(r.Context(), body.Conversation); msg != "" {
+				writeJSON(w, http.StatusOK, map[string]any{"blocked": msg, "denied": []ScopeDenial{}})
+				return
+			}
 		}
 		denied := []ScopeDenial{}
 		for _, t := range body.Targets {

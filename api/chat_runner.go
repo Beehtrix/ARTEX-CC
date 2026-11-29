@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,8 +87,12 @@ type runningConv struct {
 	stderr    *limitedBuffer
 	started   time.Time
 	lastCost  float64
-	// readUsage is set once the process has reported a rate limit.
-	readUsage bool
+	// readUsage is set once the runner has acted on the process's first
+	// rate limit reading.
+	readUsage atomic.Bool
+	// toolResulted is set once the process has reported a tool result,
+	// after which claude has sent its first usage reading if it sends any.
+	toolResulted atomic.Bool
 }
 
 type limitedBuffer struct {
@@ -194,7 +199,7 @@ func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if hooks := r.shellHooks(); hooks != nil {
+	if hooks := r.shellHooks(id); hooks != nil {
 		var settings map[string]any
 		if err := json.Unmarshal([]byte(data), &settings); err != nil {
 			return "", err
@@ -711,16 +716,19 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	for _, ev := range parsed.events {
 		r.emit(id, ev)
 	}
+	if !rc.toolResulted.Load() && slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
+		defer rc.toolResulted.Store(true)
+	}
 	if stuck {
 		r.releaseClaims(id, ReleaseStuck)
 	}
 	if parsed.rateLimit != nil {
 		hold := ""
-		if !rc.readUsage {
-			rc.readUsage = true
+		if !rc.readUsage.Load() {
 			hold = id
 		}
 		r.wrapupRateLimit(hold, parsed.rateLimit)
+		rc.readUsage.Store(true)
 	}
 	if parsed.result != nil {
 		r.wrapupResult(id, parsed.result)
@@ -831,12 +839,14 @@ func (r *Runner) setStatus(id, status string) {
 	}
 }
 
-// forceIdle sets a stopped conversation idle, limited included.
+// forceIdle sets a stopped conversation idle, limited and held included,
+// dropping a held message.
 func (r *Runner) forceIdle(id string) {
 	var changed bool
 	_, err := r.store.Update(id, func(c *Conversation) {
 		changed = c.Status != ChatStatusIdle
 		c.Status = ChatStatusIdle
+		c.HeldMessage = ""
 	})
 	if err != nil {
 		if !errors.Is(err, ErrConversationNotFound) {

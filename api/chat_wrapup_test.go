@@ -618,3 +618,77 @@ func weekly(util float64, resets time.Time) *ChatRateLimit {
 		Windows: map[string]ChatRateWindow{"seven_day": {Utilization: util, ResetsAt: resets.Unix(), Status: "allowed"}},
 	}
 }
+
+func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.r.wrapupRateLimit("", weekly(0.95, h.clock.Now().Add(72*time.Hour)))
+	conv, err := h.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if !h.r.HoldBeforeSend(context.Background(), conv.ID, "scan 10.0.20.0/24") {
+		t.Fatal("a message sent over an undecided threshold was not held")
+	}
+	h.r.HoldBeforeSend(context.Background(), conv.ID, "and report")
+	c, _ := h.chat.Get(conv.ID)
+	if c.Status != ChatStatusHeld || c.HeldMessage != "scan 10.0.20.0/24\n\nand report" || holdEvent(t, h.chat, conv.ID) == nil {
+		t.Fatalf("held conversation = %+v", c)
+	}
+	if n := h.linesContaining("scan 10.0.20.0"); n != 0 {
+		t.Fatalf("the held message reached claude %d times", n)
+	}
+
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("scan 10.0.20.0") == 1 })
+	if n := h.linesContaining("chose to proceed"); n != 0 {
+		t.Errorf("the proceed note was sent instead of the held message")
+	}
+	evs, _ := h.chat.Events(conv.ID, 0)
+	for _, ev := range evs {
+		if ev.Kind == ChatKindUser {
+			t.Errorf("resume added the held message to the transcript again: %q", ev.Text)
+		}
+	}
+	if c, _ := h.chat.Get(conv.ID); c.HeldMessage != "" {
+		t.Errorf("held message kept after proceeding: %q", c.HeldMessage)
+	}
+	if h.r.HoldBeforeSend(context.Background(), conv.ID, "next") {
+		t.Error("held again after the operator proceeded")
+	}
+}
+
+func TestShellGate(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	h.r.mu.Lock()
+	rc := h.r.processes[id]
+	h.r.mu.Unlock()
+	ctx := context.Background()
+
+	if msg := h.r.shellGate(ctx, id); msg != shellBeforeUsage {
+		t.Errorf("before any tool result = %q", msg)
+	}
+	rc.toolResulted.Store(true)
+	start := time.Now()
+	if msg := h.r.shellGate(ctx, id); msg != "" || time.Since(start) < usageGrace {
+		t.Errorf("without a reading after the grace = %q after %s", msg, time.Since(start))
+	}
+	if !rc.readUsage.Load() {
+		t.Error("a session without readings is waited on again")
+	}
+	h.r.wrapup.mu.Lock()
+	h.r.wrapup.holding[id] = true
+	h.r.wrapup.mu.Unlock()
+	if msg := h.r.shellGate(ctx, id); msg != shellHeld {
+		t.Errorf("while holding = %q", msg)
+	}
+	if msg := h.r.shellGate(ctx, "unknown"); msg != "" {
+		t.Errorf("unknown conversation = %q", msg)
+	}
+}
