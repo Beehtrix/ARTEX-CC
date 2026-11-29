@@ -87,3 +87,23 @@ func TestParseWrapupThresholds(t *testing.T) {
 		}
 	}
 }
+
+func TestWrapupThresholdsValidate(t *testing.T) {
+	t.Parallel()
+	if err := DefaultWrapupThresholds.Validate(); err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+	if err := (WrapupThresholds{Soft: 0.9, Hard: 0.9, WeeklySoft: 0.9}).Validate(); err != nil {
+		t.Errorf("soft equal to hard: %v", err)
+	}
+	for _, th := range []WrapupThresholds{
+		{Soft: 0, Hard: 0.95, WeeklySoft: 0.95},
+		{Soft: 0.85, Hard: 1.2, WeeklySoft: 0.95},
+		{Soft: 0.96, Hard: 0.95, WeeklySoft: 0.9},
+		{Soft: 0.85, Hard: 0.9, WeeklySoft: 0.95},
+	} {
+		if err := th.Validate(); err == nil {
+			t.Errorf("%+v: no error", th)
+		}
+	}
+}

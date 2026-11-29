@@ -84,3 +84,21 @@ func ParseWrapupThresholds(getenv func(string) string) (WrapupThresholds, error)
 	}
 	return t, nil
 }
+
+// Validate applies ParseWrapupThresholds's rules to thresholds set another
+// way, such as in the web UI's settings: each is a fraction above 0 and at
+// most 1, and neither soft threshold is above Hard.
+func (t WrapupThresholds) Validate() error {
+	for _, v := range []struct {
+		name string
+		f    float64
+	}{{"soft", t.Soft}, {"hard", t.Hard}, {"weekly soft", t.WeeklySoft}} {
+		if math.IsNaN(v.f) || v.f <= 0 || v.f > 1 {
+			return fmt.Errorf("the %s wrap-up threshold %g is not a fraction above 0 and at most 1", v.name, v.f)
+		}
+	}
+	if t.Soft > t.Hard || t.WeeklySoft > t.Hard {
+		return fmt.Errorf("a soft wrap-up threshold (%g, weekly %g) is above the hard one (%g)", t.Soft, t.WeeklySoft, t.Hard)
+	}
+	return nil
+}
