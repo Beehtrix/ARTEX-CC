@@ -109,6 +109,14 @@ func main() {
 	identityFlag := flag.Bool("identity", true, "with --transport http, give each instance its own X-Artex-Identity instead of asking it to pick an owner (false keeps the anonymous owner path)")
 	flag.Parse()
 
+	// Each claude instance spawns the MCP server from its own working
+	// directory, so a relative --artex path would not resolve there.
+	if strings.ContainsRune(*artexBin, filepath.Separator) {
+		if abs, err := filepath.Abs(*artexBin); err == nil {
+			*artexBin = abs
+		}
+	}
+
 	if flag.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "usage: eval-runner [flags] <scenario.yml>")
 		os.Exit(1)
@@ -255,6 +263,11 @@ func main() {
 				slog.Warn("failed to write coordination summary", "err", err)
 			}
 		}
+	}
+
+	if scenario.Wrapup != nil && !*skipClaude && wrapupAt.IsZero() {
+		slog.Warn("the scenario wrap-up never fired: every instance ended before wrapup.after", "after", scenario.Wrapup.AfterRaw)
+		scorecard.Wrapup = &WrapupScore{Level: scenario.Wrapup.Level}
 	}
 
 	if !wrapupAt.IsZero() && len(runs) > 0 {
