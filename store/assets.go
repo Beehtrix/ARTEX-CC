@@ -620,9 +620,13 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 		offset = 0
 	}
 
+	broad, err := s.tooBroadTaskScopeIDs(ctx, taskID)
+	if err != nil {
+		return nil, 0, err
+	}
 	typeFilter := ""
-	args := []any{taskID}
-	nextArg := 2
+	args := []any{taskID, broad}
+	nextArg := 3
 	if assetType != "" {
 		typeFilter = fmt.Sprintf(" AND a.type = $%d", nextArg)
 		args = append(args, assetType)
@@ -640,7 +644,7 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 				(ts.kind = 'cidr' AND try_inet(a.ip) <<= ts.net) OR
 				(ts.kind = 'company' AND a.company_id = ts.company_id)
 			)
-			WHERE ts.task_id = $1 AND NOT ts.pending` + typeFilter + `
+			WHERE ts.task_id = $1 AND NOT ts.pending AND ts.id <> ALL($2::bigint[])` + typeFilter + `
 		)
 		SELECT %s
 		FROM assets a

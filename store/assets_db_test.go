@@ -378,7 +378,15 @@ func TestListUntestedAssets(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	now := time.Now()
 
+	mock.ExpectQuery("SELECT id, kind").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "kind", "domain", "net"}).
+			AddRow(int64(7), "root_domain", "untested.com", "").
+			AddRow(int64(8), "cidr", "", "0.0.0.0/0").
+			AddRow(int64(9), "subdomain", "*.com", ""))
+
 	mock.ExpectQuery("SELECT COUNT").
+		WithArgs(int64(1), "{8,9}").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 
 	mock.ExpectQuery("SELECT .+ FROM assets a").
@@ -410,7 +418,11 @@ func TestListUntestedAssets_WithType(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
 
+	mock.ExpectQuery("SELECT id, kind").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "kind", "domain", "net"}))
+
 	mock.ExpectQuery("SELECT COUNT").
+		WithArgs(int64(1), "{}", "service").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
 	mock.ExpectQuery("SELECT .+ FROM assets a").
