@@ -104,7 +104,7 @@ The Docker image also reads these on startup:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `ARTEX_GOAL` | Goal for the engagement created on first run | `Pentest engagement` |
+| `ARTEX_GOAL` | Name of the engagement created on the first start of a fresh `data` volume; ignored after that. Optional: agents set the working goals with `set_goals`, and `update_engagement` renames it later | `Pentest engagement` |
 | `ARTEX_PROXY` | Recording proxy listen address | `0.0.0.0:8788` |
 | `ARTEX_PROXY_AUTH` | Proxy credentials for clients outside the container, generated into `/app/data/proxy-auth` when unset | generated |
 | `ARTEX_PUBLIC_URL` | Web UI URL the startup banner and `web-info` show | `http://localhost:9400` |

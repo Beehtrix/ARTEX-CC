@@ -132,12 +132,6 @@ docker compose cp artex:/app/data/traffic/_ca/mitmproxy-ca-cert.pem ./artex-ca.p
 
 Then trust `artex-ca.pem` as in [Proxy CA trust](/docs/configuration/#proxy-ca-trust), or pass it per tool, for example `curl --cacert artex-ca.pem`.
 
-To set the engagement goal, pass `ARTEX_GOAL` on the first run (later runs reuse the engagement already in the `data` volume):
-
-```sh
-ARTEX_GOAL="Pentest example.com" docker compose up
-```
-
 Connect Claude Code over HTTP:
 
 ```json
@@ -173,6 +167,8 @@ Or use the stdio transport through Docker:
 ```
 
 The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
+
+You do not need to set a goal before the first start. The container creates an engagement named `Pentest engagement`, and the goals Claude works toward come from what you ask it, such as "pentest example.com, starting with reconnaissance", which it records with `set_goals`. To rename the engagement later, ask Claude to update the engagement goal (`update_engagement`). `ARTEX_GOAL` only pre-seeds that name, and only on the very first start of a fresh `data` volume; see [Configuration](/docs/configuration/#environment-variables).
 
 ## Next steps
 
