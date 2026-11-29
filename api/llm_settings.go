@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
 const llmSettingsPath = "settings/llm.json"
@@ -22,8 +26,85 @@ type LLMSettings struct {
 	MaxParallelSubagents int    `json:"max_parallel_subagents"`
 	MaxTurns             int    `json:"max_turns"`
 	MaxConversations     int    `json:"max_conversations"`
-	Thinking             string `json:"thinking"`
-	GlobalSystemPrompt   string `json:"global_system_prompt"`
+	WrapupSettings
+	Thinking           string `json:"thinking"`
+	GlobalSystemPrompt string `json:"global_system_prompt"`
+}
+
+// WrapupSettings are the web runner's wrap-up knobs. Soft and Hard are
+// five-hour utilization fractions and WeeklySoft the seven-day one. A zero
+// BudgetUSD turns the spend budget off.
+type WrapupSettings struct {
+	Soft         float64 `json:"wrapup_soft"`
+	Hard         float64 `json:"wrapup_hard"`
+	WeeklySoft   float64 `json:"wrapup_weekly_soft"`
+	GraceSeconds int     `json:"wrapup_grace_seconds"`
+	Resume       bool    `json:"wrapup_resume"`
+	BudgetUSD    float64 `json:"wrapup_budget_usd"`
+}
+
+// WrapupDefaults are the wrap-up settings in force until the operator saves
+// others in LLM settings. Serve sets them from the ARTEX_WRAPUP_* variables.
+var WrapupDefaults = WrapupSettings{Soft: 0.85, Hard: 0.95, WeeklySoft: 0.95, GraceSeconds: 180}
+
+const maxWrapupGraceSeconds = 3600
+
+func (w WrapupSettings) validate() error {
+	fraction := func(v float64) bool { return v > 0 && v <= 1 }
+	switch {
+	case !fraction(w.Soft) || !fraction(w.Hard) || w.Soft >= w.Hard:
+		return errors.New("wrapup_soft and wrapup_hard must be fractions above 0 and at most 1, with wrapup_soft below wrapup_hard")
+	case !fraction(w.WeeklySoft):
+		return errors.New("wrapup_weekly_soft must be a fraction above 0 and at most 1")
+	case w.GraceSeconds < 0 || w.GraceSeconds > maxWrapupGraceSeconds:
+		return fmt.Errorf("wrapup_grace_seconds must be between 0 and %d", maxWrapupGraceSeconds)
+	case !(w.BudgetUSD >= 0) || math.IsInf(w.BudgetUSD, 0):
+		return errors.New("wrapup_budget_usd must be zero or a positive amount")
+	}
+	return nil
+}
+
+// ParseWrapupEnv reads ARTEX_WRAPUP_SOFT, ARTEX_WRAPUP_HARD and
+// ARTEX_WRAPUP_WEEKLY_SOFT (fractions), ARTEX_WRAPUP_GRACE (a duration),
+// ARTEX_WRAPUP_RESUME (a boolean) and ARTEX_WRAPUP_BUDGET_USD over the
+// built-in defaults.
+func ParseWrapupEnv(getenv func(string) string) (WrapupSettings, error) {
+	w := WrapupDefaults
+	for _, f := range []struct {
+		name string
+		dst  *float64
+	}{
+		{"ARTEX_WRAPUP_SOFT", &w.Soft},
+		{"ARTEX_WRAPUP_HARD", &w.Hard},
+		{"ARTEX_WRAPUP_WEEKLY_SOFT", &w.WeeklySoft},
+		{"ARTEX_WRAPUP_BUDGET_USD", &w.BudgetUSD},
+	} {
+		if v := strings.TrimSpace(getenv(f.name)); v != "" {
+			n, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				return w, fmt.Errorf("%s=%q is not a number", f.name, v)
+			}
+			*f.dst = n
+		}
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_GRACE")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 || d%time.Second != 0 {
+			return w, fmt.Errorf("ARTEX_WRAPUP_GRACE=%q is not a whole number of seconds, such as 3m or 90s", v)
+		}
+		w.GraceSeconds = int(d / time.Second)
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_WRAPUP_RESUME")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return w, fmt.Errorf("ARTEX_WRAPUP_RESUME=%q is not a boolean", v)
+		}
+		w.Resume = b
+	}
+	if err := w.validate(); err != nil {
+		return w, fmt.Errorf("ARTEX_WRAPUP_*: %w", err)
+	}
+	return w, nil
 }
 
 type LLMStatus struct {
@@ -97,6 +178,7 @@ func defaultLLMSettings() LLMSettings {
 		MaxParallelSubagents: 3,
 		MaxTurns:             50,
 		MaxConversations:     4,
+		WrapupSettings:       WrapupDefaults,
 		Thinking:             "default",
 		GlobalSystemPrompt:   "You are an autonomous pentesting assistant driving an ARTEX engagement through ARTEX-CC. Use the MCP tools (graph_overview, insert_asset, insert_finding, etc.) to track assets, findings, and coverage. When a conversation starts, even with a greeting, orient to the engagement by calling graph_overview, then ask what target or technique to focus on. Be direct and task-focused, and skip small talk.",
 	}
@@ -134,7 +216,7 @@ func validateLLMSettings(s *LLMSettings) error {
 	default:
 		return fmt.Errorf("invalid thinking %q", s.Thinking)
 	}
-	return nil
+	return s.WrapupSettings.validate()
 }
 
 func (a *API) loadLLMSettings() (LLMSettings, error) {
