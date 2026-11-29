@@ -83,7 +83,31 @@ The notice repeats on every call on purpose, since subagents share their parent'
 
 Start one by hand with **Wrap up now** on the web UI's Tasks page (`POST /api/wrapup` with `{"level": "soft" | "hard", "reason": "..."}`), or by telling the agent, which calls `request_wrapup`. A wrap-up you start in the web UI stays until you clear it there, with **Clear wrap-up** (`POST /api/wrapup` with `{"level": "none"}`), which ends every active window. An agent's `request_wrapup` lasts two hours unless cleared, so a spurious request cannot stop a loop for good, and it never lowers a wrap-up someone else set: on yours it can only raise the level, and it stays yours. An agent's `clear_wrapup` ends only what agents requested; it is refused while you or an automatic source have the engagement wrapping up. `GET /api/wrapup` returns the effective state and every active window.
 
-Wrap-up is on by default but does nothing without a signal: nothing changes until something sets the state. For now only the manual triggers above set it. Automatic sources (the web UI runner's usage-limit readings, a statusline bridge for interactive sessions, a spend budget) are planned. Each sets only its own window, from utilization as a fraction from 0 to 1, and its state ends by itself once its `resets_at` passes, or 30 minutes after its last signal when it has no `resets_at`. When you clear a wrap-up an automatic source set, that window ignores its source until its `resets_at` (or for 30 minutes), so it does not come straight back. `ARTEX_WRAPUP=off` ignores automatic signals and automatic state already stored, while manual requests still work. It is read by each process, so set it on every `serve` sharing the database. Usage limits are account-wide, not per engagement.
+Wrap-up is on by default but does nothing without a signal: nothing changes until something sets the state. Besides the manual triggers above, the [statusline bridge](#feeding-wrap-up-from-the-statusline) below sets it for interactive and `/loop` sessions, and any other feed can call [`artex-cc wrapup signal`](/docs/configuration/#wrapup-signal-flags). Further automatic sources (the web UI runner's usage-limit readings, a spend budget) are planned. Each sets only its own window, from utilization as a fraction from 0 to 1: `soft` from 0.85 (0.95 for `seven_day`) and `hard` from 0.95, set by `ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_WEEKLY_SOFT` and `ARTEX_WRAPUP_HARD`. Its state ends by itself once its `resets_at` passes, or 30 minutes after its last signal when it has no `resets_at`. When you clear a wrap-up an automatic source set, that window ignores its source until its `resets_at` (or for 30 minutes), so it does not come straight back. `ARTEX_WRAPUP=off` ignores automatic signals and automatic state already stored, while manual requests still work. It is read by each process, so set it on every `serve` sharing the database, and on whatever runs `wrapup signal`.
+
+### Feeding wrap-up from the statusline
+
+Claude Code hands usage-limit figures to an interactive session in one place only: the `rate_limits` object in the JSON its [status line](https://code.claude.com/docs/en/statusline) command receives on stdin (hooks get none). It is there for Pro, Max and Ultra subscribers, after the session's first response, as `rate_limits.five_hour` and `rate_limits.seven_day`, each with `used_percentage` (0 to 100) and `resets_at` (Unix epoch seconds), plus `rate_limits.spend_limit` behind a gateway that sets a spend limit. API-key sessions get no `rate_limits`, so nothing is signaled.
+
+[`examples/statusline/artex-wrapup-statusline.sh`](https://github.com/SREsAreHumanToo/ARTEX-CC/blob/main/examples/statusline/artex-wrapup-statusline.sh) bridges it. It runs `artex-cc wrapup signal` for `five_hour`, `seven_day` and `spend` (from `spend_limit`), only when a window's `used_percentage` or `resets_at` has changed since the last signal it sent, in the background so the status line never waits on the database, and then prints an ordinary status line with the model, directory and usage. It needs `jq` and `artex-cc` on `PATH`.
+
+```sh
+cp examples/statusline/artex-wrapup-statusline.sh ~/.claude/
+chmod +x ~/.claude/artex-wrapup-statusline.sh
+```
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "ARTEX_PG=postgres://localhost/ccartex ARTEX_STATUSLINE_DATA=/home/me/pentest ~/.claude/artex-wrapup-statusline.sh"
+  }
+}
+```
+
+`ARTEX_STATUSLINE_DATA` is the engagement's data directory, as an absolute path, since the status line runs in the session's working directory. It remembers what it sent in `~/.local/state/artex-wrapup-statusline/` (under `XDG_STATE_HOME` when set). Without `ARTEX_PG` and `ARTEX_STATUSLINE_DATA` it only prints the status line.
+
+Usage limits are account-wide, not per engagement. Two engagements run on one account share the same limit, but each sees only the signals sent to its own data directory: an engagement no status line feeds never wraps up, however close the account is to its limit. To feed several, list their data directories separated by `:` in `ARTEX_STATUSLINE_DATA`.
 
 ## Stopping
 
