@@ -13,15 +13,22 @@
 #   ARTEX_STATUSLINE_DATA    engagement data directory (where .artex.json is);
 #                            several directories separated by ':' feed each one
 #   ARTEX_CC_BIN             artex-cc binary (default: artex-cc)
+#   ARTEX_WRAPUP_SOFT, ARTEX_WRAPUP_HARD, ARTEX_WRAPUP_WEEKLY_SOFT, ARTEX_WRAPUP
+#                            read by artex-cc wrapup signal, as documented
 #
 # Without ARTEX_PG and ARTEX_STATUSLINE_DATA it only prints the status line.
-# It signals a window only when its used_percentage or resets_at changes,
-# remembering what it last sent in one small file per window. The signal
-# runs in the background so the status line never waits on the database;
-# the file is written only after every signal succeeded, so a failed or
-# cancelled run is retried on the next update.
+# It signals a window for a directory only when that window's
+# used_percentage or resets_at, the directory or the DSN (kept as a hash)
+# changed since the last signal that succeeded there. Signals run in the
+# background so the status line never waits on the database, and a failed
+# or canceled run is retried on the next update.
 
 set -u
+
+if ! command -v jq >/dev/null 2>&1; then
+	printf '%s\n' "[artex statusline: install jq]"
+	exit 0
+fi
 
 input=$(cat)
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/artex-wrapup-statusline"
@@ -32,30 +39,59 @@ IFS=$'\x1f' read -r model dir five_pct five_resets week_pct week_resets spend_pc
 	jq -r '[
 		.model.display_name // "",
 		.workspace.current_dir // "",
-		(.rate_limits.five_hour.used_percentage // "" | tostring),
-		(.rate_limits.five_hour.resets_at // "" | tostring),
-		(.rate_limits.seven_day.used_percentage // "" | tostring),
-		(.rate_limits.seven_day.resets_at // "" | tostring),
-		(.rate_limits.spend_limit.used_percentage // "" | tostring),
-		(.rate_limits.spend_limit.resets_at // "" | tostring)
-	] | join("\u001f")' <<<"$input" 2>/dev/null
+		.rate_limits.five_hour.used_percentage // "",
+		.rate_limits.five_hour.resets_at // "",
+		.rate_limits.seven_day.used_percentage // "",
+		.rate_limits.seven_day.resets_at // "",
+		.rate_limits.spend_limit.used_percentage // "",
+		.rate_limits.spend_limit.resets_at // ""
+	] | map(tostring | gsub("[\\n\\r\u001f]"; " ")) | join("\u001f")' <<<"$input" 2>/dev/null
 )
 
+hash() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		printf '%s' "$1" | sha256sum | cut -d' ' -f1
+	elif command -v shasum >/dev/null 2>&1; then
+		printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+	else
+		printf '%s' "$1" | cksum | cut -d' ' -f1
+	fi
+}
+
+wrapup_off() {
+	case "${ARTEX_WRAPUP:-}" in
+	[Oo][Ff][Ff] | 0 | [Ff] | [Ff][Aa][Ll][Ss][Ee]) return 0 ;;
+	esac
+	return 1
+}
+
 feed() {
-	local window=$1 pct=$2 resets=$3 key file d dirs args
+	local window=$1 pct=$2 resets=$3 pg_hash d dirs args key file pending=()
 	[ -n "$pct" ] && [ -n "${ARTEX_PG:-}" ] && [ -n "$data_dirs" ] || return 0
-	key="$pct $resets $data_dirs"
-	file="$state_dir/$window"
-	[ "$(cat "$file" 2>/dev/null)" = "$key" ] && return 0
-	mkdir -p "$state_dir" || return 0
+	wrapup_off && return 0
+	pg_hash=$(hash "$ARTEX_PG")
 	IFS=: read -ra dirs <<<"$data_dirs"
+	for d in "${dirs[@]}"; do
+		[ -n "$d" ] || continue
+		key="$pct $resets $pg_hash $d"
+		file="$state_dir/$window.$(hash "$d")"
+		[ "$(cat "$file" 2>/dev/null)" = "$key" ] || pending+=("$d")
+	done
+	[ "${#pending[@]}" -gt 0 ] || return 0
+	mkdir -p "$state_dir" || return 0
 	args=(--window "$window" --used-percentage "$pct" --source statusline)
 	[ -n "$resets" ] && args+=(--resets-at "$resets")
 	(
-		for d in "${dirs[@]}"; do
-			"$artex" wrapup signal --data "$d" "${args[@]}" || exit 1
+		if command -v flock >/dev/null 2>&1; then
+			exec 9>"$state_dir/$window.lock" || exit 0
+			flock -n 9 || exit 0
+		fi
+		for d in "${pending[@]}"; do
+			"$artex" wrapup signal --data "$d" "${args[@]}" || continue
+			key="$pct $resets $pg_hash $d"
+			file="$state_dir/$window.$(hash "$d")"
+			printf '%s\n' "$key" >"$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"
 		done
-		printf '%s\n' "$key" >"$file"
 	) </dev/null >/dev/null 2>&1 &
 }
 
