@@ -93,6 +93,9 @@ func (s *Server) releaseEndedSession(id string, identities []string) {
 		case n > 0:
 			slog.Info("released intent claims of an ended session", "holder", tools.OwnerLabel(holder), "claims", n)
 			released += n
+			if s.onRelease != nil {
+				s.onRelease(tools.OwnerLabel(holder), n)
+			}
 		}
 	}
 	// Notified as release_intent, the tool with the same effect, so the web

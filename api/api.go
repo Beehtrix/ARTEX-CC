@@ -20,6 +20,7 @@ type API struct {
 	claudeBin string
 	hub       *Hub
 	changes   changeBatcher
+	unowned   unownedAlerts
 	logs      *LogBuffer
 	chat      *ChatStore
 	runner    ChatRunner

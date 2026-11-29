@@ -1,9 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useSSE, type SSEEvent } from './useSSE'
 import { toast } from 'sonner'
 import { incrementUnread } from './useUnreadFindings'
 import { conversationsKey } from './useConversations'
+import type { ChangeUnownedAlert, ClaimsReleasedAlert, EngagementData } from '../lib/types'
 
 function eventLabel(data: unknown): string | undefined {
   if (data && typeof data === 'object') {
@@ -45,10 +47,56 @@ export const invalidations: Record<string, readonly string[]> = {
   conversation_updated: conversationKeys,
   conversation_deleted: conversationKeys,
   conversation_status: conversationKeys,
+  claims_released: graphKeys,
+  change_unowned_over_threshold: ['engagement'],
+}
+
+const releaseReasons: Record<string, string> = {
+  exited: 'its claude process exited',
+  stuck: 'the conversation was stuck or hit its usage limit',
+  session_ended: 'its MCP session ended',
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
+function claimsReleasedToast(a: ClaimsReleasedAlert) {
+  return {
+    title: `Released ${plural(a.count, 'intent claim')} held by ${a.holder}`,
+    description: releaseReasons[a.reason] ?? a.reason,
+    link: a.conversation_id ? `/chat?c=${encodeURIComponent(a.conversation_id)}` : '/graph',
+  }
+}
+
+const unownedToastID = (changeID: number) => `unowned-change-${changeID}`
+
+function changeUnownedToast(a: ChangeUnownedAlert) {
+  return {
+    title: `Change #${a.change_id} on ${a.target} is unowned`,
+    description: `${a.resource} has had no live owner for over ${plural(a.threshold_minutes, 'minute')} and is not restored.`,
+    link: a.intent_id ? `/graph?focus=${a.intent_id}` : '/',
+  }
 }
 
 export function useSSERefresh() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const unownedToasts = useRef(new Set<number>())
+
+  useEffect(
+    () =>
+      queryClient.getQueryCache().subscribe((e) => {
+        if (e.type !== 'updated' || e.action.type !== 'success' || e.query.queryKey[0] !== 'engagement') return
+        const over = new Set((e.query.state.data as EngagementData | undefined)?.unowned_target_changes?.over_threshold ?? [])
+        for (const id of unownedToasts.current) {
+          if (over.has(id)) continue
+          toast.dismiss(unownedToastID(id))
+          unownedToasts.current.delete(id)
+        }
+      }),
+    [queryClient],
+  )
 
   const handleEvent = useCallback(
     (event: SSEEvent) => {
@@ -70,9 +118,29 @@ export function useSSERefresh() {
         case 'node_added':
           toast.info(label ? `Graph updated: ${label}` : 'Graph updated')
           break
+        case 'claims_released': {
+          const t = claimsReleasedToast(event.data as ClaimsReleasedAlert)
+          toast.warning(t.title, {
+            description: t.description,
+            action: { label: 'View', onClick: () => navigate(t.link) },
+          })
+          break
+        }
+        case 'change_unowned_over_threshold': {
+          const a = event.data as ChangeUnownedAlert
+          const t = changeUnownedToast(a)
+          toast.error(t.title, {
+            id: unownedToastID(a.change_id),
+            description: t.description,
+            duration: Infinity,
+            action: { label: 'View', onClick: () => navigate(t.link) },
+          })
+          unownedToasts.current.add(a.change_id)
+          break
+        }
       }
     },
-    [queryClient],
+    [queryClient, navigate],
   )
 
   useSSE('/api/events', handleEvent)

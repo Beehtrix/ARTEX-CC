@@ -111,3 +111,31 @@ func TestSessionEndNotifiesOnlyWhenItReleased(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionEndReportsEachReleasingHolder(t *testing.T) {
+	t.Parallel()
+	for _, claims := range []int64{0, 2} {
+		st := &releaseRecorder{claims: claims}
+		var mu sync.Mutex
+		var reported []string
+		srv := New(tools.NewRegistry(), WithEngagement(st, 0, 0), WithReleaseNotifier(func(holder string, n int64) {
+			mu.Lock()
+			defer mu.Unlock()
+			if n != claims {
+				t.Errorf("reported %d claims, want %d", n, claims)
+			}
+			reported = append(reported, holder)
+		}))
+		srv.releaseEndedSession("sess-a", []string{"qa-bob"})
+		mu.Lock()
+		got := slices.Clone(reported)
+		mu.Unlock()
+		want := []string{tools.OwnerLabel("sess-a"), tools.OwnerLabel(tools.IdentityHolder("qa-bob"))}
+		if claims == 0 {
+			want = nil
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%d released: reported %v, want %v", claims, got, want)
+		}
+	}
+}

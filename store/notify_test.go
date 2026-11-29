@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,23 @@ func TestChangeEncodeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != in {
+	if !reflect.DeepEqual(out, in) {
+		t.Errorf("round trip = %+v, want %+v", out, in)
+	}
+}
+
+func TestChangeEncodeRoundTripWithAlert(t *testing.T) {
+	t.Parallel()
+	in := Change{ExplorationID: 4, Origin: "abc", Alert: json.RawMessage(`{"type":"claims_released","data":{"count":2}}`)}
+	payload, err := EncodeChange(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := DecodeChange(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(out, in) {
 		t.Errorf("round trip = %+v, want %+v", out, in)
 	}
 }
@@ -95,7 +112,7 @@ func TestListenChangesReceivesRemoteOnly(t *testing.T) {
 		}
 		select {
 		case c := <-got:
-			if c != remote {
+			if !reflect.DeepEqual(c, remote) {
 				t.Fatalf("listener received %+v, want only %+v", c, remote)
 			}
 			return
@@ -127,7 +144,7 @@ func TestListenChangesReconnects(t *testing.T) {
 			}
 			select {
 			case r := <-got:
-				if r == c {
+				if reflect.DeepEqual(r, c) {
 					return
 				}
 			case <-tick.C:
