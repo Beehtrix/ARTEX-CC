@@ -1,46 +1,6 @@
 package egress
 
-import (
-	"context"
-	"encoding/base64"
-	"net/url"
-	"strings"
-)
-
-// MarkProxyURL and IsPaceMarker define a marker userinfo for proxy URLs, meant
-// to single out client connections whose requests should be paced with Wait.
-// Nothing sets the marker today, and the recording proxy strips
-// Proxy-Authorization without reading it, so requests through the proxy are
-// not paced by this package.
-
-// PaceUser is the user and password of the marker userinfo.
-const PaceUser = "artex-pace"
-
-// MarkProxyURL returns raw with the marker userinfo. raw is returned unchanged
-// when it does not parse or already carries a userinfo.
-func MarkProxyURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil {
-		return raw
-	}
-	u.User = url.UserPassword(PaceUser, PaceUser)
-	return u.String()
-}
-
-// IsPaceMarker reports whether a Proxy-Authorization value is Basic
-// credentials for PaceUser.
-func IsPaceMarker(proxyAuthorization string) bool {
-	scheme, enc, ok := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
-	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return false
-	}
-	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
-	if err != nil {
-		return false
-	}
-	user, _, _ := strings.Cut(string(dec), ":")
-	return user == PaceUser
-}
+import "context"
 
 // Wait paces one request to hostKey under the current profile. See
 // Governor.Wait.

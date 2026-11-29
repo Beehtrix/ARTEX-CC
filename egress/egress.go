@@ -1,10 +1,10 @@
-// Package egress is the governor the platform-owned HTTP requests to a target
-// pass through (WebFetch, the http custom tools, the enrich probe). A noise
-// profile (the noise_profile setting, else ARTEX_NOISE_PROFILE; SetProfile
-// changes it at runtime) sets every lever: a token bucket, a jitter and a
-// concurrency cap per host, a global concurrency cap, backoff on 429/503, and,
-// for the GET requests of one task, coalescing and a short cache. The default
-// profile, off, is a strict passthrough: requests and timing are unchanged.
+// Package egress paces traffic to targets: requests through the recording proxy
+// (agents' shell commands and traffic_replay) and the enrich HTTP probe. A noise
+// profile (ARTEX_NOISE_PROFILE; SetProfile changes it at runtime) sets every
+// lever: a token bucket, a jitter and a concurrency cap per host, a global
+// concurrency cap, backoff on 429/503, and, for the GET requests of one task,
+// coalescing and a short cache. The default profile, off, is a strict
+// passthrough: requests and timing are unchanged.
 package egress
 
 import (
@@ -17,6 +17,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -26,6 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 // Profile is one noise level. The zero Profile is off. Later levers (scanner
@@ -95,7 +98,7 @@ var (
 
 // Current returns the governor of the process: the one SetProfile published
 // last, or, before any SetProfile, one built from the environment on first use.
-// WebFetch, the http custom tools and the enrich probe resolve it per request.
+// The recording proxy and the enrich probe resolve it per request.
 func Current() *Governor {
 	if g := current.Load(); g != nil {
 		return g
@@ -193,10 +196,26 @@ func (g *Governor) off() bool { return g.p.RPS <= 0 }
 // Profile is the profile g was built for.
 func (g *Governor) Profile() Profile { return g.p }
 
-// HostKey is the lowercased host, with the port when it is not the default.
+// HostKey names the pacing bucket of u's host. Spellings of one host share a
+// bucket (case, a trailing dot, IDNA, an IPv4-mapped IPv6 address, a port with
+// leading zeros, the scheme's default port), or a client could get a fresh
+// budget by rewriting the target. DNS is not resolved: virtual hosts on one
+// address keep separate budgets.
 func HostKey(u *url.URL) string {
-	h, p := strings.ToLower(u.Hostname()), u.Port()
-	if p == "" || (u.Scheme == "http" && p == "80") || (u.Scheme == "https" && p == "443") {
+	h, p := u.Hostname(), u.Port()
+	if addr, err := netip.ParseAddr(h); err == nil {
+		h = addr.Unmap().String()
+	} else {
+		h = strings.TrimSuffix(strings.ToLower(h), ".")
+		if ascii, err := idna.Lookup.ToASCII(h); err == nil {
+			h = strings.TrimSuffix(ascii, ".")
+		}
+	}
+	if port, err := strconv.ParseUint(p, 10, 16); err == nil {
+		p = strconv.FormatUint(port, 10)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if p == "" || (scheme == "http" && p == "80") || (scheme == "https" && p == "443") {
 		return h
 	}
 	return net.JoinHostPort(h, p)
