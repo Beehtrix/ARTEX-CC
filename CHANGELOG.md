@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-29
+
 ### Fixed
 - Web UI chat text no longer runs off the side of the transcript: a long unbroken token, code line or table cell widened the whole transcript past the pane, because the scroll area laid its content out as a table. Text now wraps, and code blocks and tables scroll sideways in their own box. The same applies to the conversation list, Findings and Traffic.
 
@@ -413,7 +415,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.0...v0.7.1
