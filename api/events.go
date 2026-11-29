@@ -147,11 +147,11 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	w.Write([]byte(": connected\n\n"))
-	flusher.Flush()
-
 	ch, unsubscribe := a.hub.Subscribe(globalTopic)
 	defer unsubscribe()
+
+	w.Write([]byte(": connected\n\n"))
+	flusher.Flush()
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
