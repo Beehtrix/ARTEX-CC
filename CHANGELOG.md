@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `serve --proxy host:0` no longer has a window where another process can take the proxy port. The port was resolved by binding a throwaway listener and closing it before go-mitmproxy bound the same port again; the proxy now serves on the listener `serve` binds at startup. This bumps `github.com/lqqyt2423/go-mitmproxy` to v1.9.6-0.20261129040222-c58f1cc93aea for `Proxy.Serve`, an untagged commit on its main branch, until a release includes it. The same bump brings its fix for a data race that could close an intercepted connection before a `Connection: close` response reached the client.
+
 ## [0.9.0] - 2026-11-29
 
 ### Upgrade notes

@@ -137,17 +137,9 @@ func TestProxyRequires407ForRemoteClients(t *testing.T) {
 	_, port, _ := net.SplitHostPort(tr.Addr())
 
 	connect := func(host, auth string) int {
-		var c net.Conn
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			c, err = net.Dial("tcp", net.JoinHostPort(host, port))
-			if err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("dial %s: %v", host, err)
-			}
-			time.Sleep(20 * time.Millisecond)
+		c, err := net.Dial("tcp", net.JoinHostPort(host, port))
+		if err != nil {
+			t.Fatalf("dial %s: %v", host, err)
 		}
 		defer c.Close()
 		req := "CONNECT unreachable.invalid:443 HTTP/1.1\r\nHost: unreachable.invalid:443\r\n"
