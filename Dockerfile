@@ -30,7 +30,8 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
 FROM alpine:3.21
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/SREsAreHumanToo/ARTEX-CC"
-RUN apk add --no-cache ca-certificates nodejs npm \
+# Claude Code's Bash tool needs bash; chat agents run their commands with it.
+RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 \
     && npm install -g @anthropic-ai/claude-code@latest \
     && npm cache clean --force
 # --------------------------------------------------------- pentest tools ---
@@ -49,6 +50,7 @@ RUN set -eux; \
         krb5-dev linux-headers \
         readline-dev \
         unzip \
+        libcap-utils \
     && apk add --no-cache \
         python3 py3-pip py3-cryptography \
         ruby \
@@ -75,6 +77,7 @@ RUN set -eux; \
          "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${DLARCH}.tar.gz" \
        | tar -xzf - -C /usr/local/bin ffuf \
     && chmod +x /usr/local/bin/ffuf \
+    && setcap cap_net_raw+eip /usr/bin/nmap \
     && apk del .pentest-build-deps \
     && rm -rf /root/.cache /root/.cargo /tmp/*
 
@@ -87,7 +90,8 @@ RUN chmod +x /app/artex-cc /app/docker-entrypoint.sh \
 # Where the startup banner and web-info say to connect; compose overrides
 # these when it publishes other host ports.
 ENV ARTEX_PUBLIC_URL=http://localhost:9400 \
-    ARTEX_PUBLIC_PROXY=localhost:8788
+    ARTEX_PUBLIC_PROXY=localhost:8788 \
+    NMAP_PRIVILEGED=1
 VOLUME ["/app/data"]
 EXPOSE 9400 8788
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

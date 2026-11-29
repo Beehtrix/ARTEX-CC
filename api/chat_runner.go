@@ -60,7 +60,13 @@ type Runner struct {
 	release   func(ctx context.Context, holder string) (int64, error)
 	onAlert   func(Alert)
 	wrapup    *runnerWrapup
-	now       func() time.Time
+
+	shell          ShellConfig
+	shellExe       string
+	dropScript     string
+	scopeToken     string
+	scopeTokenPath string
+	now            func() time.Time
 	// shuttingDown makes Start refuse once StopAll begins.
 	shuttingDown atomic.Bool
 }
@@ -130,6 +136,9 @@ func (r *Runner) workspace(id string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // id is a UUID-validated conversation id
 		return "", err
 	}
+	if err := r.chownWorkspace(dir); err != nil {
+		return "", err
+	}
 	return dir, nil
 }
 
@@ -183,6 +192,18 @@ func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
 	data, err := workspaceDenySettings(r.dataDir, id)
 	if err != nil {
 		return "", err
+	}
+	if hooks := r.shellHooks(); hooks != nil {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(data), &settings); err != nil {
+			return "", err
+		}
+		settings["hooks"] = hooks
+		b, err := json.Marshal(settings)
+		if err != nil {
+			return "", err
+		}
+		data = string(b)
 	}
 	dir := filepath.Join(r.dataDir, "chat-mcp")
 	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // dir is the data dir's chat-mcp
@@ -430,9 +451,10 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--max-turns", strconv.Itoa(maxTurns),
 		"--mcp-config", mcpConfig,
 		"--strict-mcp-config",
-		"--allowedTools", "mcp__artex__*",
 		"--settings", settingsFile,
+		"--allowedTools", "mcp__artex__*",
 	}
+	args = append(args, r.shellArgs()...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -442,7 +464,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if conv.SessionID != "" {
 		args = append(args, "--resume", conv.SessionID)
 	}
-	var env []string
+	env := r.shellEnv()
 	if settings.SubagentModel != "" {
 		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL="+settings.SubagentModel)
 	}

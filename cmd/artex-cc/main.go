@@ -62,6 +62,10 @@ func main() {
 		cmdWrapup(os.Args[2:])
 	case "completion":
 		cmdCompletion(os.Args[2:])
+	case "hook":
+		cmdHook(os.Args[2:])
+	case "exec-drop":
+		cmdExecDrop(os.Args[2:])
 	case "version":
 		cmdVersion(os.Args[2:])
 	case "-h", "--help", "help":
@@ -378,9 +382,10 @@ func loopbackHostOnly(allowed []string) func(http.Handler) http.Handler {
 	}
 }
 
-func webHandler(mcp, restAPI http.Handler) http.Handler {
+func webHandler(mcp, restAPI http.Handler, runnerScope http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcp)
+	mux.Handle("/runner/scope", runnerScope)
 	mux.Handle("/api/", restAPI)
 	mux.Handle("/", web.Handler())
 	return api.SecurityHeaders(mux)
@@ -655,6 +660,10 @@ func cmdServe(args []string) {
 		runner = api.NewRunner(*claudeBin, mcpConfig, *dataDir, 0)
 		runner.SetIdentitySigner(webIdentity)
 		runner.SetClaimReleaser(s.ReleaseHolderClaims)
+		if err := setupRunnerShell(runner, *listen); err != nil {
+			slog.Error("setting up the chat shell failed", "err", err)
+			os.Exit(1)
+		}
 		apiOpts = append(apiOpts, api.WithRunner(runner))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
@@ -709,7 +718,7 @@ func cmdServe(args []string) {
 		}
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
-		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler()))
+		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerScopeHandler()))
 		httpServer := &http.Server{Addr: *listen, Handler: handler}
 		setupToken, err := restAPI.IssueSetupToken()
 		if err != nil {
@@ -1038,4 +1047,27 @@ func cmdVersion(args []string) {
 	} else {
 		fmt.Println("artex-cc " + version)
 	}
+}
+
+// setupRunnerShell gives chat conversations the Bash tool per
+// ARTEX_CHAT_SHELL, behind the scope hook on this server's listener.
+func setupRunnerShell(runner *api.Runner, listen string) error {
+	cfg, warning, err := api.ResolveShell(os.Getenv, os.Geteuid())
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		slog.Warn(warning)
+	}
+	if !cfg.Enabled {
+		slog.Info("chat agents have no shell (ARTEX_CHAT_SHELL); they use ARTEX tools only")
+		return nil
+	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return err
+	}
+	cfg.ScopeURL = "http://127.0.0.1:" + port + "/runner/scope"
+	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "uid", cfg.UID, "gid", cfg.GID)
+	return runner.SetShell(cfg)
 }
