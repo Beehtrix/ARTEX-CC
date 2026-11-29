@@ -62,6 +62,9 @@ type runnerWrapup struct {
 	retries   map[string]int
 	// shutdownRow is set while the manual hard StopAll signaled is in force.
 	shutdownRow bool
+	// decided is set when the operator chose to wrap up after a hold, so
+	// later sessions this episode wrap up without asking again.
+	decided bool
 
 	callsMu sync.Mutex
 	calls   map[string]*convCalls
@@ -261,7 +264,10 @@ func logWrapupError(err error) {
 	slog.Warn("runner wrap-up signal failed", "err", err)
 }
 
-func (r *Runner) wrapupRateLimit(rl *ChatRateLimit) {
+// wrapupRateLimit signals each window rl reports and acts on the result.
+// holdID is the conversation whose first reading this is, or empty; see
+// holdAtStart.
+func (r *Runner) wrapupRateLimit(holdID string, rl *ChatRateLimit) {
 	w := r.wrapup
 	if w == nil || rl == nil {
 		return
@@ -283,10 +289,147 @@ func (r *Runner) wrapupRateLimit(rl *ChatRateLimit) {
 			state = st
 		}
 	}
+	held := false
+	if holdID != "" && state != nil {
+		held = r.holdAtStart(holdID, state)
+	}
 	w.mu.Unlock()
+	if held {
+		go r.hold(holdID, actionLevel(state, r.now()))
+	}
 	if state != nil {
 		r.actOnWrapup(state, s)
 	}
+}
+
+// holdAtStart reports whether a conversation whose session starts over a
+// wrap-up threshold should wait for the operator instead of wrapping up:
+// one of the runner's windows is active, the operator has not chosen yet
+// this episode, and nobody asked for the wrap-up by hand. It marks the
+// conversation messaged and stopping, so actOnWrapup leaves it to hold.
+// w.mu must be held.
+func (r *Runner) holdAtStart(id string, state *tools.Wrapup) bool {
+	w := r.wrapup
+	now := r.now()
+	if w.decided || actionLevel(state, now).Level == tools.WrapupNone {
+		return false
+	}
+	if slices.ContainsFunc(state.Windows, func(row tools.WrapupRow) bool { return row.Window == tools.WindowManual }) {
+		return false
+	}
+	w.messaged[id] = true
+	w.stopping[id] = true
+	return true
+}
+
+// hold stops a conversation held by holdAtStart, marks it held, and puts
+// the choice in its transcript.
+func (r *Runner) hold(id string, row tools.WrapupRow) {
+	w := r.wrapup
+	defer func() {
+		w.mu.Lock()
+		delete(w.stopping, id)
+		w.mu.Unlock()
+	}()
+	slog.Info("holding a conversation that started over a wrap-up threshold", "conversation", id, "window", row.Window, "level", row.Level)
+	r.stopProcess(id)
+	if _, err := r.store.Update(id, func(c *Conversation) { c.Status = ChatStatusHeld }); err != nil {
+		slog.Warn("marking a conversation held", "conversation", id, "err", err)
+		return
+	}
+	r.publishStatus(id, ChatStatusHeld)
+	r.emit(id, ChatEvent{
+		Kind: ChatKindWrapupHold,
+		Text: fmt.Sprintf("Paused: %s, so ARTEX would wrap up this engagement and refuse new work. Choose whether to proceed.", row.Reason),
+		Wrapup: &ChatWrapupHold{
+			Level: row.Level, Window: row.Window, Reason: row.Reason,
+			Utilization: row.Utilization, ResetsAt: row.ResetsAt,
+		},
+	})
+}
+
+// Wrap-up decisions an operator makes about held conversations.
+const (
+	WrapupDecisionProceed = "proceed"
+	WrapupDecisionWrapup  = "wrapup"
+)
+
+var errWrapupByHand = errors.New("a wrap-up was requested by hand; clear it on the Tasks page to proceed")
+
+const proceedMessage = "The operator chose to proceed despite the usage limit. Carry on with what you were asked to do."
+
+// WrapupDecided reports whether the operator chose to wrap up this episode.
+func (r *Runner) WrapupDecided() bool {
+	w := r.wrapup
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.decided
+}
+
+// DecideWrapup applies the operator's choice for a session that starts
+// over a wrap-up threshold, then resumes every held conversation with it.
+// Proceed clears the wrap-up, which also keeps the usage windows from
+// setting it again until they reset; it is refused while a wrap-up asked
+// for by hand counts. Wrap up keeps it and sends the checklist.
+func (r *Runner) DecideWrapup(ctx context.Context, decision string) (*tools.Wrapup, error) {
+	w := r.wrapup
+	if w == nil {
+		return nil, errors.New("wrap-up is not set up for the runner")
+	}
+	state, err := tools.CurrentWrapup(ctx, w.store, w.explorationID)
+	if err != nil {
+		return nil, err
+	}
+	var text string
+	switch decision {
+	case WrapupDecisionProceed:
+		if slices.ContainsFunc(state.Windows, func(row tools.WrapupRow) bool { return row.Window == tools.WindowManual }) {
+			return nil, errWrapupByHand
+		}
+		if state.Active() {
+			if state, err = tools.SignalWrapup(ctx, w.store, w.explorationID, tools.WrapupSignal{
+				Level: tools.WrapupNone, Window: tools.WindowManual, Source: tools.OriginWebUI,
+			}); err != nil {
+				return nil, err
+			}
+			if w.changed != nil {
+				w.changed(state.Level)
+			}
+		}
+		text = proceedMessage
+	case WrapupDecisionWrapup:
+		reason := state.Reason
+		if reason == "" {
+			reason = "the operator chose to wrap up"
+		}
+		text = wrapupMessage(reason)
+	default:
+		return nil, fmt.Errorf("%w: decision must be %s or %s", tools.ErrInvalidWrapup, WrapupDecisionProceed, WrapupDecisionWrapup)
+	}
+	w.mu.Lock()
+	w.decided = decision == WrapupDecisionWrapup && state.Active()
+	w.mu.Unlock()
+
+	convs, err := r.store.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range convs {
+		if c.Status != ChatStatusHeld {
+			continue
+		}
+		w.mu.Lock()
+		w.messaged[c.ID] = true
+		w.mu.Unlock()
+		if err := r.resumeWith(ctx, &c, text); err != nil {
+			slog.Warn("resuming a held conversation", "conversation", c.ID, "err", err)
+			r.forceIdle(c.ID)
+		}
+	}
+	return state, nil
 }
 
 // chatSpend is the runner's spend over every conversation in the store.
@@ -455,6 +598,7 @@ func (r *Runner) actOnWrapup(state *tools.Wrapup, s WrapupSettings) {
 	row := actionLevel(state, now)
 	if row.Level == tools.WrapupNone {
 		clear(w.messaged)
+		w.decided = false
 		w.hardSince = time.Time{}
 		w.mu.Unlock()
 		return
@@ -641,7 +785,7 @@ func (r *Runner) resumeLimited(ctx context.Context, state *tools.Wrapup) {
 			r.CancelResume(id)
 			continue
 		}
-		if err := r.resume(ctx, c); err != nil {
+		if err := r.resumeWith(ctx, c, resumeMessage); err != nil {
 			w.mu.Lock()
 			w.retries[id]++
 			n := w.retries[id]
@@ -654,14 +798,14 @@ func (r *Runner) resumeLimited(ctx context.Context, state *tools.Wrapup) {
 	}
 }
 
-func (r *Runner) resume(ctx context.Context, c *Conversation) error {
+func (r *Runner) resumeWith(ctx context.Context, c *Conversation, text string) error {
 	if !r.Running(c.ID) {
 		if err := r.Start(ctx, c.ID, c.Model, c.Agent, c.SystemPrompt); err != nil {
 			return err
 		}
 	}
-	r.emit(c.ID, ChatEvent{Kind: ChatKindUser, Text: resumeMessage})
-	return r.sendBounded(c.ID, resumeMessage)
+	r.emit(c.ID, ChatEvent{Kind: ChatKindUser, Text: text})
+	return r.sendBounded(c.ID, text)
 }
 
 const shutdownReason = "the web UI is shutting down"

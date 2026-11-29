@@ -25,7 +25,7 @@ func TestRunnerLeavesIdleConversationsAloneAtHard(t *testing.T) {
 	if err := h.r.Start(context.Background(), idle.ID, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	h.r.wrapupRateLimit(fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
 	h.clock.Advance(10 * time.Minute)
 	h.r.checkWrapup(context.Background())
 	settle()
@@ -81,7 +81,7 @@ func TestRunnerPauseReadFromTheStoredRow(t *testing.T) {
 func TestRunnerPausesAsTheResetNears(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)
-	h.r.wrapupRateLimit(fiveHour(0.96, h.clock.Now().Add(12*time.Minute)))
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(12*time.Minute)))
 	h.clock.Advance(4 * time.Minute)
 	h.r.checkWrapup(context.Background())
 	settle()
@@ -93,7 +93,7 @@ func TestRunnerPausesAsTheResetNears(t *testing.T) {
 func TestRunnerGraceCountsOutputAndCallEnds(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)
-	h.r.wrapupRateLimit(fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
 
 	h.clock.Advance(2 * time.Minute)
 	h.r.touch(id)
@@ -134,7 +134,7 @@ func TestRunnerGraceStopRechecksBeforeStopping(t *testing.T) {
 
 func TestRunnerGraceCountsFromProcessStart(t *testing.T) {
 	h := newWrapupHarness(t)
-	h.r.wrapupRateLimit(fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
 	h.r.checkWrapup(context.Background())
 	h.clock.Advance(10 * time.Minute)
 	id := h.startBusy(t)
