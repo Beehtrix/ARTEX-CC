@@ -58,6 +58,8 @@ func main() {
 		cmdIdentity(os.Args[2:])
 	case "web-info":
 		cmdWebInfo(os.Args[2:])
+	case "wrapup":
+		cmdWrapup(os.Args[2:])
 	case "completion":
 		cmdCompletion(os.Args[2:])
 	case "version":
@@ -79,6 +81,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  tools       List the MCP tool catalog (--json for machine output)")
 	fmt.Fprintln(os.Stderr, "  identity    Issue, rotate or inspect client identity tokens")
 	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
+	fmt.Fprintln(os.Stderr, "  wrapup      Send a usage-limit wrap-up signal (for a statusline)")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
 	os.Exit(1)
