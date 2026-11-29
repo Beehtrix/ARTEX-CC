@@ -120,13 +120,18 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_INTENT_LEASE` | | How long a `start_intent` claim stays exclusive, in whole minutes (Go duration such as `2m`). Shorten it only for tests and evals | `30m` |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | | How long an unrestored target change may go with no live claim on its restoration before `graph_overview`, `list_changes`, the report and the eval scorecard flag it, in whole minutes. Set it to about two `/loop` intervals if you loop slower than every 5 minutes | `10m` |
 | `ARTEX_WRAPUP` | | `off` (or a false boolean) ignores automatic [wrap-up](/docs/hands-free/#wrap-up) signals and reads any automatic wrap-up already stored as none; `request_wrapup`, `clear_wrapup` and the web UI's **Wrap up now** still work. Read per process, so set it on every `serve` sharing the database. Any other value that is not `on` or a boolean is a startup error | `on` |
-| `ARTEX_WRAPUP_SOFT` | | Utilization fraction at which an automatic window reaches `soft` wrap-up, for every window but `seven_day`. Read by whatever runs [`wrapup signal`](#wrapup-signal-flags) (Claude Code's environment, for the statusline bridge), not by `serve` | `0.85`, or `ARTEX_WRAPUP_HARD` when that is lower |
+| `ARTEX_WRAPUP_SOFT` | | Utilization fraction at which an automatic window reaches `soft` wrap-up, for every window but `seven_day`. Read by whatever runs [`wrapup signal`](#wrapup-signal-flags) (Claude Code's environment, for the statusline bridge), and by `serve --web` for the [web UI runner](/docs/hands-free/#web-ui-runner), whose spend budget also turns `soft` at this share | `0.85`, or `ARTEX_WRAPUP_HARD` when that is lower |
 | `ARTEX_WRAPUP_WEEKLY_SOFT` | | The same for the `seven_day` window | `0.95`, or `ARTEX_WRAPUP_HARD` when that is lower |
 | `ARTEX_WRAPUP_HARD` | | Utilization fraction at which `five_hour` and `seven_day` reach `hard`; `spend` and `budget` reach it only at 1. Each threshold is above 0 and at most 1, and a soft threshold set above it is an error | `0.95` |
+| `ARTEX_WRAPUP_GRACE` | | At `hard`, how long a web UI conversation may go without an ARTEX call before the runner stops it, in whole seconds (Go duration such as `90s`, up to `1h`). Also the most `serve` waits per conversation at shutdown, within `--timeout` | `3m` |
+| `ARTEX_WRAPUP_RESUME` | | Resume `limited` web UI conversations a minute after their usage window resets (`1`/`true`) | off |
+| `ARTEX_WRAPUP_BUDGET_USD` | | Spend budget for the web UI runner over the whole engagement, on wrap-up window `budget`: `soft` at the `ARTEX_WRAPUP_SOFT` share, `hard` at 100%. `0` turns it off | `0` |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | | Enforce agents' scope widening at once instead of holding it pending (`1`/`true`), or force it off (`0`/`false`). Overrides the engagement's `agent_scope_auto_approve` either way; any value that is not a boolean is a startup error. Reopens the scope-widening risk on purpose; see [Agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) | the engagement's setting, else off |
 | `ARTEX_REQUIRE_IDENTITY` | `--require-identity` | Refuse intent claims from callers without a verified identity (`1`/`true`). Any value that is not a boolean is a startup error. HTTP only | off |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |
+
+An invalid `ARTEX_WRAPUP_*` value is a startup error. These set the defaults of the matching fields under **Settings > LLM > Wrap-up** in the web UI; values saved there take precedence.
 
 The Docker image also reads these on startup:
 

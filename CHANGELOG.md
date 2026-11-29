@@ -43,6 +43,16 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - The eval runner's scenarios take a `wrapup` block that sets a manual wrap-up partway through a run, and the scorecard reports how each instance followed the checklist. `scenarios/vulnapp-wrapup.yml` uses it.
 - `serve --web` prints a short banner at every start with the URL to open, how to log in (the setup token and a `/setup#token=...` link that fills it in while no password is set), the MCP endpoint and where its bearer is, and the proxy address and where its credentials are. The setup page reads the token from that link.
 - `artex-cc web-info --data DIR` prints the same banner from the data directory, for a server already running, for example `docker compose exec artex artex-cc web-info --data /app/data`. The Docker image puts `artex-cc` on `PATH`.
+- The web UI runner sets wrap-up from each conversation's `rate_limit_event`s, one signal per window with source `web runner`: `five_hour` `soft` at 0.85 and `hard` at 0.95, `seven_day` `soft` at 0.95, `hard` at 0.95 or `status: rejected`, and a clear below soft (`ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT`). A window that resets in under ten minutes only pauses new claims at `hard`. Once per episode, each conversation in a turn gets a queued message with the checklist; at `hard`, one with no ARTEX tool call for `ARTEX_WRAPUP_GRACE` (default `3m`) is stopped and marked `limited`. With `ARTEX_WRAPUP_RESUME=1`, `limited` conversations resume shortly after their window resets. See [Web UI runner](https://artex-cc.com/docs/hands-free/#web-ui-runner).
+- `ARTEX_WRAPUP_BUDGET_USD` sets a spend budget for sessions without usage-limit readings (API key, Bedrock, Vertex, Foundry): the runner's spend over every web UI conversation in the data directory drives window `budget`, `soft` at the soft share and `hard` at 100%, re-signaled every five minutes while over it. CLI sessions can feed their own spend with `artex-cc wrapup signal`.
+- The web UI's **Settings > LLM** page has a **Wrap-up** card with these knobs, also in `GET` and `PUT /api/llm/settings` as `wrapup_soft`, `wrapup_hard`, `wrapup_weekly_soft`, `wrapup_grace_seconds`, `wrapup_resume` and `wrapup_budget_usd`. The environment variables set their defaults; saved values take precedence and apply at once.
+
+### Changed
+- When `serve --web` shuts down, conversations in a turn get the wrap-up message and a `hard` manual wrap-up that expires at the shutdown deadline, and the runner waits for each to go quiet for the grace period or end its turn, within `--timeout`, before interrupting them. The HTTP server now stops after the conversations, so they can reach `/mcp` while wrapping up.
+- A manual wrap-up signal with `resets_at` from an operator source now expires then, instead of lasting until cleared.
+
+### Fixed
+- Web UI usage totals summed each result's `total_cost_usd`, which is the `claude` process's running total, so a conversation's cost was counted once per turn. Each process's total now counts once.
 
 ### Changed
 - `docker-compose.yml` also passes `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY` and `ARTEX_AGENT_SCOPE_AUTO_APPROVE` from the shell into the container, so `ARTEX_PROXY_AUTH=user:password docker compose up` works without an override file. Unset or empty, each keeps its default.
