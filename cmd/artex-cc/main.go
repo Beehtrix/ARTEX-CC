@@ -276,6 +276,44 @@ func mcpListenToken(addr, token string, allowed []string) (string, error) {
 	return "", nil
 }
 
+const mcpTokenFile = "mcp-token"
+
+// webMCPToken returns the bearer /mcp requires under --web: ARTEX_MCP_TOKEN
+// when set, else the token in mcp-token in the data directory, generated on
+// first use and kept so MCP client configs survive a restart. Deleting the
+// file and restarting rotates it.
+func webMCPToken(dataDir, env string) (string, error) {
+	if env = strings.TrimSpace(env); env != "" {
+		return env, nil
+	}
+	path := filepath.Join(dataDir, mcpTokenFile)
+	data, err := os.ReadFile(path) //nolint:gosec // path is in the operator's --data directory
+	if err == nil {
+		if tok := strings.TrimSpace(string(data)); len(tok) == 64 {
+			if _, err := hex.DecodeString(tok); err == nil {
+				return tok, nil
+			}
+		}
+		slog.Warn("replacing malformed mcp token file", "path", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(b)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return tok, nil
+}
+
 func initLogging(debug bool) {
 	level := slog.LevelInfo
 	if debug {
@@ -594,12 +632,11 @@ func cmdServe(args []string) {
 		if secureCookie != nil {
 			apiOpts = append(apiOpts, api.WithCookieSecure(*secureCookie))
 		}
-		tokenBytes := make([]byte, 32)
-		if _, err := rand.Read(tokenBytes); err != nil {
-			slog.Error("generating mcp token failed", "err", err)
+		mcpToken, err = webMCPToken(*dataDir, os.Getenv("ARTEX_MCP_TOKEN"))
+		if err != nil {
+			slog.Error("loading mcp token failed", "err", err)
 			os.Exit(1)
 		}
-		mcpToken = hex.EncodeToString(tokenBytes)
 		mcpConfig, err := api.WriteMCPConfig(*dataDir, *listen, mcpToken)
 		if err != nil {
 			slog.Error("writing mcp config failed", "err", err)

@@ -51,3 +51,36 @@ func TestPublicURL(t *testing.T) {
 		t.Errorf("publicURL with override = %q", got)
 	}
 }
+
+func TestWebMCPTokenPersists(t *testing.T) {
+	dir := t.TempDir()
+	first, err := webMCPToken(dir, "")
+	if err != nil || len(first) != 64 {
+		t.Fatalf("token %q: %v", first, err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, mcpTokenFile))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("token file: %v %v", fi, err)
+	}
+	if again, err := webMCPToken(dir, ""); err != nil || again != first {
+		t.Fatalf("after restart %q: %v, want %q", again, err, first)
+	}
+	if got, err := webMCPToken(dir, "  operator-token \n"); err != nil || got != "operator-token" {
+		t.Fatalf("ARTEX_MCP_TOKEN not preferred: %q %v", got, err)
+	}
+	if again, _ := webMCPToken(dir, ""); again != first {
+		t.Fatal("ARTEX_MCP_TOKEN overwrote the stored token")
+	}
+	if err := os.Remove(filepath.Join(dir, mcpTokenFile)); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, err := webMCPToken(dir, ""); err != nil || rotated == first || len(rotated) != 64 {
+		t.Fatalf("rotated %q: %v", rotated, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, mcpTokenFile), []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if fixed, err := webMCPToken(dir, ""); err != nil || len(fixed) != 64 {
+		t.Fatalf("malformed file not replaced: %q %v", fixed, err)
+	}
+}

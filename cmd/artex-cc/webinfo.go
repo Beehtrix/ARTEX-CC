@@ -70,7 +70,7 @@ func printWebInfo(w io.Writer, i webInfo) {
 	default:
 		fmt.Fprintln(w, "  Log in:       no password or setup token (login off, or server not started)")
 	}
-	fmt.Fprintf(w, "  MCP:          %s/mcp  (bearer in %s, new on every start)\n", i.URL, filepath.Join(data, "mcp-config.json"))
+	fmt.Fprintf(w, "  MCP:          %s/mcp  (bearer in %s)\n", i.URL, filepath.Join(data, "mcp-config.json"))
 	if i.ProxyAddr != "" {
 		creds := ""
 		if _, err := os.Stat(filepath.Join(i.DataDir, "proxy-auth")); err == nil {
