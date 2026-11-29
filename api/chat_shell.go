@@ -187,7 +187,7 @@ func (r *Runner) chownWorkspace(dir string) error {
 	if !r.shell.Drop {
 		return nil
 	}
-	return os.Chown(dir, r.shell.UID, r.shell.GID)
+	return os.Chown(dir, r.shell.UID, r.shell.GID) //nolint:gosec // dir is the workspace of a UUID-validated conversation id
 }
 
 func shellQuote(s string) string {
