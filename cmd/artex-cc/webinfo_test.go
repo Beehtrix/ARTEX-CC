@@ -9,6 +9,7 @@ import (
 )
 
 func TestPrintWebInfo(t *testing.T) {
+	t.Setenv("ARTEX_PROXY_AUTH", "")
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "proxy-auth"), []byte("artex:x\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -29,6 +30,20 @@ func TestPrintWebInfo(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
+
+	t.Setenv("ARTEX_PROXY_AUTH", "artex:x")
+	buf.Reset()
+	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", DataDir: dir, ProxyAddr: "localhost:8788"})
+	if !strings.Contains(buf.String(), "(credentials in "+filepath.Join(dir, "proxy-auth")+")") {
+		t.Errorf("matching ARTEX_PROXY_AUTH should point at the file:\n%s", buf.String())
+	}
+	t.Setenv("ARTEX_PROXY_AUTH", "u:p")
+	buf.Reset()
+	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", DataDir: dir, ProxyAddr: "localhost:8788"})
+	if !strings.Contains(buf.String(), "(credentials from ARTEX_PROXY_AUTH)") {
+		t.Errorf("stale proxy-auth shown over ARTEX_PROXY_AUTH:\n%s", buf.String())
+	}
+	t.Setenv("ARTEX_PROXY_AUTH", "")
 
 	buf.Reset()
 	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, PasswordSet: true, DataDir: dir})
