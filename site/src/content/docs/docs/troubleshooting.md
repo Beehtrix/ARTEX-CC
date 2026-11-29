@@ -41,6 +41,49 @@ Pick the fix by what the sessions share:
 - **Different engagements:** give each engagement its own fixed port in its project's MCP config, such as `127.0.0.1:8788` for one and `127.0.0.1:8789` for the next. `--data` defaults to the directory the client launched `serve` in, so a single user-level config with one `--proxy` makes every project compete for the same port, and pointing one project's clients at another project's proxy records its traffic into the wrong engagement's store.
 - **Fallback, same `--data` only:** an extra `serve --stdio` can take a throwaway `--proxy 127.0.0.1:0`. It still registers the traffic tools and reads what the process on the fixed port captured, because both share the traffic store under `--data`. Its clients must keep using the fixed port, so its traffic tools only see new traffic while that other process is running. The same applies when the Docker container's main process holds the port.
 
+## `serve` exits with `http server failed` and `address already in use`
+
+Another process holds the `--listen` port, often a second `serve` or a Docker container publishing `9400`. `serve --web` prints its banner before it binds, so the banner can appear just above this error. Find the holder with `ss -ltnp 'sport = :9400'` (Linux) or `lsof -iTCP:9400 -sTCP:LISTEN`, stop it, or pass another `--listen` port.
+
+## `docker compose up` fails with `port is already allocated`
+
+Something on the host already listens on `127.0.0.1:9400` or `127.0.0.1:8788`: a native `serve`, another checkout's compose project, or an older container of this one. `docker ps --filter publish=9400` lists containers that publish the port. Stop the other one, or publish this stack on other host ports with `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, for example `ARTEX_WEB_PORT=19400 ARTEX_PROXY_PORT=18788 docker compose up`. The banner and `web-info` show the ports you choose. `mcp-config.json` keeps the address inside the container (`http://127.0.0.1:9400/mcp`), so change the port in a copy of it you use on the host, and in any MCP client config that points at the old port.
+
+## No banner, or the setup token scrolled away
+
+`docker compose up` on a stack that is already running attaches to it without replaying earlier output, so the banner from its start is not shown. Print it again from the running container:
+
+```sh
+docker compose exec artex artex-cc web-info --data /app/data
+```
+
+Or search the logs with `docker compose logs artex`. For a native server, run `artex-cc web-info --data DIR` with the server's data directory. The setup token stays the same across restarts until a password is set, so a token from an earlier start still works.
+
+## Setup fails with `invalid setup token`
+
+The token is not the one this server accepts. Use the token from the latest banner or `web-info`, or open its **First login** link, which fills it in. If a password has already been set, there is no setup token anymore: log in on `/login` instead. Each data directory has its own token, so a token from another checkout or volume does not work.
+
+## Forgot the web UI password
+
+Delete `auth.json` in the data directory and restart the server. The next start prints a new setup token, and every existing session ends. With Docker:
+
+```sh
+docker compose exec artex rm /app/data/auth.json
+docker compose restart artex
+```
+
+## Rotating the MCP bearer token
+
+With `--web`, the `/mcp` bearer is generated once and kept in `mcp-token` in the data directory. To replace it, delete that file and restart, then update every MCP client config with the new value from `mcp-config.json`:
+
+```sh
+docker compose exec artex rm /app/data/mcp-token
+docker compose restart artex
+docker compose exec artex cat /app/data/mcp-config.json
+```
+
+To use a token you choose, set `ARTEX_MCP_TOKEN` for `serve` (compose passes it through, for example `ARTEX_MCP_TOKEN=$(openssl rand -hex 32) docker compose up -d`). It takes precedence over `mcp-token` but does not overwrite it, so unsetting it later brings back the stored token.
+
 ## The server never appears in my MCP client
 
 Run the exact command and args from the client config in a terminal to see the error. Editors launched from a desktop menu often do not inherit your shell `PATH`, so use an absolute path for `command`. See [MCP clients](/docs/mcp-clients/#troubleshooting).
