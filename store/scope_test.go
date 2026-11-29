@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -403,6 +404,45 @@ func TestAddTaskScopeValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("public suffix", func(t *testing.T) {
+		for _, c := range []struct{ kind, value string }{
+			{"root_domain", "com"},
+			{"root_domain", "co.uk"},
+			{"subdomain", "*.com"},
+			{"subdomain", "*.github.io"},
+		} {
+			_, err := s.AddTaskScope(ctx, 1, c.kind, c.value, "", "")
+			if err == nil || !strings.Contains(err.Error(), "public suffix") {
+				t.Errorf("AddTaskScope(%s, %q) = %v, want public suffix error", c.kind, c.value, err)
+			}
+		}
+	})
+
+	t.Run("cidr too broad", func(t *testing.T) {
+		for _, v := range []string{"0.0.0.0/0", "::ffff:0.0.0.0/96", "8.0.0.0/8"} {
+			_, err := s.AddTaskScope(ctx, 1, "cidr", v, "", "")
+			if err == nil || !strings.Contains(err.Error(), "too broad") {
+				t.Errorf("AddTaskScope(cidr, %q) = %v, want too broad error", v, err)
+			}
+		}
+	})
+
+	t.Run("public ipv4 error suggests splitting", func(t *testing.T) {
+		_, err := s.AddTaskScope(ctx, 1, "cidr", "8.0.0.0/8", "", "")
+		if err == nil || !strings.Contains(err.Error(), "/16 rules") {
+			t.Errorf("want a hint to split into /16 rules, got %v", err)
+		}
+	})
+
+	t.Run("ip as domain", func(t *testing.T) {
+		for _, kind := range []string{"root_domain", "subdomain"} {
+			_, err := s.AddTaskScope(ctx, 1, kind, "10.10.10.10", "", "")
+			if err == nil || !strings.Contains(err.Error(), "ip or cidr entry") {
+				t.Errorf("AddTaskScope(%s, 10.10.10.10) = %v, want ip or cidr hint", kind, err)
+			}
+		}
+	})
+
 	t.Run("invalid subdomain dot only", func(t *testing.T) {
 		_, err := s.AddTaskScope(ctx, 1, "subdomain", ".", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid subdomain") {
@@ -432,4 +472,41 @@ func TestAddTaskScopeValidation(t *testing.T) {
 			t.Errorf("want invalid IP error, got %v", err)
 		}
 	})
+}
+
+func TestParseScopeCheckRuleSkipsTooBroad(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ kind, domain, net string }{
+		{"domain", "*.com", ""},
+		{"root_domain", "co.uk", ""},
+		{"subdomain", "*.np", ""},
+		{"cidr", "", "0.0.0.0/0"},
+		{"cidr", "", "::ffff:0.0.0.0/96"},
+		{"ip", "", "::/0"},
+	} {
+		r := parseScopeCheckRule(c.kind, c.domain, c.net)
+		if r == nil || !r.tooBroad || r.net != nil || r.domain != "" {
+			t.Errorf("parseScopeCheckRule(%s, %q, %q) = %+v, want a skipped rule", c.kind, c.domain, c.net, r)
+		}
+	}
+}
+
+func TestScopeBreadthLabRanges(t *testing.T) {
+	t.Parallel()
+	for _, d := range []string{"home.arpa", "*.home.arpa", "nas.home.arpa", "10.10.10.10"} {
+		if err := checkDomainBreadth(d); err != nil {
+			t.Errorf("checkDomainBreadth(%q) = %v, want nil", d, err)
+		}
+	}
+	for _, v := range []string{"127.0.0.0/8", "10.0.0.0/8", "::ffff:127.0.0.0/104"} {
+		if err := checkPrefixBreadth(netip.MustParsePrefix(v)); err != nil {
+			t.Errorf("checkPrefixBreadth(%s) = %v, want nil", v, err)
+		}
+	}
+	// A root_domain rule stored as an IP is not too broad, so it must not be
+	// reported as a skipped rule. Domain rules only match hostnames, so it never
+	// matches the address itself.
+	if r := parseScopeCheckRule("root_domain", "10.10.10.10", ""); r == nil || r.tooBroad {
+		t.Errorf("stored IP root_domain rule = %+v, want it kept", r)
+	}
 }

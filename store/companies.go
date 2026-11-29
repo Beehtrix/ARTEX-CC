@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -197,6 +198,9 @@ func ParseScopeLine(kind, value string) (*ScopeRule, error) {
 		if base := strings.TrimPrefix(d, "*."); base == "" || strings.ContainsAny(base, " \t/*") {
 			return nil, fmt.Errorf("invalid domain: %s", value)
 		}
+		if err := checkDomainRule(d); err != nil {
+			return nil, err
+		}
 		r.Domain = d
 	case "ip":
 		ip := net.ParseIP(value)
@@ -209,9 +213,12 @@ func ParseScopeLine(kind, value string) (*ScopeRule, error) {
 			r.Net = value + "/128"
 		}
 	case "cidr":
-		_, _, err := net.ParseCIDR(value)
+		p, err := netip.ParsePrefix(value)
 		if err != nil {
 			return nil, fmt.Errorf("invalid CIDR: %s", value)
+		}
+		if err := checkPrefixBreadth(p); err != nil {
+			return nil, err
 		}
 		r.Net = value
 	case "icp", "keyword":
