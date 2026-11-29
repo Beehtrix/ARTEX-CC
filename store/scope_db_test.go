@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -450,5 +451,31 @@ func TestAddTaskScopeCompanyNotFound(t *testing.T) {
 	_, err := s.AddTaskScope(ctx, 1, "company", "999", "", "agent")
 	if err == nil {
 		t.Fatal("expected error for company not found")
+	}
+}
+
+func TestIsInScopeIgnoresStoredTooBroadRules(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"8.8.8.8", "anything.com"} {
+		s, mock := newRegexpMockStore(t)
+		mock.ExpectQuery("FROM task_scope WHERE task_id").
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}).
+				AddRow("cidr", "", "::ffff:0.0.0.0/96").
+				AddRow("subdomain", "*.com", ""))
+		mock.ExpectQuery("FROM company_scope").
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}))
+		mock.ExpectQuery("SELECT c.name FROM companies").
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"name"}))
+
+		inScope, reason, _, err := s.IsInScope(context.Background(), 1, target)
+		if err != nil {
+			t.Fatalf("IsInScope(%s): %v", target, err)
+		}
+		if inScope || !strings.Contains(reason, "skipped too-broad rules") {
+			t.Errorf("IsInScope(%s) = %v, %q; want out of scope with skipped rules named", target, inScope, reason)
+		}
 	}
 }

@@ -418,9 +418,11 @@ func TestAddTaskScopeValidation(t *testing.T) {
 	})
 
 	t.Run("cidr too broad", func(t *testing.T) {
-		_, err := s.AddTaskScope(ctx, 1, "cidr", "0.0.0.0/0", "", "")
-		if err == nil || !strings.Contains(err.Error(), "too broad") {
-			t.Errorf("want too broad error, got %v", err)
+		for _, v := range []string{"0.0.0.0/0", "::ffff:0.0.0.0/96", "8.0.0.0/8"} {
+			_, err := s.AddTaskScope(ctx, 1, "cidr", v, "", "")
+			if err == nil || !strings.Contains(err.Error(), "too broad") {
+				t.Errorf("AddTaskScope(cidr, %q) = %v, want too broad error", v, err)
+			}
 		}
 	})
 
@@ -453,4 +455,21 @@ func TestAddTaskScopeValidation(t *testing.T) {
 			t.Errorf("want invalid IP error, got %v", err)
 		}
 	})
+}
+
+func TestParseScopeCheckRuleSkipsTooBroad(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ kind, domain, net string }{
+		{"domain", "*.com", ""},
+		{"root_domain", "co.uk", ""},
+		{"subdomain", "*.np", ""},
+		{"cidr", "", "0.0.0.0/0"},
+		{"cidr", "", "::ffff:0.0.0.0/96"},
+		{"ip", "", "::/0"},
+	} {
+		r := parseScopeCheckRule(c.kind, c.domain, c.net)
+		if r == nil || !r.tooBroad || r.net != nil || r.domain != "" {
+			t.Errorf("parseScopeCheckRule(%s, %q, %q) = %+v, want a skipped rule", c.kind, c.domain, c.net, r)
+		}
+	}
 }

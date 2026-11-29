@@ -1295,3 +1295,37 @@ func TestInterceptRules(t *testing.T) {
 		t.Fatalf("DeleteInterceptRule: %v", err)
 	}
 }
+
+func TestListUntestedAssetsSkipsTooBroadScope(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	task, err := s.CreateTask(ctx, "broad scope", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	// Rows written directly, as an engagement import or an older version would.
+	for _, q := range []string{
+		`INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '0.0.0.0/0', 'manual')`,
+		`INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '::ffff:0.0.0.0/96', 'manual')`,
+		`INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '10.20.0.0/16', 'manual')`,
+	} {
+		if _, err := s.ExecContext(ctx, q, task.ID); err != nil {
+			t.Fatalf("insert scope: %v", err)
+		}
+	}
+	for _, ip := range []string{"8.8.8.8", "10.20.0.5"} {
+		if _, err := s.InsertAsset(ctx, task.ID, tools.AssetInput{Type: "ip", IP: ip}); err != nil {
+			t.Fatalf("InsertAsset(%s): %v", ip, err)
+		}
+	}
+
+	assets, total, err := s.ListUntestedAssets(ctx, task.ID, "", 50, 0)
+	if err != nil {
+		t.Fatalf("ListUntestedAssets: %v", err)
+	}
+	if total != 1 || len(assets) != 1 || assets[0].Label != "10.20.0.5" {
+		t.Errorf("got total=%d assets=%+v, want only 10.20.0.5", total, assets)
+	}
+}

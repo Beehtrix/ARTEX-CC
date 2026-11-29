@@ -4,12 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -41,36 +45,74 @@ const companyScopeEnforcedSQL = `
 	EXISTS (SELECT 1 FROM task_scope WHERE company_id = $1 AND kind = 'company' AND NOT pending)
 	OR EXISTS (SELECT 1 FROM tasks WHERE company_id = $1)`
 
+// privateIPv4 is the space where a /8 still names one organisation's network.
+var privateIPv4 = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+// checkDomainBreadth refuses a domain rule that names a public suffix ("com",
+// "co.uk", "*.com", "github.io", "*.np"), which would put every domain under it
+// in scope. A single-label name that is not a listed suffix, such as a lab host
+// "juiceshop", is fine.
+func checkDomainBreadth(domain string) error {
+	base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(domain), "."), "*.")
+	if a, err := idna.Lookup.ToASCII(base); err == nil {
+		base = a
+	}
+	suffix, icann := publicsuffix.PublicSuffix(base)
+	if suffix == base && (icann || strings.Contains(suffix, ".")) {
+		return fmt.Errorf("%s is a public suffix, which would put every domain under it in scope; scope a registrable domain such as example.%s instead", domain, base)
+	}
+	// Suffixes listed only through wildcard rules ("*.np", "*.kawasaki.jp")
+	// report icann=false for the base itself, but every child is a suffix.
+	if child := "x." + base; publicSuffixOf(child) == child {
+		return fmt.Errorf("%s is a public suffix, which would put every domain under it in scope", domain)
+	}
+	return nil
+}
+
+func publicSuffixOf(domain string) string {
+	s, _ := publicsuffix.PublicSuffix(domain)
+	return s
+}
+
+// checkPrefixBreadth refuses a network that covers a large share of the
+// internet. IPv4 needs /16 or narrower, except private and CGNAT space where
+// /8 is fine; IPv6 needs /32 or narrower. IPv4-mapped prefixes are judged as
+// the IPv4 range they match.
+func checkPrefixBreadth(p netip.Prefix) error {
+	p = p.Masked()
+	addr, bits := p.Addr(), p.Bits()
+	if addr.Is4In6() {
+		addr, bits = addr.Unmap(), bits-96
+	}
+	if addr.Is4() {
+		if bits >= 16 {
+			return nil
+		}
+		if bits >= 8 {
+			for _, q := range privateIPv4 {
+				if bits >= q.Bits() && q.Contains(addr) {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("%s is too broad for scope (public IPv4 ranges need /16 or narrower, private ranges /8)", p)
+	}
+	if bits < 32 {
+		return fmt.Errorf("%s is too broad for scope (IPv6 needs /32 or narrower)", p)
+	}
+	return nil
+}
+
 // AddTaskScope records a scope entry and reports whether it is pending. An
 // agent entry that would widen a task already restricted to a host scope is
 // pending: listed for the operator to approve, but not enforced, unless the
 // agent scope auto-approve opt-in is on, which enforces it at once and marks
 // it auto_approved. Entries from other sources take effect at once and
 // approve a matching pending one.
-// checkScopeBreadth refuses scope that would match a large share of the
-// internet: a public suffix ("com", "co.uk", "*.com", "github.io") or a CIDR
-// wider than /8 (IPv4) or /32 (IPv6). A single-label name that is not a listed
-// suffix, such as a lab host "juiceshop", is fine.
-func checkScopeBreadth(kind, value string) error {
-	switch kind {
-	case "domain", "root_domain", "subdomain":
-		base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(value), "."), "*.")
-		if suffix, icann := publicsuffix.PublicSuffix(base); suffix == base && (icann || strings.Contains(suffix, ".")) {
-			return fmt.Errorf("%s is a public suffix, which would put every domain under it in scope; scope a registrable domain such as example.%s instead", value, base)
-		}
-	case "cidr":
-		_, n, err := net.ParseCIDR(value)
-		if err != nil {
-			return nil
-		}
-		ones, bits := n.Mask.Size()
-		if (bits == 32 && ones < 8) || (bits == 128 && ones < 32) {
-			return fmt.Errorf("%s is too broad for scope (IPv4 needs /8 or narrower, IPv6 /32 or narrower)", value)
-		}
-	}
-	return nil
-}
-
 func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (bool, error) {
 	if source == "" {
 		source = "agent"
@@ -113,7 +155,7 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		if root == "" || strings.Contains(d, "*") {
 			return false, fmt.Errorf("invalid root domain: %s", value)
 		}
-		if err := checkScopeBreadth(kind, root); err != nil {
+		if err := checkDomainBreadth(root); err != nil {
 			return false, err
 		}
 		ts.Domain = root
@@ -122,7 +164,7 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		if base := strings.TrimPrefix(d, "*."); base == "" || strings.Contains(base, "*") {
 			return false, fmt.Errorf("invalid subdomain: %s", value)
 		}
-		if err := checkScopeBreadth(kind, d); err != nil {
+		if err := checkDomainBreadth(d); err != nil {
 			return false, err
 		}
 		ts.Domain = d
@@ -134,11 +176,11 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		ts.Net = cidr
 		ts.Kind = "ip"
 	case "cidr":
-		_, _, err := net.ParseCIDR(strings.TrimSpace(value))
+		p, err := netip.ParsePrefix(strings.TrimSpace(value))
 		if err != nil {
 			return false, fmt.Errorf("invalid CIDR: %s", value)
 		}
-		if err := checkScopeBreadth(kind, strings.TrimSpace(value)); err != nil {
+		if err := checkPrefixBreadth(p); err != nil {
 			return false, err
 		}
 		ts.Net = strings.TrimSpace(value)
@@ -419,13 +461,51 @@ func (s *Store) IsInScope(ctx context.Context, taskID int64, target string) (boo
 		return true, "no scope rules defined (permissive default)", "", nil
 	}
 
+	var skipped []string
+	for _, r := range rules {
+		if r.tooBroad {
+			skipped = append(skipped, r.raw)
+		}
+	}
+	if len(skipped) > 0 {
+		return false, "target does not match any scope rule; skipped too-broad rules: " + strings.Join(skipped, ", "), "", nil
+	}
 	return false, "target does not match any scope rule", "", nil
+}
+
+// tooBroadTaskScopeIDs returns the task's enforced scope entries that fail the
+// breadth checks, so queries that join task_scope directly can leave them out.
+func (s *Store) tooBroadTaskScopeIDs(ctx context.Context, taskID int64) (string, error) {
+	rows, err := s.QueryContext(ctx, `
+		SELECT id, kind, COALESCE(domain,''), COALESCE(net::text,'')
+		FROM task_scope WHERE task_id = $1 AND NOT pending`, taskID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id int64
+		var kind, domain, netStr string
+		if err := rows.Scan(&id, &kind, &domain, &netStr); err != nil {
+			return "", err
+		}
+		if r := parseScopeCheckRule(kind, domain, netStr); r != nil && r.tooBroad {
+			ids = append(ids, strconv.FormatInt(id, 10))
+		}
+	}
+	return "{" + strings.Join(ids, ",") + "}", rows.Err()
 }
 
 type scopeCheckRule struct {
 	domain string
 	net    *net.IPNet
 	raw    string
+	// tooBroad marks a stored rule that fails the breadth checks, for example
+	// one brought in by an engagement import or saved before they existed. It
+	// never matches, but still counts as a rule so the task does not fall back
+	// to the permissive default.
+	tooBroad bool
 }
 
 func (s *Store) loadTaskScopeRules(ctx context.Context, taskID int64) ([]scopeCheckRule, error) {
@@ -501,17 +581,35 @@ func parseScopeCheckRule(kind, domain, netStr string) *scopeCheckRule {
 	switch kind {
 	case "root_domain", "subdomain", "domain":
 		if domain != "" {
+			if err := checkDomainBreadth(domain); err != nil {
+				return skipBroadRule(domain, err)
+			}
 			return &scopeCheckRule{domain: domain, raw: domain}
 		}
 	case "ip", "cidr":
 		if netStr != "" {
-			_, n, err := net.ParseCIDR(netStr)
-			if err == nil {
+			p, err := netip.ParsePrefix(netStr)
+			if err != nil {
+				return nil
+			}
+			if err := checkPrefixBreadth(p); err != nil {
+				return skipBroadRule(netStr, err)
+			}
+			if _, n, err := net.ParseCIDR(netStr); err == nil {
 				return &scopeCheckRule{net: n, raw: netStr}
 			}
 		}
 	}
 	return nil
+}
+
+var warnedBroadRules sync.Map
+
+func skipBroadRule(raw string, err error) *scopeCheckRule {
+	if _, seen := warnedBroadRules.LoadOrStore(raw, true); !seen {
+		slog.Warn("skipping stored scope rule", "rule", raw, "err", err)
+	}
+	return &scopeCheckRule{raw: raw, tooBroad: true}
 }
 
 func matchesDomain(target, rule string) bool {
