@@ -16,7 +16,7 @@ import (
 func TestWebHandler(t *testing.T) {
 	mcp := bearerAuth("s3cret", mcpserver.New(tools.NewRegistry()).StreamableHTTP())
 	restAPI := api.New(nil, nil, 1, 1, api.WithDataDir(t.TempDir())).Handler()
-	srv := httptest.NewServer(webHandler(mcp, restAPI))
+	srv := httptest.NewServer(webHandler(mcp, restAPI, http.NotFoundHandler()))
 	t.Cleanup(srv.Close)
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
