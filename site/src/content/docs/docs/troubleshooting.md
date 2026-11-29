@@ -59,6 +59,14 @@ docker compose exec artex artex-cc web-info --data /app/data
 
 Or search the logs with `docker compose logs artex`. For a native server, run `artex-cc web-info --data DIR` with the server's data directory. The setup token stays the same across restarts until a password is set, so a token from an earlier start still works.
 
+## The banner says "Log in" instead of showing a setup token
+
+The setup token only exists until a web UI password is set. If the `data` volume (or `--data` directory) already has one, for example from an earlier install or run, every start prints `Log in: with the password chosen at first login` instead. Log in on `/login` with that password. If you do not have it, reset it as in [Forgot the web UI password](#forgot-the-web-ui-password) to get a new setup token. A fresh volume always starts with a setup token.
+
+## `docker logs artex` finds no container
+
+Compose names containers after the project, which defaults to the checkout's folder name, so the container is `<folder>-artex-1` (for example `artex-cc-artex-1`), not `artex`. Use `docker compose logs artex` from the checkout, or `docker ps` to find the full name.
+
 ## Setup fails with `invalid setup token`
 
 The token is not the one this server accepts. Use the token from the latest banner or `web-info`, or open its **First login** link, which fills it in. If a password has already been set, there is no setup token anymore: log in on `/login` instead. Each data directory has its own token, so a token from another checkout or volume does not work.
