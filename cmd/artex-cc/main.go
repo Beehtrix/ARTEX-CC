@@ -25,6 +25,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/api"
 	"github.com/SREsAreHumanToo/ARTEX-CC/config"
+	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/identity"
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
@@ -571,6 +572,10 @@ func cmdServe(args []string) {
 	evStore := evidence.NewStore(*dataDir)
 	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID)
 
+	// Read ARTEX_NOISE_PROFILE at startup, so an unknown name is reported now
+	// rather than on the first request to a target.
+	egress.Current()
+
 	var t *traffic.Traffic
 	var proxyFailed atomic.Bool
 	if *proxyAddr != "" {
@@ -596,7 +601,7 @@ func cmdServe(args []string) {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
 		go runProxy(t.Start, &proxyFailed, cancel)
-		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID)
+		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
 

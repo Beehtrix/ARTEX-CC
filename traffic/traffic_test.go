@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -420,5 +421,106 @@ func TestGCBlobsRemovesOrphansAndLeavesSymlinkTargets(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatalf("file behind symlink was touched: %v", err)
+	}
+}
+
+func TestDeleteHostExceptKeepsListedExchanges(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	for _, e := range []struct{ id, host string }{
+		{"keep-1", "api.example.com"},
+		{"drop-1", "api.example.com"},
+		{"drop-2", "cdn.example.com"},
+		{"other-1", "other.test"},
+	} {
+		seedExchange(t, tr, e.id, e.host, "GET", "/", "https://"+e.host+"/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+	}
+
+	deleted, kept, err := tr.DeleteHostExcept("example.com", []string{"keep-1", "other-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 2 || kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 2, 1", deleted, kept)
+	}
+	for id, want := range map[string]bool{"keep-1": true, "drop-1": false, "drop-2": false, "other-1": true} {
+		if got, err := tr.Exists(id); err != nil || got != want {
+			t.Errorf("Exists(%s) = %v, %v; want %v", id, got, err, want)
+		}
+	}
+}
+
+func TestDeleteHostExceptRemovesLegacyTreeBesideKeptDBExchange(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	seedExchange(t, tr, "bound", "api.example.com", "GET", "/", "https://api.example.com/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+	rel := filepath.Join("api.example.com", "GET", "0001")
+	if err := os.MkdirAll(filepath.Join(tr.dir, rel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tr.dir, rel, "response.http"), []byte("HTTP 200\n\nold"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+		VALUES('old','1','api.example.com','GET','/','https://api.example.com/',200,'text/html',0,3,?)`, rel); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, kept, err := tr.DeleteHostExcept("example.com", []string{"bound"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 1 || kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 1, 1", deleted, kept)
+	}
+	if _, err := os.Stat(filepath.Join(tr.dir, "api.example.com")); !os.IsNotExist(err) {
+		t.Fatalf("legacy tree survived: %v", err)
+	}
+	if ok, err := tr.Exists("bound"); err != nil || !ok {
+		t.Fatalf("bound exchange gone: %v, %v", ok, err)
+	}
+}
+
+func TestDeleteHostExceptKeepsLegacyTreeOfKeptExchange(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	rel := filepath.Join("api.example.com", "GET", "0001")
+	if err := os.MkdirAll(filepath.Join(tr.dir, rel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tr.dir, rel, "response.http"), []byte("HTTP 200\n\nproof"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+		VALUES('bound','1','api.example.com','GET','/','https://api.example.com/',200,'text/html',0,5,?)`, rel); err != nil {
+		t.Fatal(err)
+	}
+	seedExchange(t, tr, "drop", "api.example.com", "GET", "/x", "https://api.example.com/x", 200, "text/html", 0, 2, "GET /x", nil, "HTTP 200", []byte("ok"))
+
+	if _, _, err := tr.DeleteHostExcept("example.com", []string{"bound"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(tr.dir, rel, "response.http")); err != nil {
+		t.Fatalf("kept legacy body removed: %v", err)
+	}
+}
+
+func TestDeleteHostExceptManyKeptIDs(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	seedExchange(t, tr, "keep-1", "api.example.com", "GET", "/", "https://api.example.com/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+	seedExchange(t, tr, "drop-1", "api.example.com", "GET", "/x", "https://api.example.com/x", 200, "text/html", 0, 2, "GET /x", nil, "HTTP 200", []byte("ok"))
+	keep := make([]string, 0, 40000)
+	for i := range 39999 {
+		keep = append(keep, fmt.Sprintf("gone-%d", i))
+	}
+	keep = append(keep, "keep-1")
+
+	deleted, kept, err := tr.DeleteHostExcept("example.com", keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 1 || kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 1, 1", deleted, kept)
 	}
 }

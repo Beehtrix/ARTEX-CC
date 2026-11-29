@@ -3,14 +3,17 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 func TestTrafficSearchRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_search")
 	if !ok {
@@ -27,7 +30,7 @@ func TestTrafficSearchRegistered(t *testing.T) {
 func TestTrafficSearchMissingHost(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_search")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"host": ""}`))
@@ -45,7 +48,7 @@ func TestTrafficSearchMissingHost(t *testing.T) {
 func TestTrafficSearchInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_search")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -60,7 +63,7 @@ func TestTrafficSearchInvalidJSON(t *testing.T) {
 func TestTrafficGetMissingID(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_get")
 	if !ok {
@@ -82,7 +85,7 @@ func TestTrafficGetMissingID(t *testing.T) {
 func TestTrafficGetInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_get")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{bad`))
@@ -97,7 +100,7 @@ func TestTrafficGetInvalidJSON(t *testing.T) {
 func TestTrafficBlobMissingHash(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_blob")
 	if !ok {
@@ -119,7 +122,7 @@ func TestTrafficBlobMissingHash(t *testing.T) {
 func TestTrafficBlobInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_blob")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -134,7 +137,7 @@ func TestTrafficBlobInvalidJSON(t *testing.T) {
 func TestTrafficMessagesMissingID(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_messages")
 	if !ok {
@@ -156,7 +159,7 @@ func TestTrafficMessagesMissingID(t *testing.T) {
 func TestTrafficMessagesInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_messages")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{bad`))
@@ -171,7 +174,7 @@ func TestTrafficMessagesInvalidJSON(t *testing.T) {
 func TestTrafficReplayMissingID(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_replay")
 	if !ok {
@@ -193,7 +196,7 @@ func TestTrafficReplayMissingID(t *testing.T) {
 func TestTrafficReplayInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_replay")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -208,7 +211,7 @@ func TestTrafficReplayInvalidJSON(t *testing.T) {
 func TestTrafficHARExportInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_har_export")
 	if !ok {
@@ -227,7 +230,7 @@ func TestTrafficHARExportInvalidJSON(t *testing.T) {
 func TestTrafficTimelineMissingHost(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_timeline")
 	if !ok {
@@ -249,7 +252,7 @@ func TestTrafficTimelineMissingHost(t *testing.T) {
 func TestTrafficTimelineInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_timeline")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -264,7 +267,7 @@ func TestTrafficTimelineInvalidJSON(t *testing.T) {
 func TestTrafficToolsAllRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	expected := []string{
 		"traffic_search", "traffic_get", "traffic_blob",
@@ -282,7 +285,7 @@ func TestTrafficToolsAllRegistered(t *testing.T) {
 func TestTrafficClearMissingHost(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_clear")
 	if !ok {
@@ -304,7 +307,7 @@ func TestTrafficClearMissingHost(t *testing.T) {
 func TestTrafficClearInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, _ := reg.Lookup("traffic_clear")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{bad`))
@@ -414,7 +417,7 @@ func TestClip(t *testing.T) {
 func TestTrafficStatsRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_stats")
 	if !ok {
@@ -428,7 +431,7 @@ func TestTrafficStatsRegistered(t *testing.T) {
 func TestTrafficHostsRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
 
 	tool, ok := reg.Lookup("traffic_hosts")
 	if !ok {
@@ -436,5 +439,83 @@ func TestTrafficHostsRegistered(t *testing.T) {
 	}
 	if !tool.ReadOnly {
 		t.Error("expected traffic_hosts to be read-only")
+	}
+}
+
+type clearMockStore struct {
+	mockStore
+	bound    []string
+	boundErr error
+	logged   []ActivityEntry
+}
+
+func (m *clearMockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
+	return m.bound, m.boundErr
+}
+
+func (m *clearMockStore) LogActivity(_ context.Context, _ int64, e ActivityEntry) (int64, error) {
+	m.logged = append(m.logged, e)
+	return int64(len(m.logged)), nil
+}
+
+func openClearTraffic(t *testing.T) *traffic.Traffic {
+	t.Helper()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	for _, id := range []string{"evidence-1", "noise-1", "noise-2"} {
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+			VALUES(?,1,'app.example.com','GET','/','https://app.example.com/',200,'text/html',0,0,'')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tr
+}
+
+func TestTrafficClearKeepsEvidenceAndLogs(t *testing.T) {
+	t.Parallel()
+	tr := openClearTraffic(t)
+	store := &clearMockStore{bound: []string{"evidence-1"}}
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, store, 1, 1)
+	tool, _ := reg.Lookup("traffic_clear")
+
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"host": "app.example.com"}`))
+	if err != nil || r.IsError {
+		t.Fatalf("traffic_clear = %v, %v", r.Content, err)
+	}
+	if !strings.Contains(r.Content, `"deleted":2`) || !strings.Contains(r.Content, `"kept_as_evidence":1`) {
+		t.Errorf("result = %s; want 2 deleted, 1 kept", r.Content)
+	}
+	if ok, _ := tr.Exists("evidence-1"); !ok {
+		t.Error("the exchange a finding cites was deleted")
+	}
+	if len(store.logged) != 1 || store.logged[0].Kind != "traffic_clear" || store.logged[0].IsError {
+		t.Fatalf("activity = %+v; want one traffic_clear entry", store.logged)
+	}
+	if !strings.Contains(store.logged[0].Detail, `"app.example.com"`) {
+		t.Errorf("activity detail %q does not name the host pattern", store.logged[0].Detail)
+	}
+}
+
+func TestTrafficClearLogsFailure(t *testing.T) {
+	t.Parallel()
+	tr := openClearTraffic(t)
+	store := &clearMockStore{boundErr: errors.New("db down")}
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, store, 1, 1)
+	tool, _ := reg.Lookup("traffic_clear")
+
+	r, _ := tool.Run(context.Background(), json.RawMessage(`{"host": "app.example.com"}`))
+	if !r.IsError {
+		t.Fatalf("traffic_clear = %s; want an error when bindings cannot be read", r.Content)
+	}
+	if ok, _ := tr.Exists("noise-1"); !ok {
+		t.Error("traffic was deleted although the evidence bindings could not be read")
+	}
+	if len(store.logged) != 1 || !store.logged[0].IsError {
+		t.Fatalf("activity = %+v; want one failed traffic_clear entry", store.logged)
 	}
 }

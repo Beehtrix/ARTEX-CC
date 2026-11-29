@@ -208,6 +208,23 @@ func (s *Store) BindFindingTraffic(ctx context.Context, findingID int64, snapsho
 	return err
 }
 
+func (s *Store) BoundSnapshotIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.QueryContext(ctx, `SELECT DISTINCT snapshot_id FROM finding_traffic_bindings ORDER BY snapshot_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListFindingTraffic(ctx context.Context, findingID int64) ([]tools.TrafficBinding, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT id, finding_id, snapshot_id, role, note, position

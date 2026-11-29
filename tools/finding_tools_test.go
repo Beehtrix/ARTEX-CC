@@ -39,6 +39,10 @@ func (m *findingMockStore) ListFindingTraffic(_ context.Context, _ int64) ([]Tra
 	return m.trafficList, m.trafficErr
 }
 
+func (m *findingMockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
+	return nil, nil
+}
+
 func (m *findingMockStore) BindFindingTraffic(_ context.Context, _ int64, snapshotID, _, _ string, _ int) error {
 	m.boundSnapshot = snapshotID
 	return m.bindErr

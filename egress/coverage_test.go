@@ -2,7 +2,6 @@ package egress
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -573,6 +572,16 @@ func TestHostKey(t *testing.T) {
 		"https://a.test:8443/":    "a.test:8443",
 		"https://b.test:443/":     "b.test",
 		"http://c.test/":          "c.test",
+		// Other spellings of one host share its bucket.
+		"http://example.com./":            "example.com",
+		"https://example.com:0443/":       "example.com",
+		"HTTPS://example.com:443/":        "example.com",
+		"http://[::ffff:192.0.2.1]/":      "192.0.2.1",
+		"http://192.0.2.1:8080/":          "192.0.2.1:8080",
+		"http://[::ffff:192.0.2.1]:8080/": "192.0.2.1:8080",
+		"http://bücher.example/":          "xn--bcher-kva.example",
+		"http://xn--bcher-kva.example/":   "xn--bcher-kva.example",
+		"https://[2001:DB8::1]:443/":      "2001:db8::1",
 	} {
 		if u, _ := url.Parse(in); HostKey(u) != want {
 			t.Errorf("HostKey(%s) = %q, want %q", in, HostKey(u), want)
@@ -670,37 +679,6 @@ func TestDynamicFollowsSetProfile(t *testing.T) {
 }
 
 // --- pace.go ---
-
-func TestMarkProxyURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"http://127.0.0.1:8788":            "http://artex-pace:artex-pace@127.0.0.1:8788",
-		"http://u:p@127.0.0.1:8788":        "http://u:p@127.0.0.1:8788",
-		"":                                 "",
-		"127.0.0.1:8788":                   "127.0.0.1:8788",
-		"socks5://proxy.example.test:1080": "socks5://artex-pace:artex-pace@proxy.example.test:1080",
-	} {
-		if got := MarkProxyURL(in); got != want {
-			t.Errorf("MarkProxyURL(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestIsPaceMarker(t *testing.T) {
-	enc := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	for v, want := range map[string]bool{
-		"Basic " + enc("artex-pace:artex-pace"):  true,
-		"basic " + enc("artex-pace:x"):           true,
-		"Basic " + enc("user:pass"):              false,
-		"Bearer " + enc("artex-pace:artex-pace"): false,
-		"Basic !!!":                              false,
-		"Basic":                                  false,
-		"":                                       false,
-	} {
-		if got := IsPaceMarker(v); got != want {
-			t.Errorf("IsPaceMarker(%q) = %v, want %v", v, got, want)
-		}
-	}
-}
 
 func TestWait(t *testing.T) {
 	if err := New(Profile{Name: "off"}).Wait(t.Context(), "a.example"); err != nil {

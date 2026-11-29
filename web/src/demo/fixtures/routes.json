@@ -3037,7 +3037,7 @@
   },
   {
    "name": "traffic_clear",
-   "description": "Delete all captured traffic for a given host substring. Returns the number of deleted exchanges.",
+   "description": "Delete captured traffic for a given host substring. Exchanges a finding cites as evidence (bind_finding_traffic) are kept. Every call is recorded in the activity log with the host pattern and what was deleted and kept, whether or not it succeeds. Returns the number of deleted and kept exchanges.",
    "read_only": false,
    "category": "traffic",
    "schema": {
