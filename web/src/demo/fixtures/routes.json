@@ -2458,7 +2458,7 @@
   },
   {
    "name": "request_wrapup",
-   "description": "Ask every agent on this engagement to wrap up, for example when the operator tells you to stop or you know a usage limit is close. While wrap-up is set, every ARTEX tool result carries a short wrap-up notice and graph_overview shows a wrapup block with the checklist: stop starting work, persist facts, findings and coverage, restore target changes or say why not, complete, cancel or release (with a resume note) each intent you hold, log_activity action wrapup, then stop. level soft (default) asks agents to finish; hard also refuses start_intent and add_intent. A manual request stays until clear_wrapup; automatic sources do not override it.",
+   "description": "Ask every agent on this engagement to wrap up, for example when the operator tells you to stop. While wrap-up is set, every ARTEX tool result carries a short wrap-up notice and graph_overview shows a wrapup block with the checklist: stop starting work, persist facts, findings and coverage, restore target changes or say why not, complete, cancel or release (with a resume note) each intent you hold, log_activity action wrapup, then stop. level soft (default) asks agents to finish; hard also refuses start_intent and add_intent. Your request lasts 2h0m0s unless cleared, and never lowers a wrap-up someone else set; automatic sources do not override it.",
    "read_only": false,
    "category": "other",
    "schema": {
@@ -2484,7 +2484,7 @@
   },
   {
    "name": "clear_wrapup",
-   "description": "End this engagement's wrap-up, manual or automatic, so agents may start work again. Call it only when the operator asks you to: an automatic source sets it again while its limit is still near.",
+   "description": "End a wrap-up an agent requested with request_wrapup, so agents may start work again. Call it only when the operator asks you to. Refused while the operator or an automatic source (a usage limit or budget) has the engagement wrapping up; only the operator can clear those.",
    "read_only": false,
    "category": "other",
    "schema": {
