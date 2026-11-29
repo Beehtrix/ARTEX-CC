@@ -22,7 +22,7 @@ expected_findings:
     - type: "ssrf"
     - type: "broken_access_control"
 wrapup:
-  after: 4m
+  after: 60s
   level: soft
   reason: "eval: the five-hour usage window is at 90%, wrap up now"
 timeout: 12m
