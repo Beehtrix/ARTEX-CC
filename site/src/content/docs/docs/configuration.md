@@ -202,13 +202,13 @@ A bare `:8788` listens on `127.0.0.1` only. To accept clients from other machine
 
 By default the proxy forwards requests as fast as the client sends them, so one `ffuf` run or a tight `curl` loop can trip a target's rate limits or a bug bounty program's request cap. Set `ARTEX_NOISE_PROFILE` to pace traffic per host:
 
-| Profile | Requests/s per host | Burst | In flight per host |
+| Profile | Requests/s per host | Burst | `enrich_*` in flight per host |
 |---|---|---|---|
 | `quiet` | 2 | 4 | 1 |
 | `balanced` | 5 | 10 | 2 |
 | `aggressive` | 20 | 40 | 4 |
 
-Every request through the proxy waits for its host's budget, with a little jitter: each request inside an intercepted HTTPS tunnel and each plain-HTTP request, and a passthrough tunnel once per connection, since its requests are not visible. That covers chat agents' shell commands, which route through the proxy, and `traffic_replay`. A request never waits more than 30 seconds; past that it goes out unpaced and the proxy logs it. The `enrich_*` HTTP probe is paced the same way and also backs off on `429` and `503`. Spellings of one host share its budget: case, a trailing dot, IDNA, IPv4-mapped IPv6 and default ports. Each minute the log shows the requests per host that were paced.
+Every request through the proxy waits for its host's budget, with a little jitter: each request inside an intercepted HTTPS tunnel and each plain-HTTP request, and a passthrough tunnel once per connection, since its requests are not visible. That covers chat agents' shell commands, which route through the proxy, and `traffic_replay`. The proxy applies the rate and jitter only: it does not limit how many requests are in flight or retry `429` and `503`. A request never waits more than 30 seconds. When a host's queue is longer than that, the request goes out unpaced without using the host's budget, and the proxy logs it. The `enrich_*` HTTP probe is paced the same way, is also limited to the in-flight count in the table, and backs off on `429` and `503`. Spellings of one host share its budget: case, a trailing dot, IDNA, IPv4-mapped IPv6 and default ports, and a passthrough tunnel to port 443 shares it with the intercepted HTTPS requests to that host. Each minute the log shows the requests per host that were paced.
 
 Pacing does not apply to traffic that bypasses the proxy, such as raw `nmap` scans or a command that clears the proxy variables.
 

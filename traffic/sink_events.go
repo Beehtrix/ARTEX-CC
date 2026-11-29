@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -40,14 +41,37 @@ func (s *sink) ClientDisconnected(_ *mproxy.ClientConn) {
 }
 
 func pace(f *mproxy.Flow) {
-	ctx := context.Background()
+	client := context.Background()
 	if raw := f.Request.Raw(); raw != nil {
-		ctx = raw.Context()
+		client = raw.Context()
 	}
-	ctx, cancel := context.WithTimeout(ctx, paceWaitMax)
+	if client.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(client, paceWaitMax)
 	defer cancel()
-	host := egress.HostKey(f.Request.URL)
-	if err := egress.Wait(ctx, host); err != nil {
-		slog.Warn("pacing wait ended early, sending unpaced", "host", host, "err", err)
+	host := paceKey(f.Request)
+	if err := egress.Wait(ctx, host); err != nil && client.Err() == nil {
+		if errors.Is(err, egress.ErrPaceBacklog) {
+			slog.Warn("pacing backlog over the wait limit, sending unpaced", "host", host, "limit", paceWaitMax)
+		} else {
+			slog.Warn("pacing wait ended early, sending unpaced", "host", host, "err", err)
+		}
 	}
+}
+
+// paceKey is the pacing bucket of a request. A CONNECT target carries no scheme,
+// so host:443 would get a bucket apart from the https requests to the same host
+// once a tunnel is intercepted. Give it the scheme its port implies.
+func paceKey(r *mproxy.Request) string {
+	u := r.URL
+	if r.Method == http.MethodConnect && u.Scheme == "" {
+		c := *u
+		c.Scheme = "https"
+		if c.Port() == "80" {
+			c.Scheme = "http"
+		}
+		u = &c
+	}
+	return egress.HostKey(u)
 }
