@@ -65,7 +65,8 @@ type Runner struct {
 	shell          ShellConfig
 	userConfig     bool
 	shellExe       string
-	dropScript     string
+	shellScript    string
+	shellEnvPath   string
 	scopeToken     string
 	scopeTokenPath string
 	hookURL        string
