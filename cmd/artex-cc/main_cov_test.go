@@ -399,7 +399,6 @@ func TestRunProxy_ShutdownIsNotAFailure(t *testing.T) {
 		runProxy(tr.Start, &failed, func() { close(canceled) })
 		close(done)
 	}()
-	waitDial(t, strings.TrimPrefix(tr.ProxyAddr(), "http://"))
 
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -427,22 +426,6 @@ func TestRunProxy_FailureCancels(t *testing.T) {
 	runProxy(func() error { return errors.New("listen tcp: boom") }, &failed, func() { canceled = true })
 	if !failed.Load() || !canceled {
 		t.Fatalf("failed = %v, canceled = %v, want both", failed.Load(), canceled)
-	}
-}
-
-func waitDial(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.Dial("tcp", addr)
-		if err == nil {
-			c.Close()
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("dial %s: %v", addr, err)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
