@@ -134,7 +134,7 @@ Besides the engagement views, the UI includes:
 
 - **Chat** with a Claude subprocess runner (uses the `claude` CLI, see `--claude-bin`), with agents and presets.
 - **Tasks**, live **logs** and a **commands** log.
-- **Intercept**, an editor for allow, deny and ask rules on tool calls and an approvals queue. Rules are stored but not enforced yet, and no tool call creates an approval, so the page does not gate anything today.
+- **Intercept**, allow, deny and ask rules on chat agents' tool calls, and the queue of calls waiting for approval. See [Intercept rules](#intercept-rules).
 - **MCP** server config, the **tool** catalog and **skills**.
 - **Usage** (token usage), a **workspace** browser and **LLM settings**.
 
@@ -147,6 +147,16 @@ Each conversation's `claude` process runs in its own working directory, `chat-wo
 Each conversation's `claude` loads no settings but the runner's own: it starts with `--setting-sources ""`, so no user, project or local settings apply. Project and local settings would come from the workspace, which the conversation's shell can write, so a planted `.claude/settings.json` could otherwise add hooks or an `env` that undoes the shell's privilege drop. Without your user settings, the plugins you enabled, your `CLAUDE.md` files and your skills stay out of chat too (`--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`), which matters when the Docker image mounts your `~/.claude` for its login. Plugins synced to your Claude account, and the account details Claude Code adds to every session, still load, since no flag excludes them. Set `ARTEX_CHAT_USER_CONFIG=1` to load your user settings, plugins, skills and `CLAUDE.md` again, for example when your login uses an `apiKeyHelper` in `~/.claude/settings.json`; project and local settings stay off either way.
 
 Deny rules are not an OS boundary, and Claude Code checks `Bash` against them only on a best-effort basis. So the shell gets one of its own.
+
+### Intercept rules
+
+Every tool call a chat agent makes, ARTEX tools included, goes through a `PreToolUse` hook that asks the server first. A `Bash` call must pass the [chat shell](#chat-shell) checks; then the rules on the **Intercept** page apply. A rule matches by `tool_name` (an exact tool name or a glob such as `mcp__artex__*`), by `input` (text a shell command, or any other tool's JSON input, contains), or by `risk` (shell commands at that risk level or above: `low`, `medium` or `high`). Of the enabled rules that match, the strictest wins: `deny` over `ask` over `allow`. A call no rule matches is allowed.
+
+A shell command's risk is scored by fixed signals, no model involved: destructive commands (`rm -r`, `dd`, `mkfs`, `DROP TABLE`) and reverse-shell patterns reach `high` alone; privilege changes, secret reads, possible exfiltration, exploitation and brute-force tools, and downloads piped into a shell add to it. The approvals list shows the score's level and reasons.
+
+A call an `ask` rule matches waits. It shows up in the conversation with **Approve** and **Deny**, and on the Intercept page's Approvals tab. If nobody decides within `ARTEX_APPROVAL_TIMEOUT` (default `5m`) the call is denied and the approval marked expired, and an approval whose call stopped waiting, after a restart for example, shows as expired too. The agent sees why a call was denied.
+
+New engagements start with three rules: ask for high-risk shell commands, deny `mcp__artex__dismiss_finding`, and allow every other ARTEX tool. Earlier versions seeded "ask for every `Bash` call" while nothing enforced it; that seed, left unchanged, becomes the high-risk rule, so turning enforcement on does not make every command wait.
 
 ### Chat shell
 
