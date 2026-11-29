@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -27,7 +28,8 @@ func decodeWrapup(t *testing.T, rec *httptest.ResponseRecorder) wrapupResponse {
 
 func TestWrapupAPIRoundTrip(t *testing.T) {
 	st := &mockStore{}
-	a := newTestAPI(st)
+	invalidated := 0
+	a := New(st, nil, 1, 10, WithWrapupChanged(func() { invalidated++ }))
 	h := a.Handler()
 	ch, unsub := a.hub.Subscribe(globalTopic)
 	defer unsub()
@@ -41,8 +43,11 @@ func TestWrapupAPIRoundTrip(t *testing.T) {
 	if got := decodeWrapup(t, rec); rec.Code != http.StatusOK || got.Level != tools.WrapupHard || len(got.Checklist) != len(tools.WrapupChecklist) {
 		t.Fatalf("POST hard = %d %s", rec.Code, rec.Body.String())
 	}
-	if sig := st.signals[0]; sig.Window != tools.WindowManual || sig.Source != tools.OriginWebUI || sig.Reason != "report due" {
+	if sig := st.signals[0]; sig.Window != tools.WindowManual || sig.Source != tools.OriginWebUI || sig.ByAgent || sig.Reason != "report due" {
 		t.Errorf("signal = %+v", sig)
+	}
+	if invalidated != 1 {
+		t.Errorf("the MCP cache was invalidated %d times, want 1", invalidated)
 	}
 	if got := recvEvents(t, ch, 50*time.Millisecond); len(got) != 1 {
 		t.Errorf("events = %v, want one %s", got, eventWrapupChanged)
@@ -50,13 +55,17 @@ func TestWrapupAPIRoundTrip(t *testing.T) {
 		t.Errorf("events = %v, want %s", got, eventWrapupChanged)
 	}
 
+	five := time.Now().Add(time.Hour)
+	if _, err := st.SetWrapup(context.Background(), 10, tools.WrapupSignal{Level: tools.WrapupSoft, Reason: "near", Source: "runner", Window: tools.WindowFiveHour, ResetsAt: &five}); err != nil {
+		t.Fatal(err)
+	}
 	rec = hintRequest(h, http.MethodGet, "/api/wrapup", "")
-	if got := decodeWrapup(t, rec); got.Level != tools.WrapupHard || got.Reason != "report due" {
+	if got := decodeWrapup(t, rec); got.Level != tools.WrapupHard || got.Reason != "report due" || len(got.Windows) != 2 {
 		t.Errorf("GET while set = %s", rec.Body.String())
 	}
 
 	rec = hintRequest(h, http.MethodPost, "/api/wrapup", `{"level":"none"}`)
-	if got := decodeWrapup(t, rec); rec.Code != http.StatusOK || got.Level != tools.WrapupNone || got.LastLevel != tools.WrapupHard {
+	if got := decodeWrapup(t, rec); rec.Code != http.StatusOK || got.Level != tools.WrapupNone || got.Last == nil || got.Last.Level != tools.WrapupHard {
 		t.Fatalf("POST none = %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -110,7 +119,7 @@ func TestWrapupAPINeedsLogin(t *testing.T) {
 }
 
 func TestWrapupToolsBroadcastWrapupChanged(t *testing.T) {
-	for _, name := range []string{"request_wrapup", "clear_wrapup"} {
+	for _, name := range []string{"request_wrapup", "clear_wrapup", "wrapup_signal"} {
 		if got := changeEvent(name); got != eventWrapupChanged {
 			t.Errorf("changeEvent(%s) = %s", name, got)
 		}

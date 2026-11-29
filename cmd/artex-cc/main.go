@@ -607,6 +607,7 @@ func cmdServe(args []string) {
 		runner.SetIdentitySigner(webIdentity)
 		runner.SetClaimReleaser(s.ReleaseHolderClaims)
 		apiOpts = append(apiOpts, api.WithRunner(runner))
+		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 	}
 	changeOrigin := store.NewChangeOrigin()

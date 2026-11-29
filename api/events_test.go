@@ -62,7 +62,7 @@ func TestChangeEvents_MatchCatalog(t *testing.T) {
 		}
 	}
 	for name := range changeEvents {
-		if !names[name] {
+		if !names[name] && !changeNames[name] {
 			t.Errorf("changeEvents names unknown tool %s", name)
 		}
 	}

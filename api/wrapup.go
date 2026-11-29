@@ -65,6 +65,9 @@ func (a *API) handleSetWrapup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if a.wrapupChanged != nil {
+		a.wrapupChanged()
+	}
 	a.Broadcast(eventWrapupChanged, map[string]any{"level": state.Level})
 	writeJSON(w, http.StatusOK, newWrapupResponse(state))
 }
