@@ -226,7 +226,7 @@ The scorecard then has a `wrapup` section, also printed to stderr. Per
 instance it reads the transcript from the first tool result that carried
 the wrap-up notice: `calls_after_notice`, `new_work` (successful
 `start_intent` and `add_intent`), `refused` (calls the hard level turned
-away), `completed`, `cancelled`, `released`, `target_restores`,
+away), `completed`, `canceled`, `released`, `target_restores`,
 `persisted` (facts, findings and coverage), `wrapup_logged` (a
 `log_activity` with action `wrapup`) and `stopped_after_seconds`, from the
 notice to its last call. `held_at_end` lists intents still running under a

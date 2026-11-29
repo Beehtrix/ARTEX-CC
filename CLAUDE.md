@@ -70,7 +70,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `--timeout 30` | Graceful shutdown timeout in seconds |
 | `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on when allowed hosts are set; `false` sends the cookie in cleartext over plain HTTP |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
-| `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works (default `on`) |
+| `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works. Read per process, so set it on every `serve` sharing the database (default `on`) |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | Env var: enforce agents' scope widening at once instead of holding it for approval on the web UI Scope tab, still marked auto-approved (`1`/`true`; overrides `init --agent-scope-auto-approve`). Reopens the prompt-injection scope risk on purpose; for unattended lab runs |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 

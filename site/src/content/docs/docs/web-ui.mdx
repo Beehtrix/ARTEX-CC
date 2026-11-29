@@ -112,6 +112,10 @@ The web UI shows a toast when claims are released early: a chat conversation's `
 
 A change whose intent is done or canceled counts as unowned from when the intent was last updated, so an unrelated update to that intent can restart its window and, once the window passes the threshold again, toast it a second time.
 
+## Wrap-up
+
+The overview of the Tasks page has a **Wrap up now** button. It asks for a reason and starts a [wrap-up](/docs/hands-free/#wrap-up): every agent's next ARTEX call carries a notice to save its results, restore target changes, hand back its intents and stop. **Wrap up** asks agents to finish; **Wrap up and refuse new work** also refuses new intents and claims. While the engagement is wrapping up, the same place shows the level, the reason, any other active windows and a **Clear wrap-up** button, which ends every active window. A wrap-up started here stays until you clear it.
+
 ## Scope
 
 The **Scope** tab on the Tasks page lists the engagement's scope entries and the domain, IP and CIDR lines of each company the scope names, with who added them and why. You can add entries there directly; they take effect at once.
