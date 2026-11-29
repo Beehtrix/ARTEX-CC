@@ -79,6 +79,8 @@ type runningConv struct {
 	stderr    *limitedBuffer
 	started   time.Time
 	lastCost  float64
+	// readUsage is set once the process has reported a rate limit.
+	readUsage bool
 }
 
 type limitedBuffer struct {
@@ -689,7 +691,12 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 		r.releaseClaims(id, ReleaseStuck)
 	}
 	if parsed.rateLimit != nil {
-		r.wrapupRateLimit(parsed.rateLimit)
+		hold := ""
+		if !rc.readUsage {
+			rc.readUsage = true
+			hold = id
+		}
+		r.wrapupRateLimit(hold, parsed.rateLimit)
 	}
 	if parsed.result != nil {
 		r.wrapupResult(id, parsed.result)
@@ -783,7 +790,7 @@ func (r *Runner) emit(id string, ev ChatEvent) {
 func (r *Runner) setStatus(id, status string) {
 	var changed bool
 	_, err := r.store.Update(id, func(c *Conversation) {
-		if status == ChatStatusIdle && c.Status == ChatStatusLimited {
+		if status == ChatStatusIdle && (c.Status == ChatStatusLimited || c.Status == ChatStatusHeld) {
 			return
 		}
 		changed = c.Status != status

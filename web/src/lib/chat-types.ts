@@ -1,4 +1,4 @@
-export type ConversationStatus = 'idle' | 'running' | 'error' | 'limited'
+export type ConversationStatus = 'idle' | 'running' | 'error' | 'limited' | 'held'
 
 export interface ChatRateWindow {
   utilization: number
@@ -50,6 +50,7 @@ export type ChatEventKind =
   | 'error'
   | 'rate_limit'
   | 'api_retry'
+  | 'wrapup_hold'
 
 export interface ChatUsage {
   input_tokens: number
@@ -59,6 +60,14 @@ export interface ChatUsage {
   cost_usd?: number
   duration_ms?: number
   num_turns?: number
+}
+
+export interface ChatWrapupHold {
+  level: 'soft' | 'hard'
+  window: string
+  reason: string
+  utilization?: number
+  resets_at?: string
 }
 
 export interface ChatEvent {
@@ -75,6 +84,7 @@ export interface ChatEvent {
   api_error?: string
   api_error_status?: number
   api_error_type?: string
+  wrapup?: ChatWrapupHold
   time: string
 }
 

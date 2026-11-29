@@ -165,8 +165,8 @@ func TestRunnerSignalsEachWindow(t *testing.T) {
 	resets := h.clock.Now().Add(2 * time.Hour)
 	rl := fiveHour(0.9, resets)
 	rl.Windows["seven_day"] = ChatRateWindow{Utilization: 0.4, ResetsAt: resets.Add(72 * time.Hour).Unix()}
-	h.r.wrapupRateLimit(rl)
-	h.r.wrapupRateLimit(rl)
+	h.r.wrapupRateLimit("", rl)
+	h.r.wrapupRateLimit("", rl)
 
 	sigs := h.store.wrapupSignals()
 	if len(sigs) != 3 {
@@ -187,7 +187,7 @@ func TestRunnerSignalsEachWindow(t *testing.T) {
 		t.Errorf("reason changed between repeats: %q, %q", sigs[0].Reason, sigs[2].Reason)
 	}
 
-	h.r.wrapupRateLimit(fiveHour(0.5, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.5, resets))
 	sigs = h.store.wrapupSignals()
 	if last := sigs[len(sigs)-1]; last.Window != "five_hour" || last.Level != "none" {
 		t.Errorf("below soft = %+v, want a five_hour clear", last)
@@ -206,9 +206,9 @@ func TestRunnerSendsWrapupMessageOncePerEpisode(t *testing.T) {
 	}
 	resets := h.clock.Now().Add(2 * time.Hour)
 
-	h.r.wrapupRateLimit(fiveHour(0.86, resets))
-	h.r.wrapupRateLimit(fiveHour(0.88, resets))
-	h.r.wrapupRateLimit(fiveHour(0.9, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.86, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.88, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.9, resets))
 	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
 	time.Sleep(100 * time.Millisecond)
 	if n := h.linesContaining("wrapping up"); n != 1 {
@@ -222,8 +222,8 @@ func TestRunnerSendsWrapupMessageOncePerEpisode(t *testing.T) {
 		t.Errorf("an idle conversation got %+v", evs)
 	}
 
-	h.r.wrapupRateLimit(fiveHour(0.5, resets))
-	h.r.wrapupRateLimit(fiveHour(0.87, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.5, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.87, resets))
 	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 2 })
 }
 
@@ -231,7 +231,7 @@ func TestRunnerGraceStopAtHard(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)
 	resets := h.clock.Now().Add(2 * time.Hour)
-	h.r.wrapupRateLimit(fiveHour(0.96, resets))
+	h.r.wrapupRateLimit("", fiveHour(0.96, resets))
 
 	h.clock.Advance(time.Minute)
 	h.r.ToolCall("chat/" + id)()
@@ -269,7 +269,7 @@ func TestRunnerGraceStopAtHard(t *testing.T) {
 func TestRunnerOnlyPausesNearReset(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)
-	h.r.wrapupRateLimit(fiveHour(0.97, h.clock.Now().Add(5*time.Minute)))
+	h.r.wrapupRateLimit("", fiveHour(0.97, h.clock.Now().Add(5*time.Minute)))
 	sigs := h.store.wrapupSignals()
 	if len(sigs) != 1 || sigs[0].Level != "hard" || !strings.Contains(sigs[0].Reason, "resets in under ten minutes") {
 		t.Fatalf("signals = %+v, want hard to pause claims", sigs)
@@ -488,7 +488,7 @@ func TestRunnerWrapupOffDoesNothing(t *testing.T) {
 	h.startBusy(t)
 	tools.WrapupAutomatic = false
 	t.Cleanup(func() { tools.WrapupAutomatic = true })
-	h.r.wrapupRateLimit(fiveHour(0.99, h.clock.Now().Add(time.Hour)))
+	h.r.wrapupRateLimit("", fiveHour(0.99, h.clock.Now().Add(time.Hour)))
 	if sigs := h.store.wrapupSignals(); len(sigs) != 0 {
 		t.Fatalf("signals = %+v", sigs)
 	}
@@ -498,5 +498,123 @@ func TestRunnerWrapupOffDoesNothing(t *testing.T) {
 	h.r.StopAll(ctx)
 	if h.linesContaining("wrapping up") != 0 || time.Since(start) > stopGracePeriod {
 		t.Fatal("acted on wrap-up with ARTEX_WRAPUP=off")
+	}
+}
+
+func (h *wrapupHarness) status(t *testing.T, id string) string {
+	t.Helper()
+	c, err := h.chat.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Status
+}
+
+func holdEvent(t *testing.T, chat *ChatStore, id string) *ChatEvent {
+	t.Helper()
+	evs, _ := chat.Events(id, 0)
+	for i := range evs {
+		if evs[i].Kind == ChatKindWrapupHold {
+			return &evs[i]
+		}
+	}
+	return nil
+}
+
+func TestRunnerHoldsASessionStartingOverThreshold(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+
+	h.r.wrapupRateLimit(id, weekly(0.95, h.clock.Now().Add(72*time.Hour)))
+	waitFor(t, func() bool { return h.status(t, id) == ChatStatusHeld })
+	if h.r.Running(id) {
+		t.Error("a held conversation is still running")
+	}
+	ev := holdEvent(t, h.chat, id)
+	if ev == nil || ev.Wrapup == nil || ev.Wrapup.Window != tools.WindowSevenDay || ev.Wrapup.Level != tools.WrapupHard {
+		t.Fatalf("hold event = %+v", ev)
+	}
+	h.r.checkWrapup(context.Background())
+	if n := h.linesContaining("wrapping up"); n != 0 {
+		t.Errorf("a held conversation got %d wrap-up messages", n)
+	}
+
+	state, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Active() {
+		t.Errorf("proceed left wrap-up %s", state.Level)
+	}
+	waitFor(t, func() bool { return h.linesContaining("chose to proceed") == 1 })
+	if s := h.status(t, id); s != ChatStatusRunning {
+		t.Errorf("status after proceed = %s", s)
+	}
+
+	h.r.wrapupRateLimit(id, weekly(0.96, h.clock.Now().Add(72*time.Hour)))
+	time.Sleep(100 * time.Millisecond)
+	if s := h.status(t, id); s != ChatStatusRunning {
+		t.Errorf("a suppressed window held the resumed session again: %s", s)
+	}
+}
+
+func TestRunnerWrapUpDecisionSendsTheChecklistOnce(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	resets := h.clock.Now().Add(72 * time.Hour)
+	h.r.wrapupRateLimit(id, weekly(0.95, resets))
+	waitFor(t, func() bool { return h.status(t, id) == ChatStatusHeld })
+
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
+	if !h.r.WrapupDecided() {
+		t.Error("the wrap-up decision was not kept")
+	}
+	h.r.checkWrapup(context.Background())
+
+	other := h.startBusy(t)
+	h.r.wrapupRateLimit(other, weekly(0.95, resets))
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 2 })
+	if s := h.status(t, other); s == ChatStatusHeld {
+		t.Error("a session after the wrap-up decision was held")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := h.linesContaining("wrapping up"); n != 2 {
+		t.Errorf("wrap-up messages = %d, want one per conversation", n)
+	}
+}
+
+func TestRunnerDoesNotHoldMidSessionOrForAManualWrapup(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	h.r.wrapupRateLimit("", weekly(0.95, h.clock.Now().Add(72*time.Hour)))
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
+	if s := h.status(t, id); s == ChatStatusHeld {
+		t.Error("a mid-session crossing held the conversation")
+	}
+
+	h2 := newWrapupHarness(t)
+	if _, err := tools.SignalWrapup(context.Background(), h2.store, 1, tools.WrapupSignal{
+		Level: tools.WrapupSoft, Window: tools.WindowManual, Source: tools.OriginWebUI, Reason: "stop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id2 := h2.startBusy(t)
+	h2.r.wrapupRateLimit(id2, weekly(0.95, h2.clock.Now().Add(72*time.Hour)))
+	time.Sleep(100 * time.Millisecond)
+	if s := h2.status(t, id2); s == ChatStatusHeld {
+		t.Error("held under a wrap-up asked for by hand")
+	}
+	if _, err := h2.r.DecideWrapup(context.Background(), WrapupDecisionProceed); !errors.Is(err, errWrapupByHand) {
+		t.Errorf("proceed over a manual wrap-up: %v", err)
+	}
+}
+
+func weekly(util float64, resets time.Time) *ChatRateLimit {
+	return &ChatRateLimit{
+		Status: "allowed", RateLimitType: "seven_day",
+		Windows: map[string]ChatRateWindow{"seven_day": {Utilization: util, ResetsAt: resets.Unix(), Status: "allowed"}},
 	}
 }

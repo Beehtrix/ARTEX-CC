@@ -5,6 +5,7 @@ import { Button } from '../ui/button'
 import { resetTime } from './HealthBar'
 import { ScrollArea } from '../ui/scroll-area'
 import { MarkdownBody } from './MarkdownBody'
+import { WrapupHoldCard } from './WrapupPrompt'
 import { Expandable, RESULT_PREVIEW, ResultBlock, ToolRenderer } from './tools'
 
 function OrphanResult({ event }: { event: ChatEvent }) {
@@ -48,7 +49,7 @@ function WorkingIndicator({ events }: { events: ChatEvent[] }) {
   )
 }
 
-function EventRow({ event, results }: { event: ChatEvent; results: Map<string, ChatEvent> }) {
+function EventRow({ event, results, holdActive }: { event: ChatEvent; results: Map<string, ChatEvent>; holdActive: boolean }) {
   if (event.kind === 'user') {
     return (
       <div className="flex justify-end">
@@ -79,6 +80,7 @@ function EventRow({ event, results }: { event: ChatEvent; results: Map<string, C
     const label = rl.status === 'rejected' ? 'Usage limit reached' : 'Approaching usage limit'
     return <Notice>{[label, rl.rate_limit_type, at && `resets ${at}`].filter(Boolean).join(' · ')}</Notice>
   }
+  if (event.kind === 'wrapup_hold' && event.wrapup) return <WrapupHoldCard hold={event.wrapup} active={holdActive} />
   if (event.kind === 'error') {
     return (
       <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -95,7 +97,7 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
   const stuckRef = useRef(true)
   const [stuck, setStuck] = useState(true)
 
-  const { rows, results } = useMemo(() => {
+  const { rows, results, lastHold } = useMemo(() => {
     const results = new Map<string, ChatEvent>()
     const toolIds = new Set<string>()
     for (const e of events) {
@@ -121,7 +123,8 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
       if (e.kind === 'tool_result') return !e.tool_id || !toolIds.has(e.tool_id)
       return true
     })
-    return { rows, results }
+    const lastHold = events.findLast(e => e.kind === 'wrapup_hold')?.seq
+    return { rows, results, lastHold }
   }, [events])
 
   useEffect(() => {
@@ -152,7 +155,7 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
         <div className="space-y-2 p-3">
           {rows.map(e => (
             <div key={e.seq}>
-              {e.kind === 'tool_result' ? <OrphanResult event={e} /> : <EventRow event={e} results={results} />}
+              {e.kind === 'tool_result' ? <OrphanResult event={e} /> : <EventRow event={e} results={results} holdActive={status === 'held' && e.seq === lastHold} />}
             </div>
           ))}
           {status === 'running' && <WorkingIndicator events={events} />}
