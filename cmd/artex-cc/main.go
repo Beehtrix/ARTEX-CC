@@ -382,10 +382,10 @@ func loopbackHostOnly(allowed []string) func(http.Handler) http.Handler {
 	}
 }
 
-func webHandler(mcp, restAPI http.Handler, runnerScope http.Handler) http.Handler {
+func webHandler(mcp, restAPI http.Handler, runnerHook http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcp)
-	mux.Handle("/runner/scope", runnerScope)
+	mux.Handle("/runner/pretooluse", runnerHook)
 	mux.Handle("/api/", restAPI)
 	mux.Handle("/", web.Handler())
 	return api.SecurityHeaders(mux)
@@ -661,6 +661,12 @@ func cmdServe(args []string) {
 		runner.SetIdentitySigner(webIdentity)
 		runner.SetClaimReleaser(s.ReleaseHolderClaims)
 		runner.SetUserConfig(envEnabled("ARTEX_CHAT_USER_CONFIG"))
+		approvalTimeout, err := durationEnv("ARTEX_APPROVAL_TIMEOUT", api.DefaultApprovalTimeout)
+		if err != nil {
+			slog.Error("invalid approval timeout", "err", err)
+			os.Exit(1)
+		}
+		apiOpts = append(apiOpts, api.WithApprovalTimeout(approvalTimeout))
 		if err := setupRunnerShell(runner, *listen); err != nil {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)
@@ -719,7 +725,7 @@ func cmdServe(args []string) {
 		}
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
-		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerScopeHandler()))
+		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
 		httpServer := &http.Server{Addr: *listen, Handler: handler}
 		setupToken, err := restAPI.IssueSetupToken()
 		if err != nil {
@@ -1057,6 +1063,13 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 	if err != nil {
 		return err
 	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return err
+	}
+	if err := runner.SetHooks("http://127.0.0.1:" + port + "/runner/pretooluse"); err != nil {
+		return err
+	}
 	if warning != "" {
 		slog.Warn(warning)
 	}
@@ -1064,11 +1077,19 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 		slog.Info("chat agents have no shell (ARTEX_CHAT_SHELL); they use ARTEX tools only")
 		return nil
 	}
-	_, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return err
-	}
-	cfg.ScopeURL = "http://127.0.0.1:" + port + "/runner/scope"
 	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "uid", cfg.UID, "gid", cfg.GID)
 	return runner.SetShell(cfg)
+}
+
+// durationEnv reads a duration such as 5m from name, def when unset.
+func durationEnv(name string, def time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < time.Second {
+		return 0, fmt.Errorf("%s=%q is not a duration of at least 1s", name, v)
+	}
+	return d, nil
 }

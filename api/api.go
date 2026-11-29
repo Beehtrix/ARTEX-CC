@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -27,7 +28,9 @@ type API struct {
 
 	toolList []ToolInfo
 
-	wrapupChanged func()
+	wrapupChanged   func()
+	approvals       approvalWaiters
+	approvalTimeout time.Duration
 
 	authRequired bool
 	allowedHosts []string
@@ -59,6 +62,12 @@ func WithCookieSecure(secure bool) Option {
 
 // WithWrapupChanged installs a callback run after the web UI changes the
 // wrap-up state, so the MCP server in the same process drops its cache.
+// WithApprovalTimeout sets how long a tool call an intercept rule asks
+// about waits for the operator before it is denied.
+func WithApprovalTimeout(d time.Duration) Option {
+	return func(a *API) { a.approvalTimeout = d }
+}
+
 func WithWrapupChanged(fn func()) Option {
 	return func(a *API) { a.wrapupChanged = fn }
 }

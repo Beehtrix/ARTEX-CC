@@ -3,12 +3,9 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -41,8 +38,6 @@ type ShellConfig struct {
 	// directory's secrets or the claude login.
 	Drop     bool
 	UID, GID int
-	// ScopeURL is the server's /runner/scope endpoint the scope hook calls.
-	ScopeURL string
 }
 
 // ResolveShell reads ARTEX_CHAT_SHELL, ARTEX_EXEC_UID and ARTEX_EXEC_GID.
@@ -98,6 +93,23 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 		r.shell = ShellConfig{}
 		return nil
 	}
+	if r.hookURL == "" {
+		return errors.New("the chat shell needs the runner hook: call SetHooks first")
+	}
+	if cfg.Drop {
+		if err := r.prepareDrop(cfg, r.shellExe, r.scopeTokenPath); err != nil {
+			return err
+		}
+	}
+	r.shell = cfg
+	return nil
+}
+
+// SetHooks gives every conversation a PreToolUse hook on all tools that asks
+// url, the server's /runner/pretooluse endpoint, whether a call may run. It
+// writes the token the hook sends, which only gets such answers, so it may
+// be readable by the executor.
+func (r *Runner) SetHooks(url string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate the artex-cc binary: %w", err)
@@ -111,13 +123,7 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 	if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
 		return err
 	}
-	r.shellExe, r.scopeToken, r.scopeTokenPath = exe, token, tokenPath
-	if cfg.Drop {
-		if err := r.prepareDrop(cfg, exe, tokenPath); err != nil {
-			return err
-		}
-	}
-	r.shell = cfg
+	r.shellExe, r.scopeToken, r.scopeTokenPath, r.hookURL = exe, token, tokenPath, url
 	return nil
 }
 
@@ -146,7 +152,7 @@ func (r *Runner) prepareDrop(cfg ShellConfig, exe, tokenPath string) error {
 	return os.Chmod(ws, 0o711) //nolint:gosec // traverse only
 }
 
-// ScopeToken is the token the scope hook sends, empty with the shell off.
+// ScopeToken is the token the runner hook sends, empty without hooks.
 func (r *Runner) ScopeToken() string {
 	return r.scopeToken
 }
@@ -166,22 +172,26 @@ func (r *Runner) shellEnv() []string {
 	return []string{"CLAUDE_CODE_SHELL_PREFIX=" + r.dropScript}
 }
 
-// shellHooks is the settings' hooks block: a PreToolUse hook on Bash that
-// refuses commands naming a target outside the engagement scope.
+// hookTimeout bounds a hook call, which waits for an approval when a rule
+// asks for one.
+const hookTimeout = time.Hour
+
+// shellHooks is the settings' hooks block: a PreToolUse hook on every tool
+// that the server answers; see RunnerHookHandler.
 func (r *Runner) shellHooks(id string) map[string]any {
-	if !r.shell.Enabled {
+	if r.hookURL == "" {
 		return nil
 	}
 	cmd := strings.Join([]string{
-		shellQuote(r.shellExe), "hook", "bash-scope",
-		"--url", shellQuote(r.shell.ScopeURL),
+		shellQuote(r.shellExe), "hook", "pre-tool-use",
+		"--url", shellQuote(r.hookURL),
 		"--token-file", shellQuote(r.scopeTokenPath),
 		"--conversation", shellQuote(id),
 	}, " ")
 	return map[string]any{
 		"PreToolUse": []any{map[string]any{
-			"matcher": "Bash",
-			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": 30}},
+			"matcher": "*",
+			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": int(hookTimeout / time.Second)}},
 		}},
 	}
 }
@@ -247,65 +257,6 @@ func (r *Runner) chownWorkspace(dir string) error {
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// ScopeDenial is a target the scope hook refuses, with the reason.
-type ScopeDenial struct {
-	Target string `json:"target"`
-	Reason string `json:"reason"`
-}
-
-// RunnerScopeHandler answers the scope hook: POST {"targets": [...]} with
-// the runner token returns {"denied": [...]}, the targets outside the
-// engagement scope. Pending scope entries do not count until approved.
-func (a *API) RunnerScopeHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		runner, ok := a.runner.(*Runner)
-		if !ok || runner.ScopeToken() == "" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get(scopeTokenHdr)), []byte(runner.ScopeToken())) != 1 {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
-			return
-		}
-		var body struct {
-			Conversation string   `json:"conversation"`
-			Targets      []string `json:"targets"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid body")
-			return
-		}
-		if len(body.Targets) > maxScopeTargets {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d targets", maxScopeTargets))
-			return
-		}
-		if body.Conversation != "" {
-			if msg := runner.shellGate(r.Context(), body.Conversation); msg != "" {
-				writeJSON(w, http.StatusOK, map[string]any{"blocked": msg, "denied": []ScopeDenial{}})
-				return
-			}
-		}
-		denied := []ScopeDenial{}
-		for _, t := range body.Targets {
-			ok, reason, _, err := a.store.IsInScope(r.Context(), a.taskID, t)
-			if err != nil {
-				slog.Error("runner scope check", "err", err)
-				writeError(w, http.StatusInternalServerError, "scope check failed")
-				return
-			}
-			if !ok {
-				denied = append(denied, ScopeDenial{Target: t, Reason: reason})
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"denied": denied})
-	})
 }
 
 var (

@@ -1,0 +1,362 @@
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// RiskReport is a deterministic estimate of how dangerous a shell command
+// is, from the signals it matches. No model is involved.
+type RiskReport struct {
+	Score   int      `json:"score"`
+	Level   string   `json:"level"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+const (
+	riskLow    = "low"
+	riskMedium = "medium"
+	riskHigh   = "high"
+)
+
+func riskRank(level string) int {
+	switch level {
+	case riskHigh:
+		return 2
+	case riskMedium:
+		return 1
+	}
+	return 0
+}
+
+type riskSignal struct {
+	reason string
+	points int
+	re     *regexp.Regexp
+}
+
+// shellRiskBase is the score of a command that matches no signal. A
+// destructive or reverse-shell signal alone reaches high (70).
+const shellRiskBase = 10
+
+var shellRiskSignals = []riskSignal{
+	{"destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
+		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`)},
+	{"reverse shell pattern (/dev/tcp, nc -e)", 60,
+		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`)},
+	{"privilege change (sudo, su, chmod 777, setcap)", 40,
+		regexp.MustCompile(`(^|[\s;&|(])(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`)},
+	{"reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
+		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`)},
+	{"possible exfiltration (curl upload, scp, remote rsync, nc, socat)", 40,
+		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-d|--data[\w-]*|-F|--form|-T|--upload-file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`)},
+	{"exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
+		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`)},
+	{"pipes a download into a shell", 30,
+		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`)},
+}
+
+// ShellRisk scores a shell command against shellRiskSignals.
+func ShellRisk(cmd string) RiskReport {
+	r := RiskReport{Score: shellRiskBase}
+	for _, s := range shellRiskSignals {
+		if s.re.MatchString(cmd) {
+			r.Score += s.points
+			r.Reasons = append(r.Reasons, s.reason)
+		}
+	}
+	r.Score = min(r.Score, 100)
+	switch {
+	case r.Score >= 70:
+		r.Level = riskHigh
+	case r.Score >= 30:
+		r.Level = riskMedium
+	default:
+		r.Level = riskLow
+	}
+	return r
+}
+
+// toolCall is a pending tool call the pre-tool-use hook reports.
+type toolCall struct {
+	Conversation string          `json:"conversation"`
+	ToolName     string          `json:"tool_name"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+}
+
+func (c toolCall) command() string {
+	if c.ToolName != "Bash" {
+		return ""
+	}
+	var in struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(c.ToolInput, &in)
+	return in.Command
+}
+
+// ruleMatches reports whether an enabled rule applies to the call. A
+// tool_name pattern is a glob on the tool name; an input pattern is a
+// substring of a Bash command, or of any other tool's JSON input; a risk
+// pattern is the lowest shell risk level it covers.
+func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
+	if !rule.Enabled {
+		return false
+	}
+	switch rule.Scope {
+	case "tool_name":
+		ok, err := path.Match(rule.Pattern, call.ToolName)
+		return err == nil && ok
+	case "input":
+		if cmd := call.command(); cmd != "" {
+			return strings.Contains(cmd, rule.Pattern)
+		}
+		return strings.Contains(string(call.ToolInput), rule.Pattern)
+	case "risk":
+		return risk != nil && riskRank(risk.Level) >= riskRank(rule.Pattern)
+	}
+	return false
+}
+
+// evaluateRules returns the strictest action of the rules that match, deny
+// over ask over allow, and the rule that set it; allow with no rule when
+// none matches.
+func evaluateRules(rules []InterceptRule, call toolCall, risk *RiskReport) (string, *InterceptRule) {
+	rank := map[string]int{"allow": 0, "ask": 1, "deny": 2}
+	action := "allow"
+	var by *InterceptRule
+	for i := range rules {
+		if !ruleMatches(rules[i], call, risk) {
+			continue
+		}
+		if by == nil || rank[rules[i].Action] > rank[action] {
+			action, by = rules[i].Action, &rules[i]
+		}
+	}
+	return action, by
+}
+
+func ruleLabel(r *InterceptRule) string {
+	if r.Description != "" {
+		return fmt.Sprintf("%q", r.Description)
+	}
+	return fmt.Sprintf("%s %q", r.Scope, r.Pattern)
+}
+
+// DefaultApprovalTimeout is how long a tool call waits for an operator's
+// decision before it is denied.
+const DefaultApprovalTimeout = 5 * time.Minute
+
+// approvalWaiters wakes tool calls waiting on an approval.
+type approvalWaiters struct {
+	mu sync.Mutex
+	ch map[string]chan string
+}
+
+func (w *approvalWaiters) add(id string) chan string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ch == nil {
+		w.ch = map[string]chan string{}
+	}
+	c := make(chan string, 1)
+	w.ch[id] = c
+	return c
+}
+
+func (w *approvalWaiters) remove(id string) {
+	w.mu.Lock()
+	delete(w.ch, id)
+	w.mu.Unlock()
+}
+
+func (w *approvalWaiters) waiting(id string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ch[id] != nil
+}
+
+func (w *approvalWaiters) notify(id, status string) {
+	w.mu.Lock()
+	c := w.ch[id]
+	w.mu.Unlock()
+	if c != nil {
+		select {
+		case c <- status:
+		default:
+		}
+	}
+}
+
+type hookDecision struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Reason: reason} }
+
+// RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
+// {"conversation", "tool_name", "tool_input"} with the runner token returns
+// {"decision": "allow"|"deny", "reason"}. A Bash call must pass the usage
+// gate and name only in-scope targets; then the intercept rules apply, and
+// a call they mark ask waits for the operator's decision.
+func (a *API) RunnerHookHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		runner, ok := a.runner.(*Runner)
+		if !ok || runner.ScopeToken() == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(scopeTokenHdr)), []byte(runner.ScopeToken())) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		var call toolCall
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&call); err != nil || call.ToolName == "" {
+			writeError(w, http.StatusBadRequest, "invalid body")
+			return
+		}
+		d, err := a.decideToolCall(r.Context(), runner, call)
+		if err != nil {
+			slog.Error("runner hook", "tool", call.ToolName, "err", err)
+			writeError(w, http.StatusInternalServerError, "hook check failed")
+			return
+		}
+		writeJSON(w, http.StatusOK, d)
+	})
+}
+
+func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall) (hookDecision, error) {
+	var risk *RiskReport
+	if call.ToolName == "Bash" {
+		if msg := runner.shellGate(ctx, call.Conversation); msg != "" {
+			return deny(msg), nil
+		}
+		cmd := call.command()
+		var denied []string
+		for _, t := range CommandTargets(cmd) {
+			ok, reason, _, err := a.store.IsInScope(ctx, a.taskID, t)
+			if err != nil {
+				return hookDecision{}, err
+			}
+			if !ok {
+				denied = append(denied, fmt.Sprintf("%s (%s)", t, reason))
+			}
+		}
+		if len(denied) > 0 {
+			return deny("Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
+				". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval."), nil
+		}
+		rr := ShellRisk(cmd)
+		risk = &rr
+	}
+	interceptMu.Lock()
+	rules, err := a.loadRules()
+	interceptMu.Unlock()
+	if err != nil {
+		return hookDecision{}, err
+	}
+	action, rule := evaluateRules(rules, call, risk)
+	switch action {
+	case "deny":
+		return deny("Denied by the operator's intercept rule " + ruleLabel(rule) + "."), nil
+	case "ask":
+		return a.awaitApproval(ctx, call, rule, risk)
+	}
+	return hookDecision{Decision: "allow"}, nil
+}
+
+// awaitApproval queues the call for the operator, shows it in the
+// conversation, and waits for the decision or the approval timeout.
+func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptRule, risk *RiskReport) (hookDecision, error) {
+	ap := Approval{
+		ID:             newInterceptID("a"),
+		ConversationID: call.Conversation,
+		ToolName:       call.ToolName,
+		ToolInput:      call.ToolInput,
+		RuleID:         rule.ID,
+		Risk:           risk,
+		Status:         "pending",
+		CreatedAt:      time.Now().UTC(),
+	}
+	wake := a.approvals.add(ap.ID)
+	defer a.approvals.remove(ap.ID)
+	interceptMu.Lock()
+	list, err := a.loadApprovals()
+	if err == nil {
+		list = append(list, ap)
+		err = a.files.WriteJSON(approvalsPath, list)
+	}
+	interceptMu.Unlock()
+	if err != nil {
+		return hookDecision{}, err
+	}
+	if payload, err := json.Marshal(ap); err == nil {
+		a.hub.Publish(approvalsTopic, payload)
+	}
+	a.Broadcast("approval_requested", ap)
+	if call.Conversation != "" && a.chat != nil {
+		emitChatEvent(a.chat, a.hub, call.Conversation, ChatEvent{
+			Kind:     ChatKindApproval,
+			Text:     "Waiting for the operator to approve this " + call.ToolName + " call (rule " + ruleLabel(rule) + ").",
+			Approval: &ChatApproval{ID: ap.ID, ToolName: call.ToolName, Input: call.ToolInput, Rule: ruleLabel(rule), Risk: risk},
+		})
+	}
+	timeout := a.approvalTimeout
+	if timeout <= 0 {
+		timeout = DefaultApprovalTimeout
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case status := <-wake:
+		if status == "approved" {
+			return hookDecision{Decision: "allow"}, nil
+		}
+		return deny("The operator denied this " + call.ToolName + " call."), nil
+	case <-t.C:
+		a.expireApproval(ap.ID)
+		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. Ask the operator before trying it again.", timeout, call.ToolName)), nil
+	case <-ctx.Done():
+		a.expireApproval(ap.ID)
+		return deny("The approval request was abandoned."), nil
+	}
+}
+
+func (a *API) expireApproval(id string) {
+	interceptMu.Lock()
+	defer interceptMu.Unlock()
+	list, err := a.loadApprovals()
+	if err != nil {
+		return
+	}
+	for i := range list {
+		if list[i].ID == id && list[i].Status == "pending" {
+			list[i].Status = "expired"
+			list[i].DecidedBy = "timeout"
+			list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
+			if err := a.files.WriteJSON(approvalsPath, list); err != nil {
+				slog.Warn("expiring an approval", "id", id, "err", err)
+				return
+			}
+			if payload, err := json.Marshal(list[i]); err == nil {
+				a.hub.Publish(approvalsTopic, payload)
+			}
+			return
+		}
+	}
+}

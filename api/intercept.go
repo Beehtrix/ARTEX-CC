@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ type Approval struct {
 	ToolName       string          `json:"tool_name"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	RuleID         string          `json:"rule_id"`
+	Risk           *RiskReport     `json:"risk,omitempty"`
 	Status         string          `json:"status"`
 	DecidedBy      string          `json:"decided_by"`
 	DecidedAt      string          `json:"decided_at"`
@@ -65,10 +67,18 @@ func newInterceptID(prefix string) string {
 	return prefix + hex.EncodeToString(b)
 }
 
+var highRiskSeed = InterceptRule{Pattern: riskHigh, Scope: "risk", Action: "ask", Description: "Require approval for high-risk shell commands"}
+
+// isOldBashSeed matches the seed rule from before rules were enforced, which
+// would have made every shell command wait for approval.
+func isOldBashSeed(r InterceptRule) bool {
+	return r.Pattern == "Bash" && r.Scope == "tool_name" && r.Action == "ask" && r.Description == "Require approval for shell commands"
+}
+
 func seedRules() []InterceptRule {
 	now := time.Now().UTC()
 	seeds := []InterceptRule{
-		{Pattern: "Bash", Scope: "tool_name", Action: "ask", Description: "Require approval for shell commands"},
+		highRiskSeed,
 		{Pattern: "mcp__artex__dismiss_finding", Scope: "tool_name", Action: "deny", Description: "Block auto-dismissing findings"},
 		{Pattern: "mcp__artex__*", Scope: "tool_name", Action: "allow", Description: "Allow all ARTEX tools by default"},
 	}
@@ -93,6 +103,16 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 	if rules == nil {
 		rules = []InterceptRule{}
 	}
+	migrated := false
+	for i, r := range rules {
+		if isOldBashSeed(r) {
+			rules[i].Pattern, rules[i].Scope, rules[i].Description = highRiskSeed.Pattern, highRiskSeed.Scope, highRiskSeed.Description
+			migrated = true
+		}
+	}
+	if migrated {
+		return rules, a.files.WriteJSON(interceptRulesPath, rules)
+	}
 	return rules, nil
 }
 
@@ -116,8 +136,8 @@ func applyRuleInput(w http.ResponseWriter, rule *InterceptRule, in ruleInput) bo
 		}
 	}
 	if in.Scope != nil {
-		if *in.Scope != "tool_name" && *in.Scope != "input" {
-			writeError(w, http.StatusBadRequest, "scope must be tool_name or input")
+		if *in.Scope != "tool_name" && *in.Scope != "input" && *in.Scope != "risk" {
+			writeError(w, http.StatusBadRequest, "scope must be tool_name, input or risk")
 			return false
 		}
 		rule.Scope = *in.Scope
@@ -134,6 +154,18 @@ func applyRuleInput(w http.ResponseWriter, rule *InterceptRule, in ruleInput) bo
 	}
 	if in.Enabled != nil {
 		rule.Enabled = *in.Enabled
+	}
+	switch rule.Scope {
+	case "risk":
+		if rule.Pattern != "" && riskRank(rule.Pattern) == 0 && rule.Pattern != riskLow {
+			writeError(w, http.StatusBadRequest, "a risk rule's pattern must be low, medium or high")
+			return false
+		}
+	case "tool_name":
+		if _, err := path.Match(rule.Pattern, ""); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid tool name pattern: "+err.Error())
+			return false
+		}
 	}
 	return true
 }
@@ -239,6 +271,11 @@ func (a *API) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for i := range list {
+		if list[i].Status == "pending" && !a.approvals.waiting(list[i].ID) {
+			list[i].Status = "expired"
+		}
+	}
 	if status := r.URL.Query().Get("status"); status != "" {
 		filtered := []Approval{}
 		for _, ap := range list {
@@ -285,6 +322,10 @@ func (a *API) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "approval already decided")
 			return
 		}
+		if !a.approvals.waiting(id) {
+			writeError(w, http.StatusConflict, "the tool call is no longer waiting for this approval")
+			return
+		}
 		list[i].Status = status
 		list[i].DecidedBy = "web-ui"
 		list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
@@ -295,6 +336,7 @@ func (a *API) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		if payload, err := json.Marshal(list[i]); err == nil {
 			a.hub.Publish(approvalsTopic, payload)
 		}
+		a.approvals.notify(id, status)
 		writeJSON(w, http.StatusOK, list[i])
 		return
 	}

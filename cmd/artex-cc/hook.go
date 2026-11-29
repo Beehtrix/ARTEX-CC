@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"github.com/SREsAreHumanToo/ARTEX-CC/api"
 )
 
 // secretEnvPrefixes name the variables exec-drop keeps from Bash commands:
@@ -36,90 +34,69 @@ func dropEnv(env []string) []string {
 	return out
 }
 
-// cmdHook runs the runner's Claude Code hooks. bash-scope reads a PreToolUse
-// event on stdin and blocks, with exit code 2, a Bash command that names a
-// target outside the engagement scope, or any command naming a target when
-// the scope cannot be checked.
+// cmdHook runs the runner's Claude Code hooks. pre-tool-use passes a
+// PreToolUse event to the server and blocks the call, with exit code 2, when
+// the server denies it or cannot be asked.
 func cmdHook(args []string) {
-	if len(args) == 0 || args[0] != "bash-scope" {
-		fmt.Fprintln(os.Stderr, "usage: artex-cc hook bash-scope --url URL --token-file FILE")
+	if len(args) == 0 || args[0] != "pre-tool-use" {
+		fmt.Fprintln(os.Stderr, "usage: artex-cc hook pre-tool-use --url URL --token-file FILE --conversation ID")
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("hook bash-scope", flag.ExitOnError)
-	scopeURL := fs.String("url", "", "the server's /runner/scope endpoint")
-	tokenFile := fs.String("token-file", "", "file holding the runner scope token")
-	conversation := fs.String("conversation", "", "the conversation whose command this is")
+	fs := flag.NewFlagSet("hook pre-tool-use", flag.ExitOnError)
+	hookURL := fs.String("url", "", "the server's /runner/pretooluse endpoint")
+	tokenFile := fs.String("token-file", "", "file holding the runner hook token")
+	conversation := fs.String("conversation", "", "the conversation whose call this is")
 	fs.Parse(args[1:])
-	os.Exit(runBashScopeHook(os.Stdin, os.Stderr, *scopeURL, *tokenFile, *conversation))
+	os.Exit(runPreToolUseHook(os.Stdin, os.Stderr, *hookURL, *tokenFile, *conversation))
 }
 
-func runBashScopeHook(stdin io.Reader, stderr io.Writer, scopeURL, tokenFile, conversation string) int {
+func runPreToolUseHook(stdin io.Reader, stderr io.Writer, hookURL, tokenFile, conversation string) int {
 	var ev struct {
-		ToolName  string `json:"tool_name"`
-		ToolInput struct {
-			Command string `json:"command"`
-		} `json:"tool_input"`
+		ToolName  string          `json:"tool_name"`
+		ToolInput json.RawMessage `json:"tool_input"`
 	}
-	if err := json.NewDecoder(io.LimitReader(stdin, 4<<20)).Decode(&ev); err != nil {
-		fmt.Fprintln(stderr, "ARTEX scope gate: unreadable hook input:", err)
+	if err := json.NewDecoder(io.LimitReader(stdin, 4<<20)).Decode(&ev); err != nil || ev.ToolName == "" {
+		fmt.Fprintln(stderr, "Blocked: the ARTEX hook could not read this tool call.")
 		return 2
 	}
-	if ev.ToolName != "Bash" {
-		return 0
-	}
-	targets := api.CommandTargets(ev.ToolInput.Command)
-	if len(targets) == 0 && conversation == "" {
-		return 0
-	}
-	blocked, denied, err := checkScope(scopeURL, tokenFile, conversation, targets)
+	decision, reason, err := askHook(hookURL, tokenFile, conversation, ev.ToolName, ev.ToolInput)
 	if err != nil {
-		fmt.Fprintf(stderr, "Blocked: the ARTEX scope gate could not check this command (%v). Try again shortly.\n", err)
+		fmt.Fprintf(stderr, "Blocked: ARTEX could not check this %s call (%v). Try again shortly.\n", ev.ToolName, err)
 		return 2
 	}
-	if blocked != "" {
-		fmt.Fprintln(stderr, blocked)
+	if decision != "allow" {
+		fmt.Fprintln(stderr, reason)
 		return 2
 	}
-	if len(denied) == 0 {
-		return 0
-	}
-	parts := make([]string, len(denied))
-	for i, d := range denied {
-		parts[i] = fmt.Sprintf("%s (%s)", d.Target, d.Reason)
-	}
-	fmt.Fprintf(stderr, "Blocked by the ARTEX scope gate: %s. Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval.\n", strings.Join(parts, "; "))
-	return 2
+	return 0
 }
 
-func checkScope(scopeURL, tokenFile, conversation string, targets []string) (string, []api.ScopeDenial, error) {
+func askHook(hookURL, tokenFile, conversation, tool string, input json.RawMessage) (string, string, error) {
 	token, err := os.ReadFile(tokenFile) //nolint:gosec // the runner names its own token file
 	if err != nil {
-		return "", nil, err
+		return "", "", err
 	}
-	if targets == nil {
-		targets = []string{}
-	}
-	body, _ := json.Marshal(map[string]any{"conversation": conversation, "targets": targets})
-	req, err := http.NewRequest(http.MethodPost, scopeURL, bytes.NewReader(body))
+	body, _ := json.Marshal(map[string]any{"conversation": conversation, "tool_name": tool, "tool_input": input})
+	req, err := http.NewRequest(http.MethodPost, hookURL, bytes.NewReader(body))
 	if err != nil {
-		return "", nil, err
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Artex-Runner-Token", strings.TrimSpace(string(token)))
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: time.Hour}).Do(req)
 	if err != nil {
-		return "", nil, err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("status %s", resp.Status)
+		return "", "", fmt.Errorf("status %s", resp.Status)
 	}
 	var out struct {
-		Blocked string            `json:"blocked"`
-		Denied  []api.ScopeDenial `json:"denied"`
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", nil, err
+		return "", "", err
 	}
-	return out.Blocked, out.Denied, nil
+	return out.Decision, out.Reason, nil
 }

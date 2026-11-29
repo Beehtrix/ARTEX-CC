@@ -68,6 +68,7 @@ type Runner struct {
 	dropScript     string
 	scopeToken     string
 	scopeTokenPath string
+	hookURL        string
 	now            func() time.Time
 	// shuttingDown makes Start refuse once StopAll begins.
 	shuttingDown atomic.Bool
