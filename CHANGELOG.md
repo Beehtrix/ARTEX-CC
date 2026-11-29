@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Web UI chat text no longer runs off the side of the transcript: a long unbroken token, code line or table cell widened the whole transcript past the pane, because the scroll area laid its content out as a table. Text now wraps, and code blocks and tables scroll sideways in their own box. The same applies to the conversation list, Findings and Traffic.
+
 ## [0.8.0] - 2026-11-29
 
 ### Upgrade notes
