@@ -75,6 +75,7 @@ type runningConv struct {
 	stopping  atomic.Bool
 	stderr    *limitedBuffer
 	started   time.Time
+	lastCost  float64
 }
 
 type limitedBuffer struct {
@@ -649,6 +650,11 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 		parsed.model = ""
 	default:
 		rc.model = parsed.model
+	}
+	if res := parsed.result; res != nil && res.Usage != nil {
+		turn := costDelta(rc.lastCost, res.Usage.CostUSD)
+		rc.lastCost = res.Usage.CostUSD
+		res.Usage.TurnCostUSD = &turn
 	}
 	rateLimitChanged, stuck := r.observe(id, parsed)
 	if rateLimitChanged {

@@ -69,7 +69,7 @@ func (a *API) scanUsage(conv string) ([]UsageSummary, error) {
 			s.TotalOutputTokens += u.OutputTokens
 			s.TotalCacheReadTokens += u.CacheReadTokens
 			s.TotalCacheCreationTokens += u.CacheCreationTokens
-			s.TotalCostUSD += costDelta(lastCost, u.CostUSD)
+			s.TotalCostUSD += turnCost(lastCost, u)
 			lastCost = u.CostUSD
 			s.TotalDurationMS += u.DurationMS
 			s.TotalTurns += u.NumTurns
@@ -135,4 +135,14 @@ func costDelta(prev, cost float64) float64 {
 		return cost - prev
 	}
 	return cost
+}
+
+// turnCost is what a result adds to its conversation's spend: the turn cost
+// the runner recorded, or for an older event without one, costDelta from
+// the previous result.
+func turnCost(prev float64, u *ChatUsage) float64 {
+	if u.TurnCostUSD != nil {
+		return *u.TurnCostUSD
+	}
+	return costDelta(prev, u.CostUSD)
 }

@@ -52,7 +52,7 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - A manual wrap-up signal with `resets_at` from an operator source now expires then, instead of lasting until cleared.
 
 ### Fixed
-- Web UI usage totals summed each result's `total_cost_usd`, which is the `claude` process's running total, so a conversation's cost was counted once per turn. Each process's total now counts once.
+- Web UI usage totals summed each result's `total_cost_usd`, which is the `claude` process's running total, so a conversation's cost was counted once per turn. The runner now records each turn's cost on its result event (`turn_cost_usd`), counted from zero for each `claude` process, and totals sum those. Events from before the upgrade are counted by the rise between results instead, so displayed totals for existing conversations drop, often several-fold.
 
 ### Changed
 - `docker-compose.yml` also passes `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY` and `ARTEX_AGENT_SCOPE_AUTO_APPROVE` from the shell into the container, so `ARTEX_PROXY_AUTH=user:password docker compose up` works without an override file. Unset or empty, each keeps its default.

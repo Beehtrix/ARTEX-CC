@@ -268,7 +268,7 @@ func chatSpend(store *ChatStore) (float64, error) {
 		var last float64
 		for _, ev := range events {
 			if ev.Kind == ChatKindResult && ev.Usage != nil {
-				total += costDelta(last, ev.Usage.CostUSD)
+				total += turnCost(last, ev.Usage)
 				last = ev.Usage.CostUSD
 			}
 		}
