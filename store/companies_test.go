@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -88,6 +89,32 @@ func TestParseScopeLine(t *testing.T) {
 		for _, v := range []string{"*.", "*..", "*", "*.*.example.com", "api.*.example.com", "*example.com"} {
 			if _, err := ParseScopeLine("domain", v); err == nil {
 				t.Errorf("ParseScopeLine(%q): expected error", v)
+			}
+		}
+	})
+
+	t.Run("domain public suffix", func(t *testing.T) {
+		for _, v := range []string{"co.uk", "*.com", "*.co.uk", "github.io", "*.github.io", "COM."} {
+			if _, err := ParseScopeLine("domain", v); err == nil || !strings.Contains(err.Error(), "public suffix") {
+				t.Errorf("ParseScopeLine(%q) = %v, want public suffix error", v, err)
+			}
+		}
+		for _, v := range []string{"example.co.uk", "*.example.com", "app.github.io", "juiceshop", "corp.local"} {
+			if _, err := ParseScopeLine("domain", v); err != nil {
+				t.Errorf("ParseScopeLine(%q): unexpected error %v", v, err)
+			}
+		}
+	})
+
+	t.Run("cidr too broad", func(t *testing.T) {
+		for _, v := range []string{"0.0.0.0/0", "128.0.0.0/1", "10.0.0.0/7", "::/0", "2000::/3", "2001:db8::/31"} {
+			if _, err := ParseScopeLine("cidr", v); err == nil || !strings.Contains(err.Error(), "too broad") {
+				t.Errorf("ParseScopeLine(%q) = %v, want too broad error", v, err)
+			}
+		}
+		for _, v := range []string{"10.0.0.0/8", "192.168.0.0/16", "2001:db8::/32"} {
+			if _, err := ParseScopeLine("cidr", v); err != nil {
+				t.Errorf("ParseScopeLine(%q): unexpected error %v", v, err)
 			}
 		}
 	})

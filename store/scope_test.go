@@ -403,6 +403,27 @@ func TestAddTaskScopeValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("public suffix", func(t *testing.T) {
+		for _, c := range []struct{ kind, value string }{
+			{"root_domain", "com"},
+			{"root_domain", "co.uk"},
+			{"subdomain", "*.com"},
+			{"subdomain", "*.github.io"},
+		} {
+			_, err := s.AddTaskScope(ctx, 1, c.kind, c.value, "", "")
+			if err == nil || !strings.Contains(err.Error(), "public suffix") {
+				t.Errorf("AddTaskScope(%s, %q) = %v, want public suffix error", c.kind, c.value, err)
+			}
+		}
+	})
+
+	t.Run("cidr too broad", func(t *testing.T) {
+		_, err := s.AddTaskScope(ctx, 1, "cidr", "0.0.0.0/0", "", "")
+		if err == nil || !strings.Contains(err.Error(), "too broad") {
+			t.Errorf("want too broad error, got %v", err)
+		}
+	})
+
 	t.Run("invalid subdomain dot only", func(t *testing.T) {
 		_, err := s.AddTaskScope(ctx, 1, "subdomain", ".", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid subdomain") {

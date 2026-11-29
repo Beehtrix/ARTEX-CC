@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Scope no longer accepts a rule that covers a whole public suffix or most of the internet. `com`, `co.uk`, `*.com` and `*.github.io` matched every host under them, so one mistyped line, or an agent's `add_company_scope` that an operator approved in passing, put every `.com` site in scope for the Bash scope hook and every scope-checked tool. Company scope, `add_task_scope` (`root_domain`, `subdomain`, `cidr`) and the web UI now refuse public suffixes, and CIDRs wider than `/8` for IPv4 or `/32` for IPv6, with an error that says why. Single-label lab names such as `juiceshop` still work. Rules already stored are left as they are.
+
 ## [0.9.0] - 2026-11-29
 
 ### Upgrade notes

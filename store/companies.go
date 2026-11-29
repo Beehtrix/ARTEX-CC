@@ -197,6 +197,9 @@ func ParseScopeLine(kind, value string) (*ScopeRule, error) {
 		if base := strings.TrimPrefix(d, "*."); base == "" || strings.ContainsAny(base, " \t/*") {
 			return nil, fmt.Errorf("invalid domain: %s", value)
 		}
+		if err := checkScopeBreadth(kind, d); err != nil {
+			return nil, err
+		}
 		r.Domain = d
 	case "ip":
 		ip := net.ParseIP(value)
@@ -212,6 +215,9 @@ func ParseScopeLine(kind, value string) (*ScopeRule, error) {
 		_, _, err := net.ParseCIDR(value)
 		if err != nil {
 			return nil, fmt.Errorf("invalid CIDR: %s", value)
+		}
+		if err := checkScopeBreadth(kind, value); err != nil {
+			return nil, err
 		}
 		r.Net = value
 	case "icp", "keyword":

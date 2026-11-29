@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -45,6 +47,30 @@ const companyScopeEnforcedSQL = `
 // agent scope auto-approve opt-in is on, which enforces it at once and marks
 // it auto_approved. Entries from other sources take effect at once and
 // approve a matching pending one.
+// checkScopeBreadth refuses scope that would match a large share of the
+// internet: a public suffix ("com", "co.uk", "*.com", "github.io") or a CIDR
+// wider than /8 (IPv4) or /32 (IPv6). A single-label name that is not a listed
+// suffix, such as a lab host "juiceshop", is fine.
+func checkScopeBreadth(kind, value string) error {
+	switch kind {
+	case "domain", "root_domain", "subdomain":
+		base := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(value), "."), "*.")
+		if suffix, icann := publicsuffix.PublicSuffix(base); suffix == base && (icann || strings.Contains(suffix, ".")) {
+			return fmt.Errorf("%s is a public suffix, which would put every domain under it in scope; scope a registrable domain such as example.%s instead", value, base)
+		}
+	case "cidr":
+		_, n, err := net.ParseCIDR(value)
+		if err != nil {
+			return nil
+		}
+		ones, bits := n.Mask.Size()
+		if (bits == 32 && ones < 8) || (bits == 128 && ones < 32) {
+			return fmt.Errorf("%s is too broad for scope (IPv4 needs /8 or narrower, IPv6 /32 or narrower)", value)
+		}
+	}
+	return nil
+}
+
 func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (bool, error) {
 	if source == "" {
 		source = "agent"
@@ -87,11 +113,17 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		if root == "" || strings.Contains(d, "*") {
 			return false, fmt.Errorf("invalid root domain: %s", value)
 		}
+		if err := checkScopeBreadth(kind, root); err != nil {
+			return false, err
+		}
 		ts.Domain = root
 	case "subdomain":
 		d := DomainKey(stripHostPort(value))
 		if base := strings.TrimPrefix(d, "*."); base == "" || strings.Contains(base, "*") {
 			return false, fmt.Errorf("invalid subdomain: %s", value)
+		}
+		if err := checkScopeBreadth(kind, d); err != nil {
+			return false, err
 		}
 		ts.Domain = d
 	case "ip":
@@ -105,6 +137,9 @@ func (s *Store) AddTaskScope(ctx context.Context, taskID int64, kind, value, rea
 		_, _, err := net.ParseCIDR(strings.TrimSpace(value))
 		if err != nil {
 			return false, fmt.Errorf("invalid CIDR: %s", value)
+		}
+		if err := checkScopeBreadth(kind, strings.TrimSpace(value)); err != nil {
+			return false, err
 		}
 		ts.Net = strings.TrimSpace(value)
 	case "icp", "keyword":
