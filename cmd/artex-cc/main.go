@@ -660,6 +660,7 @@ func cmdServe(args []string) {
 		runner = api.NewRunner(*claudeBin, mcpConfig, *dataDir, 0)
 		runner.SetIdentitySigner(webIdentity)
 		runner.SetClaimReleaser(s.ReleaseHolderClaims)
+		runner.SetUserConfig(envEnabled("ARTEX_CHAT_USER_CONFIG"))
 		if err := setupRunnerShell(runner, *listen); err != nil {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)

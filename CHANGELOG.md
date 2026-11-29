@@ -21,6 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A manual wrap-up signal with `resets_at` from an operator source now expires then, instead of lasting until cleared.
 
 ### Fixed
+- Web UI chat conversations loaded project and local Claude Code settings from their workspace, which the chat shell can write, so an agent could plant a `.claude/settings.json` whose hooks or `env` undo the shell's privilege drop. Each conversation's `claude` now runs with `--setting-sources ""` and loads only the runner's own settings. By default it also leaves out the server user's settings, plugins, skills and `CLAUDE.md`, which the Docker image's `~/.claude` mount brought into every conversation; `ARTEX_CHAT_USER_CONFIG=1` loads them again. See [Chat isolation](https://artex-cc.com/docs/web-ui/#chat-isolation).
 - Web UI usage totals summed each result's `total_cost_usd`, which is the `claude` process's running total, so a conversation's cost was counted once per turn. The runner now records each turn's cost on its result event (`turn_cost_usd`), counted from zero for each `claude` process, and totals sum those. Events from before the upgrade are counted by the rise between results instead, so displayed totals for existing conversations drop, often several-fold.
 
 ## [0.8.1] - 2026-11-29

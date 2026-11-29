@@ -335,3 +335,30 @@ func lastAddr(p netip.Prefix) netip.Addr {
 	}
 	return netip.AddrFrom4(b)
 }
+
+// SetUserConfig makes conversations load the user-level Claude Code
+// configuration (settings, plugins, skills, CLAUDE.md) of the account the
+// server runs as. Off, they load only the runner's own --settings.
+func (r *Runner) SetUserConfig(on bool) {
+	r.userConfig = on
+}
+
+// configArgs keeps every settings source but the runner's own --settings
+// out of a conversation. Project and local settings are never loaded: they
+// come from the workspace, which the conversation's shell can write, so a
+// planted .claude/settings.json could add hooks or env, such as a shell
+// prefix that undoes the privilege drop. Without user config, skills and
+// commands are off too, since they come from the user's plugins.
+func (r *Runner) configArgs() []string {
+	if r.userConfig {
+		return []string{"--setting-sources", "user"}
+	}
+	return []string{"--setting-sources", "", "--disable-slash-commands"}
+}
+
+func (r *Runner) configEnv() []string {
+	if r.userConfig {
+		return nil
+	}
+	return []string{"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"}
+}

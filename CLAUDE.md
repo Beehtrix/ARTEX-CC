@@ -77,6 +77,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `ARTEX_WRAPUP_BUDGET_USD` | Env var: web UI runner spend budget for the engagement, `soft` at the soft share (default 85%) and `hard` at 100% (default `0`, off) |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | Env var: enforce agents' scope widening at once instead of holding it for approval on the web UI Scope tab, still marked auto-approved (`1`/`true`; overrides `init --agent-scope-auto-approve`). Reopens the prompt-injection scope risk on purpose; for unattended lab runs |
 | `ARTEX_CHAT_SHELL` | Env var: give web UI chat agents the `Bash` tool (`auto`, the default: only when `serve` runs as root on Linux, as in Docker, where each command runs as an unprivileged user; `on`; `off`). A `PreToolUse` hook blocks commands naming targets outside the approved scope |
+| `ARTEX_CHAT_USER_CONFIG` | Env var: let web UI chat conversations load the server user's Claude Code settings, plugins, skills and `CLAUDE.md` (`1`/`true`; default off, so they load only the runner's own settings). Project and local settings never load, since the shell can write the workspace |
 | `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | Env vars: the uid and gid chat agents' `Bash` commands run as (default `10001`) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 
