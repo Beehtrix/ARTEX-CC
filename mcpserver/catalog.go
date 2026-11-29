@@ -27,7 +27,7 @@ func Catalog() []CatalogEntry {
 	all := append(reg.Tools(), s.listSessionsTool(), s.switchEngagementTool())
 
 	proxyReg := tools.NewRegistry()
-	tools.RegisterTrafficTools(proxyReg, nil, nil, 0)
+	tools.RegisterTrafficTools(proxyReg, nil, nil, 0, 0)
 
 	var out []CatalogEntry
 	add := func(t tools.Tool, requiresProxy bool) {

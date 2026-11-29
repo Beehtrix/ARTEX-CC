@@ -422,3 +422,29 @@ func TestGCBlobsRemovesOrphansAndLeavesSymlinkTargets(t *testing.T) {
 		t.Fatalf("file behind symlink was touched: %v", err)
 	}
 }
+
+func TestDeleteHostExceptKeepsListedExchanges(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	for _, e := range []struct{ id, host string }{
+		{"keep-1", "api.example.com"},
+		{"drop-1", "api.example.com"},
+		{"drop-2", "cdn.example.com"},
+		{"other-1", "other.test"},
+	} {
+		seedExchange(t, tr, e.id, e.host, "GET", "/", "https://"+e.host+"/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+	}
+
+	deleted, kept, err := tr.DeleteHostExcept("example.com", []string{"keep-1", "other-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 2 || kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 2, 1", deleted, kept)
+	}
+	for id, want := range map[string]bool{"keep-1": true, "drop-1": false, "drop-2": false, "other-1": true} {
+		if got, err := tr.Exists(id); err != nil || got != want {
+			t.Errorf("Exists(%s) = %v, %v; want %v", id, got, err, want)
+		}
+	}
+}

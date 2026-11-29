@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `traffic_clear` no longer deletes traffic that a finding cites as evidence, and every call is now recorded (#369). It deleted every exchange whose host matched the substring, including the ones `bind_finding_traffic` had bound to findings, so a finding could lose its proof without a trace. Exchanges bound to any finding are now kept, and the result reports `kept_as_evidence` next to `deleted`. Each call, including one that fails, writes a `traffic_clear` entry to the activity log with the host pattern and the counts, which `list_activity` and the web UI's Activity page show. If the bindings cannot be read, nothing is deleted.
+
 ## [0.9.0] - 2026-11-29
 
 ### Upgrade notes

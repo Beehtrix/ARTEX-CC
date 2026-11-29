@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
-func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID int64) {
+func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID, explorationID int64) {
 	reg.Register(makeTrafficSearch(t))
 	reg.Register(makeTrafficGet(t))
 	reg.Register(makeTrafficBlob(t))
@@ -20,7 +21,7 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 	reg.Register(makeTrafficStats(t))
 	reg.Register(makeTrafficTimeline(t))
 	reg.Register(makeTrafficPatterns(t))
-	reg.Register(makeTrafficClear(t))
+	reg.Register(makeTrafficClear(t, store, explorationID))
 	reg.Register(makeBindFindingTraffic(store, t.Exists))
 }
 
@@ -506,11 +507,13 @@ func parseRawRequest(raw string) (method, reqURL string, headers map[string]stri
 	return
 }
 
-func makeTrafficClear(t *traffic.Traffic) Tool {
+func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64) Tool {
 	return Tool{
-		Name:        "traffic_clear",
-		Category:    CategoryTraffic,
-		Description: "Delete all captured traffic for a given host substring. Returns the number of deleted exchanges.",
+		Name:     "traffic_clear",
+		Category: CategoryTraffic,
+		Description: "Delete captured traffic for a given host substring. Exchanges a finding cites as evidence (bind_finding_traffic) are kept. " +
+			"Every call is recorded in the activity log with the host pattern and what was deleted and kept, whether or not it succeeds. " +
+			"Returns the number of deleted and kept exchanges.",
 		Schema: obj(map[string]any{
 			"host": str("host substring to match for deletion"),
 		}, "host"),
@@ -525,15 +528,41 @@ func makeTrafficClear(t *traffic.Traffic) Tool {
 			if host == "" {
 				return errResult("host is required"), nil
 			}
-			n, err := t.DeleteHost(host)
+			bound, err := store.BoundSnapshotIDs(ctx)
+			var n, kept int64
+			if err == nil {
+				n, kept, err = t.DeleteHostExcept(host, bound)
+			}
+			logTrafficClear(ctx, store, explorationID, host, n, kept, err)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
 			return jsonResult(map[string]any{
-				"deleted": n,
-				"host":    host,
+				"deleted":          n,
+				"host":             host,
+				"kept_as_evidence": kept,
 			})
 		},
+	}
+}
+
+// logTrafficClear records a traffic_clear call. A failure to log is reported
+// but does not change the result: the deletion has already happened.
+func logTrafficClear(ctx context.Context, store Store, explorationID int64, host string, deleted, kept int64, clearErr error) {
+	summary := fmt.Sprintf("traffic_clear %q: deleted %d exchanges, kept %d cited by findings", host, deleted, kept)
+	detail := fmt.Sprintf("host pattern %q; deleted %d; kept %d exchanges bound to findings", host, deleted, kept)
+	if clearErr != nil {
+		summary = fmt.Sprintf("traffic_clear %q failed", host)
+		detail += "; error: " + clearErr.Error()
+	}
+	if _, err := store.LogActivity(ctx, explorationID, ActivityEntry{
+		Kind:    "traffic_clear",
+		Tool:    "traffic_clear",
+		IsError: clearErr != nil,
+		Summary: summary,
+		Detail:  detail,
+	}); err != nil {
+		slog.Warn("could not record traffic_clear in the activity log", "host", host, "err", err)
 	}
 }
 

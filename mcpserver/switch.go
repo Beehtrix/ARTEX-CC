@@ -46,7 +46,7 @@ func (s *Server) switchEngagementTool() tools.Tool {
 				tools.RegisterEvidenceTools(reg, s.evidence, s.store, eng.ID)
 			}
 			if s.traffic != nil {
-				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID)
+				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID, eng.ExplorationID)
 			}
 
 			// Held across re-registration so concurrent switches cannot leave the

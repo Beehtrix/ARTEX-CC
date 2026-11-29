@@ -190,6 +190,10 @@ func (m *mockStore) BindFindingTraffic(context.Context, int64, string, string, s
 func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]tools.TrafficBinding, error) {
 	return m.listFindingTraff, nil
 }
+
+func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
+	return nil, nil
+}
 func (m *mockStore) FindingTrafficCount(context.Context, int64) (int, error) { return 0, nil }
 func (m *mockStore) CompleteEngagement(context.Context, int64, string) error { return nil }
 func (m *mockStore) UpdateEngagement(context.Context, int64, *string, *string) error {

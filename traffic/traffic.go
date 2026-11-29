@@ -1631,42 +1631,73 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	like := "%" + host + "%"
+	n, _, err := t.DeleteHostExcept(host, nil)
+	return n, err
+}
+
+// DeleteHostExcept is DeleteHost that leaves the exchanges in keep, and the
+// on-disk trees of their hosts, in place. kept counts the matching exchanges it
+// left.
+func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept int64, err error) {
+	where, args := `host LIKE ?`, []any{"%" + host + "%"}
+	treeWhere, treeArgs := where, args
+	if len(keep) > 0 {
+		in := "?" + strings.Repeat(",?", len(keep)-1)
+		ids := make([]any, len(keep))
+		for i, id := range keep {
+			ids[i] = id
+		}
+		where += ` AND id NOT IN (` + in + `)`
+		treeWhere = where + ` AND host NOT IN (SELECT host FROM exchanges WHERE id IN (` + in + `))`
+		args = append(append([]any{}, args...), ids...)
+		treeArgs = append(append([]any{}, args...), ids...)
+	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if len(keep) > 0 {
+		var matched int64
+		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE host LIKE ?`, args[0]).Scan(&matched); err != nil {
+			return 0, 0, err
+		}
+		var unkept int64
+		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE `+where, args...).Scan(&unkept); err != nil {
+			return 0, 0, err
+		}
+		kept = matched - unkept
+	}
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
-	legacy, err := t.hostTrees(`host LIKE ?`, like)
+	legacy, err := t.hostTrees(treeWhere, treeArgs...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	tx, err := t.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	n, err := t.deleteWhere(tx, `host LIKE ?`, like)
+	n, err := t.deleteWhere(tx, where, args...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, and before gcBlobs so reference collection sees the correct live
 	// set — a staged tree is invisible to it.
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
 		if err := t.gcBlobs(); err != nil {
-			return n, err
+			return n, kept, err
 		}
 	}
-	return n, nil
+	return n, kept, nil
 }
 
 // DeleteAll removes every recorded exchange — the page's clear-everything
