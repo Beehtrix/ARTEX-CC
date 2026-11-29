@@ -51,6 +51,7 @@ type mockStore struct {
 	wrapup            []tools.WrapupRow
 	wrapupErr         error
 	signals           []tools.WrapupSignal
+	wrapupMu          sync.Mutex
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -1464,6 +1465,12 @@ func TestHandleAssetDetail_StoreError(t *testing.T) {
 }
 
 func (m *mockStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	m.wrapupMu.Lock()
+	defer m.wrapupMu.Unlock()
+	return m.getWrapupLocked()
+}
+
+func (m *mockStore) getWrapupLocked() (*tools.WrapupRows, error) {
 	if m.wrapupErr != nil {
 		return nil, m.wrapupErr
 	}
@@ -1471,6 +1478,8 @@ func (m *mockStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error)
 }
 
 func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.WrapupRows, error) {
+	m.wrapupMu.Lock()
+	defer m.wrapupMu.Unlock()
 	if m.wrapupErr != nil {
 		return nil, m.wrapupErr
 	}
@@ -1486,5 +1495,11 @@ func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal
 			m.wrapup = append(m.wrapup, w)
 		}
 	}
-	return m.GetWrapup(context.Background(), 0)
+	return m.getWrapupLocked()
+}
+
+func (m *mockStore) wrapupSignals() []tools.WrapupSignal {
+	m.wrapupMu.Lock()
+	defer m.wrapupMu.Unlock()
+	return slices.Clone(m.signals)
 }

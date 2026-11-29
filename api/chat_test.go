@@ -519,7 +519,7 @@ sleep 30
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithRunner(r))
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	t.Cleanup(r.StopAll)
+	t.Cleanup(func() { r.StopAll(context.Background()) })
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
@@ -617,7 +617,7 @@ func TestRunnerStopAll(t *testing.T) {
 			t.Fatalf("expected %s to be running", id)
 		}
 	}
-	r.StopAll()
+	r.StopAll(context.Background())
 	for _, id := range ids {
 		if r.Running(id) {
 			t.Fatalf("expected %s to be stopped", id)

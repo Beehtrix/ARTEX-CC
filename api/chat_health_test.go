@@ -49,7 +49,7 @@ func newHealthRunner(t *testing.T, script string) (*Runner, *ChatStore, *release
 	r.Bind(store, NewHub())
 	rec := &releaseRecorder{}
 	r.SetClaimReleaser(rec.release)
-	t.Cleanup(r.StopAll)
+	t.Cleanup(func() { r.StopAll(context.Background()) })
 	return r, store, rec
 }
 

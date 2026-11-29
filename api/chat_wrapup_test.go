@@ -1,0 +1,449 @@
+package api
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+)
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+type wrapupHarness struct {
+	r        *Runner
+	chat     *ChatStore
+	store    *mockStore
+	clock    *fakeClock
+	received string
+	mu       sync.Mutex
+	settings WrapupSettings
+	levels   []string
+}
+
+// newWrapupHarness runs a fake claude that appends every stdin line to a
+// file, on a fake clock that starts at the real time, since the mock store
+// plans on the real clock.
+func newWrapupHarness(t *testing.T) *wrapupHarness {
+	t.Helper()
+	h := &wrapupHarness{
+		chat:     newTestChatStore(t),
+		store:    &mockStore{},
+		clock:    &fakeClock{t: time.Now()},
+		received: filepath.Join(t.TempDir(), "received"),
+		settings: WrapupDefaults,
+	}
+	bin := writeFakeClaude(t, "while read -r line; do printf '%s\\n' \"$line\" >> '"+h.received+"'; done\n")
+	h.r = NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 4)
+	h.r.now = h.clock.Now
+	h.r.Bind(h.chat, NewHub())
+	h.r.SetSettings(func() LLMSettings {
+		s := defaultLLMSettings()
+		h.mu.Lock()
+		s.WrapupSettings = h.settings
+		h.mu.Unlock()
+		return s
+	})
+	h.r.SetWrapup(h.store, 1, func(level string) {
+		h.mu.Lock()
+		h.levels = append(h.levels, level)
+		h.mu.Unlock()
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		h.r.StopAll(ctx)
+	})
+	return h
+}
+
+func (h *wrapupHarness) set(fn func(*WrapupSettings)) {
+	h.mu.Lock()
+	fn(&h.settings)
+	h.mu.Unlock()
+}
+
+// startBusy starts a conversation and sends it a message, so it is in a turn.
+func (h *wrapupHarness) startBusy(t *testing.T) string {
+	t.Helper()
+	conv, err := h.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Send(conv.ID, "go"); err != nil {
+		t.Fatal(err)
+	}
+	return conv.ID
+}
+
+func (h *wrapupHarness) linesContaining(sub string) int {
+	data, _ := os.ReadFile(h.received)
+	n := 0
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.Contains(l, sub) {
+			n++
+		}
+	}
+	return n
+}
+
+func fiveHour(util float64, resets time.Time) *ChatRateLimit {
+	return &ChatRateLimit{
+		Status: "allowed", RateLimitType: "five_hour",
+		Windows: map[string]ChatRateWindow{"five_hour": {Utilization: util, ResetsAt: resets.Unix(), Status: "allowed"}},
+	}
+}
+
+func TestRateLimitLevels(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	far, near := now.Add(2*time.Hour).Unix(), now.Add(5*time.Minute).Unix()
+	th := defaultThresholds()
+	for _, c := range []struct {
+		name   string
+		rl     ChatRateLimit
+		window string
+		level  string
+		pause  bool
+	}{
+		{"five-hour below soft", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 0.84, ResetsAt: far}}}, "five_hour", "none", false},
+		{"five-hour soft", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 0.85, ResetsAt: far}}}, "five_hour", "soft", false},
+		{"five-hour hard", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 0.95, ResetsAt: far}}}, "five_hour", "hard", false},
+		{"rejected", ChatRateLimit{Status: "rejected", Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 0.5, ResetsAt: far, Status: "rejected"}}}, "five_hour", "hard", false},
+		{"weekly below soft", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"seven_day": {Utilization: 0.9, ResetsAt: far}}}, "seven_day", "none", false},
+		{"weekly at soft and hard", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"seven_day": {Utilization: 0.95, ResetsAt: far}}}, "seven_day", "hard", false},
+		{"near reset pauses", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 0.86, ResetsAt: near}}}, "five_hour", "hard", true},
+		{"near reset below soft", ChatRateLimit{Status: "allowed", Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 0.5, ResetsAt: near}}}, "five_hour", "none", false},
+		{"top-level only", ChatRateLimit{Status: "rejected", RateLimitType: "five_hour", ResetsAt: far}, "five_hour", "hard", false},
+	} {
+		got := rateLimitLevels(&c.rl, th, now)
+		if len(got) != 1 || got[0].window != c.window || got[0].level != c.level || got[0].pause != c.pause {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+}
+
+func defaultThresholds() tools.WrapupThresholds { return WrapupDefaults.thresholds() }
+
+func TestRateLimitLevelsFromStreamEvent(t *testing.T) {
+	line := `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1900000000,"rateLimitType":"seven_day","utilization":0.6,` +
+		`"unifiedWindows":{"five_hour":{"utilization":0.88,"resetsAt":1890000000,"status":"allowed_warning"},"seven_day":{"utilization":0.6,"resetsAt":1900000000,"status":"allowed"}}}}`
+	p, err := parseClaudeLine([]byte(line))
+	if err != nil || p.rateLimit == nil {
+		t.Fatal(err)
+	}
+	got := rateLimitLevels(p.rateLimit, defaultThresholds(), time.Unix(1889990000, 0))
+	if len(got) != 2 || got[0].window != "five_hour" || got[0].level != "soft" || got[1].window != "seven_day" || got[1].level != "none" {
+		t.Fatalf("levels = %+v", got)
+	}
+}
+
+func TestRunnerSignalsEachWindow(t *testing.T) {
+	h := newWrapupHarness(t)
+	resets := h.clock.Now().Add(2 * time.Hour)
+	rl := fiveHour(0.9, resets)
+	rl.Windows["seven_day"] = ChatRateWindow{Utilization: 0.4, ResetsAt: resets.Add(72 * time.Hour).Unix()}
+	h.r.wrapupRateLimit(rl)
+	h.r.wrapupRateLimit(rl)
+
+	sigs := h.store.wrapupSignals()
+	if len(sigs) != 3 {
+		t.Fatalf("signals = %+v, want five_hour soft twice and one seven_day clear", sigs)
+	}
+	for _, s := range sigs {
+		if s.Source != wrapupSource {
+			t.Errorf("source = %q", s.Source)
+		}
+	}
+	if sigs[0].Window != "five_hour" || sigs[0].Level != "soft" || *sigs[0].Utilization != 0.9 || !sigs[0].ResetsAt.Equal(time.Unix(resets.Unix(), 0)) {
+		t.Errorf("five_hour signal = %+v", sigs[0])
+	}
+	if sigs[1].Window != "seven_day" || sigs[1].Level != "none" {
+		t.Errorf("seven_day signal = %+v", sigs[1])
+	}
+	if sigs[2].Reason != sigs[0].Reason {
+		t.Errorf("reason changed between repeats: %q, %q", sigs[0].Reason, sigs[2].Reason)
+	}
+
+	h.r.wrapupRateLimit(fiveHour(0.5, resets))
+	sigs = h.store.wrapupSignals()
+	if last := sigs[len(sigs)-1]; last.Window != "five_hour" || last.Level != "none" {
+		t.Errorf("below soft = %+v, want a five_hour clear", last)
+	}
+	if got := strings.Join(h.levels, ","); got != "soft,none" {
+		t.Errorf("changed levels = %q", got)
+	}
+}
+
+func TestRunnerSendsWrapupMessageOncePerEpisode(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	idle, _ := h.chat.Create(CreateConversationRequest{})
+	if err := h.r.Start(context.Background(), idle.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	resets := h.clock.Now().Add(2 * time.Hour)
+
+	h.r.wrapupRateLimit(fiveHour(0.86, resets))
+	h.r.wrapupRateLimit(fiveHour(0.88, resets))
+	h.r.wrapupRateLimit(fiveHour(0.9, resets))
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
+	time.Sleep(100 * time.Millisecond)
+	if n := h.linesContaining("wrapping up"); n != 1 {
+		t.Fatalf("wrap-up messages = %d, want one per conversation in a turn", n)
+	}
+	evs, _ := h.chat.Events(id, 0)
+	if len(evs) == 0 || evs[len(evs)-1].Kind != ChatKindUser || !strings.Contains(evs[len(evs)-1].Text, "record_target_restore") {
+		t.Errorf("transcript lacks the checklist message: %+v", evs)
+	}
+	if evs, _ := h.chat.Events(idle.ID, 0); len(evs) != 0 {
+		t.Errorf("an idle conversation got %+v", evs)
+	}
+
+	h.r.wrapupRateLimit(fiveHour(0.5, resets))
+	h.r.wrapupRateLimit(fiveHour(0.87, resets))
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 2 })
+}
+
+func TestRunnerGraceStopAtHard(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	resets := h.clock.Now().Add(2 * time.Hour)
+	h.r.wrapupRateLimit(fiveHour(0.96, resets))
+
+	h.clock.Advance(time.Minute)
+	h.r.ToolCall("chat/" + id)()
+	h.clock.Advance(150 * time.Second)
+	h.r.checkWrapup(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if !h.r.Running(id) {
+		t.Fatal("stopped before the grace period after its last ARTEX call")
+	}
+
+	done := h.r.ToolCall("chat/" + id)
+	h.clock.Advance(10 * time.Minute)
+	h.r.checkWrapup(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if !h.r.Running(id) {
+		t.Fatal("stopped during an ARTEX call")
+	}
+	done()
+
+	h.clock.Advance(3*time.Minute + time.Second)
+	h.r.checkWrapup(context.Background())
+	waitFor(t, func() bool { return !h.r.Running(id) })
+	waitFor(t, func() bool {
+		c, _ := h.chat.Get(id)
+		return c.Status == ChatStatusLimited
+	})
+	h.r.wrapup.mu.Lock()
+	at := h.r.wrapup.resumeAt[id]
+	h.r.wrapup.mu.Unlock()
+	if !at.Equal(time.Unix(resets.Unix(), 0)) {
+		t.Errorf("resume at %v, want the five-hour reset", at)
+	}
+}
+
+func TestRunnerOnlyPausesNearReset(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	h.r.wrapupRateLimit(fiveHour(0.97, h.clock.Now().Add(5*time.Minute)))
+	sigs := h.store.wrapupSignals()
+	if len(sigs) != 1 || sigs[0].Level != "hard" || !strings.Contains(sigs[0].Reason, "resets in under ten minutes") {
+		t.Fatalf("signals = %+v, want hard to pause claims", sigs)
+	}
+	h.clock.Advance(4 * time.Minute)
+	h.r.checkWrapup(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if !h.r.Running(id) || h.linesContaining("wrapping up") != 0 {
+		t.Fatal("a pause near the reset wound the conversation down")
+	}
+}
+
+func TestRunnerShutdownWrapsUpWithinTheDeadline(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.r.now = time.Now
+	id := h.startBusy(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), stopGracePeriod+3*time.Second)
+	defer cancel()
+	start := time.Now()
+	h.r.StopAll(ctx)
+	if took := time.Since(start); took > stopGracePeriod+3*time.Second {
+		t.Fatalf("shutdown took %s", took)
+	}
+	if h.r.Running(id) {
+		t.Fatal("still running after StopAll")
+	}
+	if h.linesContaining("shutting down") != 1 {
+		t.Error("no wrap-up message before the stop")
+	}
+	sigs := h.store.wrapupSignals()
+	if len(sigs) != 1 || sigs[0].Window != tools.WindowManual || sigs[0].Level != "hard" || sigs[0].ResetsAt == nil {
+		t.Fatalf("signals = %+v, want a timed manual hard", sigs)
+	}
+	if dl, _ := ctx.Deadline(); sigs[0].ResetsAt.After(dl.Add(time.Second)) {
+		t.Errorf("shutdown hard lasts until %v, past the deadline %v", sigs[0].ResetsAt, dl)
+	}
+}
+
+func TestRunnerShutdownSkipsIdleConversations(t *testing.T) {
+	h := newWrapupHarness(t)
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	if err := h.r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	h.r.StopAll(ctx)
+	if took := time.Since(start); took > stopGracePeriod {
+		t.Errorf("idle shutdown took %s", took)
+	}
+	if sigs := h.store.wrapupSignals(); len(sigs) != 0 {
+		t.Errorf("idle shutdown signaled %+v", sigs)
+	}
+}
+
+func TestRunnerAutoResume(t *testing.T) {
+	h := newWrapupHarness(t)
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	h.chat.Update(conv.ID, func(c *Conversation) { c.Status = ChatStatusLimited })
+	reset := h.clock.Now().Add(time.Hour)
+	h.r.wrapup.resumeAt[conv.ID] = reset
+
+	h.clock.Advance(2 * time.Hour)
+	h.r.checkWrapup(context.Background())
+	if h.r.Running(conv.ID) {
+		t.Fatal("resumed with ARTEX_WRAPUP_RESUME off")
+	}
+
+	h.set(func(s *WrapupSettings) { s.Resume = true })
+	h.store.wrapupMu.Lock()
+	h.store.wrapup = []tools.WrapupRow{{Window: tools.WindowManual, Level: tools.WrapupHard, Reason: "operator"}}
+	h.store.wrapupMu.Unlock()
+	h.r.checkWrapup(context.Background())
+	if h.r.Running(conv.ID) {
+		t.Fatal("resumed while the engagement is at hard")
+	}
+
+	h.store.wrapupMu.Lock()
+	h.store.wrapup = nil
+	h.store.wrapupMu.Unlock()
+	h.r.checkWrapup(context.Background())
+	waitFor(t, func() bool { return h.linesContaining("usage limit has reset") == 1 })
+	if c, _ := h.chat.Get(conv.ID); c.Status != ChatStatusRunning {
+		t.Errorf("status = %s", c.Status)
+	}
+	h.r.checkWrapup(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if n := h.linesContaining("usage limit has reset"); n != 1 {
+		t.Errorf("resumed %d times", n)
+	}
+}
+
+func TestRunnerSchedulesResumeForAUsageLimitStop(t *testing.T) {
+	h := newWrapupHarness(t)
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	h.chat.Update(conv.ID, func(c *Conversation) {
+		c.Health = &ChatHealth{RateLimit: &ChatRateLimit{Status: "rejected", ResetsAt: 1900000000,
+			Windows: map[string]ChatRateWindow{"five_hour": {Utilization: 1, ResetsAt: 1890000000, Status: "rejected"}}}}
+	})
+	h.r.wrapupResult(conv.ID, &ChatEvent{Kind: ChatKindResult, APIError: "usage_limit_reached"})
+	if at := h.r.wrapup.resumeAt[conv.ID]; at.Unix() != 1890000000 {
+		t.Errorf("resume at %v, want the rejected window's reset", at)
+	}
+}
+
+func seedSpend(t *testing.T, chat *ChatStore, costs ...float64) {
+	t.Helper()
+	conv, err := chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range costs {
+		if _, err := chat.AppendEvent(conv.ID, ChatEvent{Kind: ChatKindResult, Usage: &ChatUsage{CostUSD: c}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRunnerBudget(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.r.wrapupBudget(false)
+	if sigs := h.store.wrapupSignals(); len(sigs) != 0 {
+		t.Fatalf("budget off signaled %+v", sigs)
+	}
+
+	h.set(func(s *WrapupSettings) { s.BudgetUSD = 10 })
+	seedSpend(t, h.chat, 2, 5)
+	seedSpend(t, h.chat, 3.6)
+	h.r.wrapupResult("none", &ChatEvent{Kind: ChatKindResult})
+	sigs := h.store.wrapupSignals()
+	if len(sigs) != 1 || sigs[0].Window != tools.WindowBudget || sigs[0].Level != "soft" || *sigs[0].Utilization < 0.85 {
+		t.Fatalf("at 86%% of budget: %+v", sigs)
+	}
+
+	h.r.checkWrapup(context.Background())
+	if n := len(h.store.wrapupSignals()); n != 1 {
+		t.Errorf("an unchanged budget re-signaled at once: %d", n)
+	}
+	h.clock.Advance(budgetRefresh)
+	h.r.checkWrapup(context.Background())
+	if n := len(h.store.wrapupSignals()); n != 2 {
+		t.Errorf("budget not refreshed against the staleness expiry: %d signals", n)
+	}
+
+	seedSpend(t, h.chat, 1.5)
+	h.r.wrapupResult("none", &ChatEvent{Kind: ChatKindResult})
+	sigs = h.store.wrapupSignals()
+	if last := sigs[len(sigs)-1]; last.Level != "hard" || *last.Utilization != 1 || last.ResetsAt != nil {
+		t.Errorf("over budget = %+v", last)
+	}
+
+	h.set(func(s *WrapupSettings) { s.BudgetUSD = 0 })
+	h.r.checkWrapup(context.Background())
+	sigs = h.store.wrapupSignals()
+	if last := sigs[len(sigs)-1]; last.Window != tools.WindowBudget || last.Level != "none" {
+		t.Errorf("turning the budget off = %+v", last)
+	}
+}
+
+func TestRunnerWrapupOffDoesNothing(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.startBusy(t)
+	tools.WrapupAutomatic = false
+	t.Cleanup(func() { tools.WrapupAutomatic = true })
+	h.r.wrapupRateLimit(fiveHour(0.99, h.clock.Now().Add(time.Hour)))
+	if sigs := h.store.wrapupSignals(); len(sigs) != 0 {
+		t.Fatalf("signals = %+v", sigs)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	h.r.StopAll(ctx)
+	if h.linesContaining("wrapping up") != 0 || time.Since(start) > stopGracePeriod {
+		t.Fatal("acted on wrap-up with ARTEX_WRAPUP=off")
+	}
+}

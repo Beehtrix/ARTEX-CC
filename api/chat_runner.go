@@ -58,6 +58,8 @@ type Runner struct {
 	afterExit func(id string)
 	release   func(ctx context.Context, holder string) (int64, error)
 	onAlert   func(Alert)
+	wrapup    *runnerWrapup
+	now       func() time.Time
 }
 
 type runningConv struct {
@@ -72,6 +74,7 @@ type runningConv struct {
 	exited    atomic.Bool
 	stopping  atomic.Bool
 	stderr    *limitedBuffer
+	started   time.Time
 }
 
 type limitedBuffer struct {
@@ -110,6 +113,7 @@ func NewRunner(claudeBin, mcpConfig, dataDir string, maxConversations int) *Runn
 		dataDir:   dataDir,
 		maxConvs:  maxConversations,
 		processes: make(map[string]*runningConv),
+		now:       time.Now,
 	}
 }
 
@@ -504,6 +508,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		sessionID: conv.SessionID,
 		done:      make(chan struct{}),
 		stderr:    stderr,
+		started:   r.now(),
 	}
 	r.processes[id] = rc
 	go r.pump(id, rc, stdout)
@@ -555,13 +560,18 @@ func (r *Runner) Stop(id string) error {
 	return nil
 }
 
-func (r *Runner) StopAll() {
+// StopAll stops every conversation. ctx's deadline bounds the wrap-up it
+// first gives the conversations in a turn; see shutdownWrapup.
+func (r *Runner) StopAll(ctx context.Context) {
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.processes))
 	for id := range r.processes {
 		ids = append(ids, id)
 	}
 	r.mu.Unlock()
+	if len(ids) > 0 {
+		r.shutdownWrapup(ctx, ids)
+	}
 	var wg sync.WaitGroup
 	for _, id := range ids {
 		wg.Add(1)
@@ -649,6 +659,12 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	}
 	if stuck {
 		r.releaseClaims(id, ReleaseStuck)
+	}
+	if parsed.rateLimit != nil {
+		r.wrapupRateLimit(parsed.rateLimit)
+	}
+	if parsed.result != nil {
+		r.wrapupResult(id, parsed.result)
 	}
 }
 
