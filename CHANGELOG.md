@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A manual wrap-up signal with `resets_at` from an operator source now expires then, instead of lasting until cleared.
 
 ### Fixed
+- Web UI chat text no longer runs off the side of the transcript: a long unbroken token, code line or table cell widened the whole transcript past the pane, because the scroll area laid its content out as a table. Text now wraps, and code blocks and tables scroll sideways in their own box. The same applies to the conversation list, Findings and Traffic.
 - Web UI usage totals summed each result's `total_cost_usd`, which is the `claude` process's running total, so a conversation's cost was counted once per turn. The runner now records each turn's cost on its result event (`turn_cost_usd`), counted from zero for each `claude` process, and totals sum those. Events from before the upgrade are counted by the rise between results instead, so displayed totals for existing conversations drop, often several-fold.
 
 ## [0.8.0] - 2026-11-29
