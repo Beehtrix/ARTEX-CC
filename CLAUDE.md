@@ -72,7 +72,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
 | `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works. Read per process, so set it on every `serve` sharing the database (default `on`) |
 | `ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT` | Env vars: utilization fractions at which the web UI runner sets wrap-up `soft` (five-hour, default `0.85`), `hard` (default `0.95`) and weekly `soft` (default `0.95`) |
-| `ARTEX_WRAPUP_GRACE` | Env var: at `hard`, how long a web UI conversation may go without an ARTEX call before it is stopped (default `3m`) |
+| `ARTEX_WRAPUP_GRACE` | Env var: at `hard`, how long a web UI conversation in a turn may go without activity before it is stopped (at least `1s`, default `3m`) |
 | `ARTEX_WRAPUP_RESUME` | Env var: resume `limited` web UI conversations after their usage window resets (default off) |
 | `ARTEX_WRAPUP_BUDGET_USD` | Env var: web UI runner spend budget for the engagement, `soft` at the soft share (default 85%) and `hard` at 100% (default `0`, off) |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | Env var: enforce agents' scope widening at once instead of holding it for approval on the web UI Scope tab, still marked auto-approved (`1`/`true`; overrides `init --agent-scope-auto-approve`). Reopens the prompt-injection scope risk on purpose; for unattended lab runs |
