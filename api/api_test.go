@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,9 @@ type mockStore struct {
 	addConstraintID   int64
 	addConstraintErr  error
 	targetChanges     []tools.TargetChange
+	wrapup            []tools.WrapupRow
+	wrapupErr         error
+	signals           []tools.WrapupSignal
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -1457,4 +1461,30 @@ func TestHandleAssetDetail_StoreError(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status: want 500, got %d", rec.Code)
 	}
+}
+
+func (m *mockStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	if m.wrapupErr != nil {
+		return nil, m.wrapupErr
+	}
+	return &tools.WrapupRows{Rows: slices.Clone(m.wrapup), Now: time.Now()}, nil
+}
+
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.WrapupRows, error) {
+	if m.wrapupErr != nil {
+		return nil, m.wrapupErr
+	}
+	m.signals = append(m.signals, sig)
+	writes, err := tools.PlanWrapup(m.wrapup, sig, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range writes {
+		if i := slices.IndexFunc(m.wrapup, func(r tools.WrapupRow) bool { return r.Window == w.Window }); i >= 0 {
+			m.wrapup[i] = w
+		} else {
+			m.wrapup = append(m.wrapup, w)
+		}
+	}
+	return m.GetWrapup(context.Background(), 0)
 }

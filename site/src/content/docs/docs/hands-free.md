@@ -66,6 +66,25 @@ That check for other users of an identity is made per `serve` process: a process
 
 Intents that were already running before claims were introduced have no lease, so any session can start, complete or cancel them right away.
 
+## Wrap-up
+
+A loop that runs into a usage limit stops mid-step: claims stay held until their lease lapses, target changes may stay unrestored, and the next session starts without a note. Wrap-up asks every agent on the engagement to finish cleanly instead, before the limit hits or whenever you want the run to end.
+
+Wrap-up state is kept in PostgreSQL, so every `serve` process on the database sees it (stdio runs one per session). Each engagement has one row per window: `five_hour` and `seven_day` for usage-limit windows, `spend` and `budget` for spend figures, and `manual` for requests. Each row has a level, `none`, `soft` or `hard`, and the engagement's effective level is the highest among its active rows, so a healthy weekly window can never lower a critical five-hour one. While it is `soft` or `hard`, every ARTEX tool result ends with a second text block, a short notice of under 300 characters that names the level and the checklist:
+
+1. Stop starting work.
+2. Persist facts, findings and coverage.
+3. Restore target changes, or say why not.
+4. End each held intent: `complete_intent`, `cancel_intent`, or `release_intent` with a resume note.
+5. `log_activity` with action `wrapup`.
+6. Stop.
+
+The notice repeats on every call on purpose, since subagents share their parent's MCP session and each needs to see it. Each server caches the effective level for about five seconds, so a change reaches agents within that time. At `hard`, `start_intent` (claim renewals included) and `add_intent` are also refused with the same message, while everything on the checklist keeps working: the fact, finding and coverage writers (which also keep a held claim alive), `record_target_restore`, `complete_intent`, `cancel_intent`, `release_intent` and `log_activity`. `graph_overview` shows a `wrapup` block (level, reason, window, utilization, `resets_at`, `expires_at`, the active `windows` and the checklist) while it is set and a `last_wrapup` block for a day after it ends, and `list_changes` reports each window that changes under `wrapup`.
+
+Start one by hand with **Wrap up now** on the web UI's Tasks page (`POST /api/wrapup` with `{"level": "soft" | "hard", "reason": "..."}`), or by telling the agent, which calls `request_wrapup`. A wrap-up you start in the web UI stays until you clear it there, with **Clear wrap-up** (`POST /api/wrapup` with `{"level": "none"}`), which ends every active window. An agent's `request_wrapup` lasts two hours unless cleared, so a spurious request cannot stop a loop for good, and it never lowers a wrap-up someone else set: on yours it can only raise the level, and it stays yours. An agent's `clear_wrapup` ends only what agents requested; it is refused while you or an automatic source have the engagement wrapping up. `GET /api/wrapup` returns the effective state and every active window.
+
+Wrap-up is on by default but does nothing without a signal: nothing changes until something sets the state. For now only the manual triggers above set it. Automatic sources (the web UI runner's usage-limit readings, a statusline bridge for interactive sessions, a spend budget) are planned. Each sets only its own window, from utilization as a fraction from 0 to 1, and its state ends by itself once its `resets_at` passes, or 30 minutes after its last signal when it has no `resets_at`. When you clear a wrap-up an automatic source set, that window ignores its source until its `resets_at` (or for 30 minutes), so it does not come straight back. `ARTEX_WRAPUP=off` ignores automatic signals and automatic state already stored, while manual requests still work. It is read by each process, so set it on every `serve` sharing the database. Usage limits are account-wide, not per engagement.
+
 ## Stopping
 
 Interrupt the loop in Claude Code. Nothing is lost: facts, findings and credentials are persisted the moment they are recorded. When you are done, `goal_met` marks the engagement complete and `generate_report` writes the report.

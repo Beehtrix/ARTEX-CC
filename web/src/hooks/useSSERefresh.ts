@@ -31,6 +31,7 @@ const findingKeys = ['findings', 'asset-findings', 'engagement', 'activity', 'co
 const assetKeys = ['assets', 'assets-distribution', 'assets-graph', 'engagement', 'activity', 'search']
 const graphKeys = ['graph', 'hints', 'constraints', 'engagement', 'activity', 'coverage', 'coverage-gaps']
 const storeKeys = ['engagement', 'activity', 'coverage', 'coverage-gaps', 'credentials']
+const wrapupKeys = ['wrapup', 'engagement']
 
 const conversationKeys = [conversationsKey[0]]
 
@@ -42,7 +43,8 @@ export const invalidations: Record<string, readonly string[]> = {
   node_added: graphKeys,
   traffic_changed: ['traffic'],
   store_changed: storeKeys,
-  refresh: [...new Set([...findingKeys, ...assetKeys, ...graphKeys, ...storeKeys])],
+  wrapup_changed: wrapupKeys,
+  refresh: [...new Set([...findingKeys, ...assetKeys, ...graphKeys, ...storeKeys, ...wrapupKeys])],
   conversation_created: conversationKeys,
   conversation_updated: conversationKeys,
   conversation_deleted: conversationKeys,

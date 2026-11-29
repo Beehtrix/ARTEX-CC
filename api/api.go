@@ -27,6 +27,8 @@ type API struct {
 
 	toolList []ToolInfo
 
+	wrapupChanged func()
+
 	authRequired bool
 	allowedHosts []string
 	cookieSecure *bool
@@ -53,6 +55,12 @@ func WithAllowedHosts(hosts []string) Option {
 
 func WithCookieSecure(secure bool) Option {
 	return func(a *API) { a.cookieSecure = &secure }
+}
+
+// WithWrapupChanged installs a callback run after the web UI changes the
+// wrap-up state, so the MCP server in the same process drops its cache.
+func WithWrapupChanged(fn func()) Option {
+	return func(a *API) { a.wrapupChanged = fn }
 }
 
 func WithClaudeBin(path string) Option {
@@ -94,6 +102,7 @@ func (a *API) Handler() http.Handler {
 	a.registerCredentialsRoutes(mux)
 	a.registerConstraintsRoutes(mux)
 	a.registerHintsRoutes(mux)
+	a.registerWrapupRoutes(mux)
 	a.registerScopeRoutes(mux)
 	a.registerEventsRoutes(mux)
 	a.registerLogsRoutes(mux)

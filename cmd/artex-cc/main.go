@@ -494,6 +494,15 @@ func cmdServe(args []string) {
 		tools.RequireIdentity = true
 		slog.Info("intent claims require a verified identity")
 	}
+	wrapupAuto, err := tools.ParseWrapupSetting(os.Getenv("ARTEX_WRAPUP"))
+	if err != nil {
+		slog.Error("invalid wrap-up setting", "err", err)
+		os.Exit(1)
+	}
+	tools.WrapupAutomatic = wrapupAuto
+	if !wrapupAuto {
+		slog.Info("automatic wrap-up is off; manual wrap-up requests still apply")
+	}
 
 	if key, err := config.OwnerLabelKey(*dataDir); err != nil {
 		slog.Warn("claim holder labels will differ between processes", "err", err)
@@ -598,6 +607,7 @@ func cmdServe(args []string) {
 		runner.SetIdentitySigner(webIdentity)
 		runner.SetClaimReleaser(s.ReleaseHolderClaims)
 		apiOpts = append(apiOpts, api.WithRunner(runner))
+		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 	}
 	changeOrigin := store.NewChangeOrigin()

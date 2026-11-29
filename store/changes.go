@@ -36,6 +36,10 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			WHERE cs.company_id IN (
 				SELECT company_id FROM task_scope WHERE task_id = $2 AND kind = 'company'
 				UNION SELECT company_id FROM tasks WHERE id = $2 AND company_id IS NOT NULL)
+			UNION ALL
+			SELECT 'wrapup', w.id, w.updated_at, w.created_at
+			FROM engagement_wrapup w
+			WHERE w.exploration_id = $1
 		) c
 		WHERE (changed_at, kind, id) > ($3::timestamptz, $4::text, $5::bigint)
 		ORDER BY changed_at, kind, id
@@ -54,6 +58,7 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 	}
 	var keys []key
 	var nodeIDs, findingIDs, assetIDs, scopeIDs, companyScopeIDs []int64
+	hasWrapup := false
 	for rows.Next() {
 		var k key
 		if err := rows.Scan(&k.kind, &k.id, &k.at, &k.created); err != nil {
@@ -69,6 +74,8 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			scopeIDs = append(scopeIDs, k.id)
 		case "company_scope":
 			companyScopeIDs = append(companyScopeIDs, k.id)
+		case "wrapup":
+			hasWrapup = true
 		default:
 			nodeIDs = append(nodeIDs, k.id)
 		}
@@ -96,6 +103,12 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 	if err != nil {
 		return nil, err
 	}
+	wrapup := map[int64]map[string]any{}
+	if hasWrapup {
+		if wrapup, err = s.changedWrapup(ctx, explorationID); err != nil {
+			return nil, err
+		}
+	}
 
 	out := make([]tools.Change, 0, len(keys))
 	for _, k := range keys {
@@ -107,6 +120,8 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			fields = assets[k.id]
 		case "scope", "company_scope":
 			fields = scope[scopeKey{k.kind, k.id}]
+		case "wrapup":
+			fields = wrapup[k.id]
 		default:
 			fields = nodes[k.id]
 		}
@@ -124,6 +139,43 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			Cursor: tools.ChangeCursor{At: k.at, Kind: k.kind, ID: k.id},
 			Fields: fields,
 		})
+	}
+	return out, nil
+}
+
+// changedWrapup describes each window row as it stands, with whether it
+// counts now (by the database clock) and the engagement's effective level.
+func (s *Store) changedWrapup(ctx context.Context, explorationID int64) (map[int64]map[string]any, error) {
+	rows, err := s.GetWrapup(ctx, explorationID)
+	if err != nil {
+		return nil, err
+	}
+	effective := tools.ResolveWrapup(rows)
+	out := map[int64]map[string]any{}
+	for _, r := range rows.Rows {
+		m := map[string]any{
+			"window":          r.Window,
+			"level":           r.Level,
+			"reason":          r.Reason,
+			"source":          r.Source,
+			"active":          r.Counts(rows.Now),
+			"effective_level": effective.Level,
+		}
+		if r.Utilization != nil {
+			m["utilization"] = *r.Utilization
+		}
+		for k, t := range map[string]*time.Time{"resets_at": r.ResetsAt, "expires_at": r.ExpiresAt, "set_at": r.SetAt} {
+			if t != nil {
+				m[k] = t.Format(time.RFC3339)
+			}
+		}
+		if r.LastLevel != "" {
+			m["last_level"], m["cleared_by"] = r.LastLevel, r.ClearedBy
+		}
+		if effective.Active() {
+			m["checklist"] = tools.WrapupChecklist
+		}
+		out[r.ID] = m
 	}
 	return out, nil
 }

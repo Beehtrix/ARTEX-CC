@@ -11,6 +11,7 @@ import { Input } from '../components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Textarea } from '../components/ui/textarea'
 import { StatusBadge } from '../components/StatusBadge'
+import { WrapupControl } from '../components/WrapupControl'
 import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
 import { addScope, approveScope, deleteScope, getScope, SCOPE_KINDS, type ScopeEntry } from '../lib/api/scope'
 import { getActivity, getEngagement, getHints, reactivateHint } from '../lib/api'
@@ -94,6 +95,9 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
                   Started {new Date(task.created_at).toLocaleString()}
                 </p>
               )}
+              <div className="mt-3">
+                <WrapupControl />
+              </div>
             </div>
           </div>
         </CardContent>

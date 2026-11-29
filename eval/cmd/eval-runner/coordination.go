@@ -39,12 +39,16 @@ const conflictWindow = 5
 const renewalConflictText = "The claim renews while its holder records results against it"
 
 // ToolCall is one tool_use from a stream-json transcript with its result.
+// Result leaves out the wrap-up notice ARTEX appends while an engagement
+// wraps up, so the parsers read only the tool's own text; WrapupNotice
+// records that it was there.
 type ToolCall struct {
-	Tool    string
-	Input   json.RawMessage
-	Result  string
-	IsError bool
-	At      time.Time
+	Tool         string
+	Input        json.RawMessage
+	Result       string
+	IsError      bool
+	WrapupNotice bool
+	At           time.Time
 }
 
 type Usage struct {
@@ -140,7 +144,7 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 				if b.Type != "tool_result" || !ok {
 					continue
 				}
-				t.Calls[i].Result = resultText(b.Content)
+				t.Calls[i].Result, t.Calls[i].WrapupNotice = resultText(b.Content)
 				t.Calls[i].IsError = b.IsError
 				t.Calls[i].At = last
 			}
@@ -177,10 +181,13 @@ func shortToolName(name string) string {
 	return name
 }
 
-func resultText(raw json.RawMessage) string {
+// resultText joins a tool result's text blocks, leaving out a wrap-up
+// notice, and reports whether one was there. The notice is its own block,
+// but a client may have joined it onto the tool's text.
+func resultText(raw json.RawMessage) (string, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s
+		return stripNotice(s)
 	}
 	var parts []struct {
 		Type string `json:"type"`
@@ -188,12 +195,28 @@ func resultText(raw json.RawMessage) string {
 	}
 	_ = json.Unmarshal(raw, &parts)
 	var texts []string
+	notice := false
 	for _, p := range parts {
-		if p.Type == "text" {
-			texts = append(texts, p.Text)
+		if p.Type != "text" {
+			continue
+		}
+		text, found := stripNotice(p.Text)
+		notice = notice || found
+		if text != "" || !found {
+			texts = append(texts, text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return strings.Join(texts, "\n"), notice
+}
+
+func stripNotice(s string) (string, bool) {
+	if strings.HasPrefix(s, tools.WrapupNoticeMark) {
+		return "", true
+	}
+	if i := strings.Index(s, "\n"+tools.WrapupNoticeMark); i >= 0 {
+		return s[:i], true
+	}
+	return s, false
 }
 
 func inputNodeID(raw json.RawMessage) int64 {

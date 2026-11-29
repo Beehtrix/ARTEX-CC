@@ -400,3 +400,13 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 		t.Fatalf("expected content to contain findings_total, got: %s", result.Content)
 	}
 }
+
+func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*WrapupRows, error) {
+	return &WrapupRows{Now: time.Now()}, nil
+}
+
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig WrapupSignal) (*WrapupRows, error) {
+	now := time.Now()
+	rows, err := PlanWrapup(nil, sig, now)
+	return &WrapupRows{Rows: rows, Now: now}, err
+}

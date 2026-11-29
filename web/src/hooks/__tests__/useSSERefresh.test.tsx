@@ -157,6 +157,13 @@ describe('useSSERefresh', () => {
     expect(toast.dismiss).toHaveBeenCalledTimes(2)
   })
 
+  it('refreshes the wrap-up state on wrap-up changes', () => {
+    const { send, invalidated } = setup()
+    send('wrapup_changed', { level: 'soft' })
+    expect(invalidated()).toEqual(expect.arrayContaining(['wrapup', 'engagement']))
+    expect(invalidated()).not.toContain('findings')
+  })
+
   it('ignores unknown event types', () => {
     const { send, spy } = setup()
     send('something_else')

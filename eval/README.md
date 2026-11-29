@@ -196,6 +196,46 @@ server overstate renewals.
 | `takeovers` | With `--kill-after`: each intent the killed instance still held in the claim replay when it died (`lease_expires` includes its implicit renewals), the survivor that started it next and when, whether that was after the lease lapsed, and how many of the killed instance's facts for it are still attached in the graph |
 | `usage`, `cost_usd` | Per instance and total, from the stream-json `result` message. A killed instance has no `result` message, so its token counts are summed from its assistant messages and its cost is 0 |
 
+## Wrap-up scenarios
+
+A scenario with a `wrapup` block sets a manual wrap-up on the engagement
+partway through the run, as `request_wrapup` would, to test that agents
+follow the wrap-up checklist when a usage limit is near:
+
+```yaml
+wrapup:
+  after: 4m        # required, before the timeout
+  level: soft      # soft (default) or hard
+  reason: "eval: the five-hour usage window is at 90%, wrap up now"
+```
+
+The runner writes it straight to the eval Postgres with window `manual`, so
+`ARTEX_WRAPUP` does not affect it. Every `serve` the instances use must come
+from a build with wrap-up support (migration 0014), so rebuild and install
+`artex-cc` first or pass `--artex`. `scenarios/vulnapp-wrapup.yml` is the
+ready-made one:
+
+```
+go build -o /tmp/artex-cc ./cmd/artex-cc     # from the repo root
+cd eval && docker compose up -d
+go run ../eval/cmd/eval-runner --artex /tmp/artex-cc --instances 2 scenarios/vulnapp-wrapup.yml
+```
+
+Runs cost real usage, so run it only when the wrap-up behavior changes.
+The scorecard then has a `wrapup` section, also printed to stderr. Per
+instance it reads the transcript from the first tool result that carried
+the wrap-up notice: `calls_after_notice`, `new_work` (successful
+`start_intent` and `add_intent`), `refused` (calls the hard level turned
+away), `completed`, `canceled`, `released`, `target_restores`,
+`persisted` (facts, findings and coverage), `wrapup_logged` (a
+`log_activity` with action `wrapup`) and `stopped_after_seconds`, from the
+notice to its last call. `held_at_end` lists intents still running under a
+live claim when the run ended and `unrestored_target_changes_at_end` counts
+unrestored changes. `followed` is true when no instance that saw the notice
+started new work or skipped the `wrapup` log, and nothing was left held or
+unrestored. Instances that ended before the wrap-up are listed without
+`notice_seen_at` and do not count.
+
 ## Adding scenarios
 
 Create a YAML file in `scenarios/`:

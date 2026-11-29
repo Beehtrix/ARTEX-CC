@@ -110,6 +110,12 @@ type Store interface {
 	ListTargetChanges(ctx context.Context, explorationID int64, unrestoredOnly bool) ([]TargetChange, error)
 	AdoptTargetChanges(ctx context.Context, explorationID, intentID int64, holder string, changeIDs []int64) (*AdoptResult, error)
 
+	// Wrap-up state: one row per window, read with the database clock.
+	// SetWrapup applies a validated signal with PlanWrapup under the
+	// exploration lock; callers go through SignalWrapup.
+	GetWrapup(ctx context.Context, explorationID int64) (*WrapupRows, error)
+	SetWrapup(ctx context.Context, explorationID int64, sig WrapupSignal) (*WrapupRows, error)
+
 	// Export/Import
 	ExportEngagementData(ctx context.Context, taskID int64) (*EngagementExport, error)
 	ImportEngagementData(ctx context.Context, data *EngagementExport) (taskID int64, explorationID int64, err error)
@@ -288,6 +294,9 @@ type Overview struct {
 	Coverage          map[string]any   `json:"coverage,omitempty"`
 	Credentials       []map[string]any `json:"task_credentials,omitempty"`
 	ChangesCursor     string           `json:"changes_cursor,omitempty"`
+
+	Wrapup     *WrapupView `json:"wrapup,omitempty"`
+	LastWrapup *LastWrapup `json:"last_wrapup,omitempty"`
 
 	UnrestoredTargetChanges []map[string]any `json:"unrestored_target_changes,omitempty"`
 	UnownedTargetChanges    *UnownedWarning  `json:"unowned_target_changes,omitempty"`

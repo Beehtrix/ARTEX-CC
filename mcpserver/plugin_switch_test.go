@@ -106,3 +106,7 @@ echo '{"content":[{"type":"text","text":"ok"}],"assets":[{"type":"subdomain","do
 		t.Errorf("engagement 1 assets = %v, want none", got)
 	}
 }
+
+func (s *switchStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	return &tools.WrapupRows{Now: time.Now()}, nil
+}

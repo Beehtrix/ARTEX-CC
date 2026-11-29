@@ -32,7 +32,8 @@ func makeStartIntent(store Store, explorationID int64) Tool {
 			"Fails if another session holds a live claim, so pick a different intent. " +
 			"When you take over an intent whose holder's claim lapsed, the result lists the unrestored target changes you inherit with their baselines: restoring them is now your job. " +
 			"Pass adopt_changes with ids from unowned_target_changes to make this claim own their restoration too. " +
-			"Pass the same owner on every claim call if you use one." + identityRequiredDesc(),
+			"Pass the same owner on every claim call if you use one. " +
+			"Refused while the engagement is wrapping up at level hard (see request_wrapup)." + identityRequiredDesc(),
 		Schema: obj(map[string]any{
 			"node_id":       intp("intent node id"),
 			"owner":         str(ownerArgDesc),
@@ -50,6 +51,9 @@ func makeStartIntent(store Store, explorationID int64) Tool {
 			id := pid(a.NodeID)
 			if id <= 0 {
 				return errResult("node_id is required"), nil
+			}
+			if r, refused := refuseAtHard(ctx, store, explorationID); refused {
+				return r, nil
 			}
 
 			node, err := store.NodeDetail(ctx, id)
