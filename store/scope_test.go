@@ -503,8 +503,9 @@ func TestScopeBreadthLabRanges(t *testing.T) {
 			t.Errorf("checkPrefixBreadth(%s) = %v, want nil", v, err)
 		}
 	}
-	// A root_domain rule stored as an IP matched that host before the breadth
-	// checks, and must keep doing so.
+	// A root_domain rule stored as an IP is not too broad, so it must not be
+	// reported as a skipped rule. Domain rules only match hostnames, so it never
+	// matches the address itself.
 	if r := parseScopeCheckRule("root_domain", "10.10.10.10", ""); r == nil || r.tooBroad {
 		t.Errorf("stored IP root_domain rule = %+v, want it kept", r)
 	}
