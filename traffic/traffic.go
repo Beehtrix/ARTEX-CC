@@ -1635,22 +1635,27 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	return n, err
 }
 
-// DeleteHostExcept is DeleteHost that leaves the exchanges in keep, and the
-// on-disk trees of their hosts, in place. kept counts the matching exchanges it
-// left.
+// DeleteHostExcept is DeleteHost that leaves the exchanges in keep in place,
+// along with the on-disk tree of any host where a kept exchange is itself a
+// legacy one. kept counts the matching exchanges it left.
+//
+// keep is read before the delete, and binding a finding doesn't take wmu, so a
+// bind that lands in between can still point at an exchange this removes.
 func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept int64, err error) {
 	where, args := `host LIKE ?`, []any{"%" + host + "%"}
 	treeWhere, treeArgs := where, args
 	if len(keep) > 0 {
-		in := "?" + strings.Repeat(",?", len(keep)-1)
-		ids := make([]any, len(keep))
-		for i, id := range keep {
-			ids[i] = id
+		// One JSON parameter instead of one per id, so a large evidence set
+		// doesn't run into SQLite's variable limit.
+		raw, err := json.Marshal(keep)
+		if err != nil {
+			return 0, 0, err
 		}
-		where += ` AND id NOT IN (` + in + `)`
-		treeWhere = where + ` AND host NOT IN (SELECT host FROM exchanges WHERE id IN (` + in + `))`
-		args = append(append([]any{}, args...), ids...)
-		treeArgs = append(append([]any{}, args...), ids...)
+		ids := string(raw)
+		where += ` AND id NOT IN (SELECT value FROM json_each(?))`
+		treeWhere = where + ` AND host NOT IN (SELECT host FROM exchanges WHERE path<>'' AND id IN (SELECT value FROM json_each(?)))`
+		args = []any{args[0], ids}
+		treeArgs = []any{args[0], ids, ids}
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
