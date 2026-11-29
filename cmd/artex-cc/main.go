@@ -596,7 +596,7 @@ func cmdServe(args []string) {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
 		go runProxy(t.Start, &proxyFailed, cancel)
-		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID)
+		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
 

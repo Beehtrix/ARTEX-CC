@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -1092,6 +1093,14 @@ func TestFindingTrafficBindings(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("count = %d, want 1", count)
+	}
+
+	bound, err := s.BoundSnapshotIDs(ctx)
+	if err != nil {
+		t.Fatalf("BoundSnapshotIDs: %v", err)
+	}
+	if !slices.Contains(bound, "snap-123") {
+		t.Errorf("BoundSnapshotIDs = %v, want it to include snap-123", bound)
 	}
 }
 
