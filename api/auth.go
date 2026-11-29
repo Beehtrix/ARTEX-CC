@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 const (
 	authFile       = "auth.json"
+	setupTokenFile = "setup-token.json"
 	sessionCookie  = "artex-session"
 	sessionTTL     = 7 * 24 * time.Hour
 	minPasswordLen = 8
@@ -184,26 +186,64 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.storeAuth(w, r, body.Password) {
 		a.setupToken = ""
+		if err := a.files.Delete(setupTokenFile); err != nil {
+			slog.Warn("removing setup token file failed", "err", err)
+		}
 	}
 }
 
-// IssueSetupToken generates the one-time token that POST /api/auth/init
-// requires, or returns "" when auth is off or a password is already set.
+type setupTokenState struct {
+	Token string `json:"token"`
+}
+
+// IssueSetupToken returns the one-time token that POST /api/auth/init
+// requires, or "" when auth is off or a password is already set. The token is
+// kept owner-only in the data directory until a password is set, so a restart
+// prints the same one and web-info can show it again.
 func (a *API) IssueSetupToken() (string, error) {
-	if !a.authRequired || a.files == nil {
+	if a.files == nil {
 		return "", nil
 	}
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
-	if _, ok := a.loadAuth(); ok {
-		return "", nil
+	if _, ok := a.loadAuth(); ok || !a.authRequired {
+		return "", a.files.Delete(setupTokenFile)
+	}
+	if tok := readSetupToken(a.files); tok != "" {
+		a.setupToken = tok
+		return tok, nil
 	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	a.setupToken = hex.EncodeToString(b)
-	return a.setupToken, nil
+	tok := hex.EncodeToString(b)
+	if err := a.files.WriteJSON(setupTokenFile, setupTokenState{Token: tok}); err != nil {
+		return "", err
+	}
+	a.setupToken = tok
+	return tok, nil
+}
+
+func readSetupToken(files *FileStore) string {
+	var st setupTokenState
+	if err := files.ReadJSON(setupTokenFile, &st); err != nil {
+		return ""
+	}
+	if b, err := hex.DecodeString(st.Token); err != nil || len(b) != 16 {
+		return ""
+	}
+	return st.Token
+}
+
+// LoginState reports, from the data directory alone, whether a web UI password
+// is set and which setup token a running server accepts while none is.
+func LoginState(dataDir string) (passwordSet bool, setupToken string) {
+	a := &API{files: NewFileStore(dataDir)}
+	if _, ok := a.loadAuth(); ok {
+		return true, ""
+	}
+	return false, readSetupToken(a.files)
 }
 
 func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string) bool {
