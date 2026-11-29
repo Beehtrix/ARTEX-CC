@@ -202,6 +202,7 @@ export function ConversationList({
                     <Badge className="max-w-24 truncate px-1.5 py-0 text-[10px]">{modelLabel(c.model ?? '')}</Badge>
                     {c.status === 'error' && <Badge variant="critical" className="px-1.5 py-0 text-[10px]">error</Badge>}
                     {c.status === 'limited' && <Badge variant="critical" className="px-1.5 py-0 text-[10px]">limited</Badge>}
+                    {c.status === 'held' && <Badge variant="medium" className="px-1.5 py-0 text-[10px]">waiting for you</Badge>}
                     <span>{timeAgo(c.updated_at)}</span>
                   </div>
                 </div>
