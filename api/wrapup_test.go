@@ -125,3 +125,34 @@ func TestWrapupToolsBroadcastWrapupChanged(t *testing.T) {
 		}
 	}
 }
+
+func TestWrapupDecisionAPI(t *testing.T) {
+	st := &mockStore{}
+	r := NewRunner(writeFakeClaude(t, "cat >/dev/null\n"), "/tmp/mcp.json", t.TempDir(), 2)
+	t.Cleanup(func() { r.StopAll(context.Background()) })
+	h := New(st, nil, 1, 10, WithDataDir(t.TempDir()), WithRunner(r)).Handler()
+
+	if rec := hintRequest(h, http.MethodPost, "/api/wrapup/decision", `{"decision":"maybe"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("unknown decision = %d %s", rec.Code, rec.Body.String())
+	}
+
+	resets := time.Now().Add(72 * time.Hour)
+	if _, err := st.SetWrapup(context.Background(), 10, tools.WrapupSignal{Level: tools.WrapupHard, Reason: "weekly", Source: wrapupSource, Window: tools.WindowSevenDay, ResetsAt: &resets}); err != nil {
+		t.Fatal(err)
+	}
+	rec := hintRequest(h, http.MethodPost, "/api/wrapup/decision", `{"decision":"wrapup"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"decided":true`) {
+		t.Fatalf("wrap up = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = hintRequest(h, http.MethodPost, "/api/wrapup/decision", `{"decision":"proceed"}`)
+	if got := decodeWrapup(t, rec); rec.Code != http.StatusOK || got.Level != tools.WrapupNone {
+		t.Fatalf("proceed = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := st.SetWrapup(context.Background(), 10, tools.WrapupSignal{Level: tools.WrapupSoft, Reason: "stop", Source: tools.OriginWebUI, Window: tools.WindowManual}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := hintRequest(h, http.MethodPost, "/api/wrapup/decision", `{"decision":"proceed"}`); rec.Code != http.StatusConflict {
+		t.Errorf("proceed over a manual wrap-up = %d %s", rec.Code, rec.Body.String())
+	}
+}

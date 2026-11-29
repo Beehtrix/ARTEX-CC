@@ -6,10 +6,8 @@ import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { Textarea } from './ui/textarea'
-import { getWrapup, setWrapup, type WrapupLevel } from '../lib/api/wrapup'
+import { getWrapup, setWrapup, wrapupKey, type WrapupLevel } from '../lib/api/wrapup'
 import { timeAgo } from '../lib/format'
-
-const wrapupKey = ['wrapup'] as const
 
 export function WrapupControl() {
   const qc = useQueryClient()

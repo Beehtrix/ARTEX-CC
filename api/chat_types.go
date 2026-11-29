@@ -1,11 +1,17 @@
 package api
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	ChatStatusIdle    = "idle"
 	ChatStatusRunning = "running"
 	ChatStatusLimited = "limited"
+	// ChatStatusHeld is a conversation the runner paused at the start of a
+	// session already over a wrap-up threshold, until the operator chooses.
+	ChatStatusHeld = "held"
 )
 
 const (
@@ -18,6 +24,7 @@ const (
 	ChatKindError      = "error"
 	ChatKindRateLimit  = "rate_limit"
 	ChatKindAPIRetry   = "api_retry"
+	ChatKindWrapupHold = "wrapup_hold"
 )
 
 type Conversation struct {
@@ -92,6 +99,15 @@ type ChatUsage struct {
 	NumTurns    int      `json:"num_turns,omitempty"`
 }
 
+// ChatWrapupHold describes the wrap-up a held conversation is waiting on.
+type ChatWrapupHold struct {
+	Level       string     `json:"level"`
+	Window      string     `json:"window"`
+	Reason      string     `json:"reason"`
+	Utilization *float64   `json:"utilization,omitempty"`
+	ResetsAt    *time.Time `json:"resets_at,omitempty"`
+}
+
 type ChatEvent struct {
 	Seq      int64           `json:"seq"`
 	Kind     string          `json:"kind"`
@@ -107,6 +123,8 @@ type ChatEvent struct {
 	APIError       string         `json:"api_error,omitempty"`
 	APIErrorStatus int            `json:"api_error_status,omitempty"`
 	APIErrorType   string         `json:"api_error_type,omitempty"`
+
+	Wrapup *ChatWrapupHold `json:"wrapup,omitempty"`
 
 	Time string `json:"time"`
 }
