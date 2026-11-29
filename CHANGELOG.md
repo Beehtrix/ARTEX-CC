@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The recording proxy no longer holds a response while it writes the full-text index. Recording put the trigram index of each body (up to 4 MiB) in the same transaction as the exchange, under the recorder's write lock and before the client got its response, so a 1 MiB script added about 60 ms to its own response, and every response recorded behind it waited too. The index text now goes into `ex_fts_pending` with the exchange and a background worker indexes it; with the worker idle, recording a 1 MiB script takes about 7 ms. Body searches (`traffic_search` `body_contains`, the Traffic page's body filter) wait up to 30 seconds for entries recorded before them, so they still find everything recorded before the search. Entries left by a crash or a stop are indexed on the next start. Under a burst of large bodies a recording can still wait behind the entry being indexed, since both need the write lock.
+
 ## [0.9.0] - 2026-11-29
 
 ### Upgrade notes
