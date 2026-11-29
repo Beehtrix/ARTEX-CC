@@ -97,7 +97,32 @@ For Cursor, Cline, Windsurf, Zed and other clients, see [MCP clients](/docs/mcp-
 
 ## Docker
 
-`docker compose up` starts PostgreSQL and ARTEX together. On first run it creates the database schema and a default engagement. The MCP server listens on `localhost:9400` and the recording proxy on `localhost:8788`. Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`, or set your own with `ARTEX_PROXY_AUTH`. Tools inside the container use `http://127.0.0.1:8788` without credentials.
+From a checkout of the repository:
+
+```sh
+docker compose up
+```
+
+This starts PostgreSQL and ARTEX together, with the [web UI](/docs/web-ui/) on. On first run it creates the database schema and a default engagement. Once the server is up, the `artex` container prints a banner like this on every start:
+
+```
+------------------------------------------------------------------------
+  ARTEX-CC web UI
+
+  Open:         http://localhost:9400
+  First login:  http://localhost:9400/setup#token=<setup token>
+  Setup token:  <setup token>  (one time, then choose a password)
+  MCP:          http://localhost:9400/mcp  (bearer in /app/data/mcp-config.json)
+  Proxy:        localhost:8788  (credentials in /app/data/proxy-auth)
+  Show again:   docker compose exec artex artex-cc web-info --data /app/data
+------------------------------------------------------------------------
+```
+
+Open the **First login** link, which fills in the setup token, and choose a password. The setup token is generated on first run and kept owner-only in the `data` volume, so a restart prints the same one until a password is set; after that the banner says to log in with your password. If the containers were already running, `docker compose up` attaches without replaying earlier output, so the banner has scrolled past: print it again with `docker compose exec artex artex-cc web-info --data /app/data`, or find it in `docker compose logs artex`. Forgot the password? `docker compose exec artex rm /app/data/auth.json`, then `docker compose restart artex` for a new setup token.
+
+Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (for example `ARTEX_WEB_PORT=19400 docker compose up`); the banner shows the ports you chose.
+
+The recording proxy listens on `localhost:8788`. Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`, or set your own with `ARTEX_PROXY_AUTH`. Tools inside the container use `http://127.0.0.1:8788` without credentials.
 
 To set the engagement goal, pass `ARTEX_GOAL` on the first run (later runs reuse the engagement already in the `data` volume):
 
@@ -119,7 +144,7 @@ Connect Claude Code over HTTP:
 }
 ```
 
-The container generates a new bearer token every time it starts and writes a ready-made config containing it to `/app/data/mcp-config.json`. Read it with `docker compose exec artex cat /app/data/mcp-config.json` and update the header after each restart.
+The container generates the bearer token on first start, keeps it in `/app/data/mcp-token` (owner-only) and reuses it on every restart, so this config keeps working. A ready-made config containing it is at `/app/data/mcp-config.json`: read it with `docker compose exec artex cat /app/data/mcp-config.json`. To rotate the token, run `docker compose exec artex rm /app/data/mcp-token` and `docker compose restart artex`, then update the header. Setting `ARTEX_MCP_TOKEN` uses your own token instead.
 
 Or use the stdio transport through Docker:
 
@@ -140,8 +165,6 @@ Or use the stdio transport through Docker:
 ```
 
 The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
-
-The Docker image also enables the [web UI](/docs/web-ui/) at `http://localhost:9400`. On first visit it asks for a one-time setup token and a new password; the token is in the container logs (`docker compose logs artex`).
 
 ## Next steps
 

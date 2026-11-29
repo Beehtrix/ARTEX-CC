@@ -311,3 +311,43 @@ func TestSessionCookieSecureOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupTokenSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	first, err := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true)).IssueSetupToken()
+	if err != nil || first == "" {
+		t.Fatalf("token %q: %v", first, err)
+	}
+	if set, tok := LoginState(dir); set || tok != first {
+		t.Fatalf("LoginState = %v %q, want false %q", set, tok, first)
+	}
+	a := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true))
+	if again, err := a.IssueSetupToken(); err != nil || again != first {
+		t.Fatalf("after restart %q: %v, want %q", again, err, first)
+	}
+	if w := authDo(a.Handler(), "POST", "/api/auth/init", `{"password":"correct horse","setup_token":"`+first+`"}`); w.Code != http.StatusOK {
+		t.Fatalf("init: %d %s", w.Code, w.Body)
+	}
+	if set, tok := LoginState(dir); !set || tok != "" {
+		t.Fatalf("LoginState after init = %v %q", set, tok)
+	}
+	if err := a.files.Delete(authFile); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := a.IssueSetupToken(); err != nil || next == "" || next == first {
+		t.Fatalf("token after reset %q: %v", next, err)
+	}
+}
+
+func TestSetupTokenFileRemovedWithoutAuth(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true)).IssueSetupToken(); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := New(nil, nil, 1, 1, WithDataDir(dir)).IssueSetupToken(); err != nil || tok != "" {
+		t.Fatalf("token without auth %q: %v", tok, err)
+	}
+	if _, tok := LoginState(dir); tok != "" {
+		t.Fatalf("stale setup token %q", tok)
+	}
+}

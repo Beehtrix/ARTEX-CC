@@ -56,6 +56,8 @@ func main() {
 		cmdTools(os.Args[2:])
 	case "identity":
 		cmdIdentity(os.Args[2:])
+	case "web-info":
+		cmdWebInfo(os.Args[2:])
 	case "completion":
 		cmdCompletion(os.Args[2:])
 	case "version":
@@ -76,6 +78,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  health      Check PostgreSQL connectivity")
 	fmt.Fprintln(os.Stderr, "  tools       List the MCP tool catalog (--json for machine output)")
 	fmt.Fprintln(os.Stderr, "  identity    Issue, rotate or inspect client identity tokens")
+	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
 	os.Exit(1)
@@ -271,6 +274,44 @@ func mcpListenToken(addr, token string, allowed []string) (string, error) {
 		return "", fmt.Errorf("--allowed-host (or ARTEX_ALLOWED_HOSTS) is set, so /mcp is reachable through a reverse proxy and needs a bearer token: set ARTEX_MCP_TOKEN (for example ARTEX_MCP_TOKEN=$(openssl rand -hex 32)) and send it as \"Authorization: Bearer <token>\"")
 	}
 	return "", nil
+}
+
+const mcpTokenFile = "mcp-token"
+
+// webMCPToken returns the bearer /mcp requires under --web: ARTEX_MCP_TOKEN
+// when set, else the token in mcp-token in the data directory, generated on
+// first use and kept so MCP client configs survive a restart. Deleting the
+// file and restarting rotates it.
+func webMCPToken(dataDir, env string) (string, error) {
+	if env = strings.TrimSpace(env); env != "" {
+		return env, nil
+	}
+	path := filepath.Join(dataDir, mcpTokenFile)
+	data, err := os.ReadFile(path) //nolint:gosec // path is in the operator's --data directory
+	if err == nil {
+		if tok := strings.TrimSpace(string(data)); len(tok) == 64 {
+			if _, err := hex.DecodeString(tok); err == nil {
+				return tok, nil
+			}
+		}
+		slog.Warn("replacing malformed mcp token file", "path", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(b)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return tok, nil
 }
 
 func initLogging(debug bool) {
@@ -591,12 +632,11 @@ func cmdServe(args []string) {
 		if secureCookie != nil {
 			apiOpts = append(apiOpts, api.WithCookieSecure(*secureCookie))
 		}
-		tokenBytes := make([]byte, 32)
-		if _, err := rand.Read(tokenBytes); err != nil {
-			slog.Error("generating mcp token failed", "err", err)
+		mcpToken, err = webMCPToken(*dataDir, os.Getenv("ARTEX_MCP_TOKEN"))
+		if err != nil {
+			slog.Error("loading mcp token failed", "err", err)
 			os.Exit(1)
 		}
-		mcpToken = hex.EncodeToString(tokenBytes)
 		mcpConfig, err := api.WriteMCPConfig(*dataDir, *listen, mcpToken)
 		if err != nil {
 			slog.Error("writing mcp config failed", "err", err)
@@ -663,10 +703,21 @@ func cmdServe(args []string) {
 			slog.Error("generating setup token failed", "err", err)
 			os.Exit(1)
 		}
-		if setupToken != "" {
-			// Written to stderr directly so the token stays out of the /api/logs buffer.
-			fmt.Fprintf(os.Stderr, "\nNo web UI password is set. Open %s and enter this one-time setup token:\n\n    %s\n\n", setupURL(*listen), setupToken)
+		proxyShown := ""
+		if t != nil {
+			proxyShown = publicProxy(t.Addr())
 		}
+		passwordSet, _ := api.LoginState(*dataDir)
+		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
+		printWebInfo(os.Stderr, webInfo{
+			URL:          publicURL(*listen),
+			AuthRequired: webAuthReason(*authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts) != "",
+			PasswordSet:  passwordSet,
+			SetupToken:   setupToken,
+			DataDir:      *dataDir,
+			ProxyAddr:    proxyShown,
+			InDocker:     inDocker(),
+		})
 		errCh := make(chan error, 1)
 		go func() { errCh <- httpServer.ListenAndServe() }()
 

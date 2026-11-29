@@ -8,14 +8,23 @@ import { checkAuthStatus, initAuth } from '../lib/auth'
 
 const MIN_LENGTH = 8
 
+// The startup banner links to /setup#token=<token>; a fragment never reaches the server.
+function tokenFromHash(): string {
+  return new URLSearchParams(window.location.hash.slice(1)).get('token') ?? ''
+}
+
 export default function Setup() {
   const navigate = useNavigate()
-  const [setupToken, setSetupToken] = useState('')
+  const [setupToken, setSetupToken] = useState(tokenFromHash)
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [checking, setChecking] = useState(true)
+
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  }, [])
 
   useEffect(() => {
     checkAuthStatus()
@@ -71,7 +80,7 @@ export default function Setup() {
             spellCheck={false}
           />
           <p id="setup-token-hint" className="text-xs text-muted-foreground">
-            Printed in the server logs at startup (<code>docker compose logs artex</code> for Docker).
+            Printed in the server logs at startup. For Docker, run <code>docker compose exec artex artex-cc web-info --data /app/data</code>.
           </p>
         </div>
         <div className="space-y-1.5">

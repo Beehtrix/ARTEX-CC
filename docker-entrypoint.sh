@@ -3,7 +3,8 @@ set -eu
 
 PG_DSN="${ARTEX_PG:?ARTEX_PG must be set}"
 
-# First-run initialization: create an engagement if none exists.
+# First-run initialization: create an engagement if none exists. Its output
+# describes a host stdio setup; the banner serve prints covers Docker.
 # Retries handle the case where PG is still starting (standalone docker run
 # without compose healthchecks).
 if [ ! -f /app/data/.artex.json ]; then
@@ -13,7 +14,7 @@ if [ ! -f /app/data/.artex.json ]; then
         if /app/artex-cc init \
             --pg "$PG_DSN" \
             --data /app/data \
-            --goal "${ARTEX_GOAL:-Pentest engagement}" 2>/dev/null; then
+            --goal "${ARTEX_GOAL:-Pentest engagement}" >/dev/null 2>&1; then
             break
         fi
         sleep 1

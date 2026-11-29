@@ -82,7 +82,12 @@ WORKDIR /app
 COPY --from=build /out/artex-cc /app/artex-cc
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 COPY LICENSE NOTICE /app/
-RUN chmod +x /app/artex-cc /app/docker-entrypoint.sh
+RUN chmod +x /app/artex-cc /app/docker-entrypoint.sh \
+    && ln -s /app/artex-cc /usr/local/bin/artex-cc
+# Where the startup banner and web-info say to connect; compose overrides
+# these when it publishes other host ports.
+ENV ARTEX_PUBLIC_URL=http://localhost:9400 \
+    ARTEX_PUBLIC_PROXY=localhost:8788
 VOLUME ["/app/data"]
 EXPOSE 9400 8788
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

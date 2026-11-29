@@ -14,6 +14,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc health` | Check PostgreSQL, the schema and optionally the traffic database |
 | `artex-cc tools` | List the MCP tool catalog, marking the proxy-only tools (`--json` for machine output) |
 | `artex-cc identity` | Issue, rotate or inspect `X-Artex-Identity` tokens for HTTP clients (see [MCP clients](/docs/mcp-clients/#separate-claim-holders)) |
+| `artex-cc web-info` | Print the web UI URL, how to log in (the setup token while no password is set) and where the MCP bearer and proxy credentials are, read from `--data` |
 | `artex-cc completion` | Print a shell completion script (`bash`, `zsh`, `fish`) |
 | `artex-cc version` | Print the version (`--json` for build details) |
 
@@ -85,7 +86,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 |----------|------|---------|---------|
 | `ARTEX_PG` | `--pg` | PostgreSQL connection string | none, required |
 | `ARTEX_LISTEN` | `--listen` | HTTP listen address for `serve` | `localhost:9400` |
-| `ARTEX_MCP_TOKEN` | | Bearer token `/mcp` requires when serving HTTP without `--web`. Required for a non-loopback `--listen`; optional on loopback. Ignored with `--web`, which generates its own token. See [MCP clients](/docs/mcp-clients/#generic-stdio) | none |
+| `ARTEX_MCP_TOKEN` | | Bearer token `/mcp` requires. Without `--web`: required for a non-loopback `--listen`; optional on loopback. With `--web`, it replaces the token `serve` otherwise generates once and keeps in `mcp-token` in the data directory. See [MCP clients](/docs/mcp-clients/#generic-stdio) | none |
 | `ARTEX_AUTH` | `--auth` | Require password login for the web UI on a loopback listener (`1`/`true`). Non-loopback listeners, and any server with allowed hosts, always require it. | off |
 | `ARTEX_ALLOWED_HOSTS` | `--allowed-host` | Comma-separated hosts a same-host reverse proxy may send as `Host` or `Origin`. Ignored when `--allowed-host` is given | none |
 | `ARTEX_COOKIE_SECURE` | | Override the `Secure` flag on the web UI session cookie (`1`/`true` or `0`/`false`). Unset, the cookie is `Secure` when allowed hosts are set. `false` sends the session cookie in cleartext over any plain-HTTP hop between the browser and ARTEX. Any value that is not a boolean is a startup error. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | unset |
@@ -106,10 +107,14 @@ The Docker image also reads these on startup:
 | `ARTEX_GOAL` | Goal for the engagement created on first run | `Pentest engagement` |
 | `ARTEX_PROXY` | Recording proxy listen address | `0.0.0.0:8788` |
 | `ARTEX_PROXY_AUTH` | Proxy credentials for clients outside the container, generated into `/app/data/proxy-auth` when unset | generated |
+| `ARTEX_PUBLIC_URL` | Web UI URL the startup banner and `web-info` show | `http://localhost:9400` |
+| `ARTEX_PUBLIC_PROXY` | Proxy address the startup banner and `web-info` show | `localhost:8788` |
+
+`docker-compose.yml` also reads `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, the host ports it publishes on `127.0.0.1` (defaults `9400` and `8788`), and sets the two variables above to match.
 
 ## Data directory
 
-The data directory holds `.artex.json`, the identity and claim label keys (`identity.key`, `owner-label.key`), captured traffic and the proxy CA under `traffic/`, saved evidence under `evidence/`, and with `--web` the web UI's state (`auth.json`, `mcp-config.json`, conversations, settings, and the [workspace](/docs/web-ui/) under `workspace/`).
+The data directory holds `.artex.json`, the identity and claim label keys (`identity.key`, `owner-label.key`), captured traffic and the proxy CA under `traffic/`, saved evidence under `evidence/`, and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, and the [workspace](/docs/web-ui/) under `workspace/`).
 
 ARTEX writes these owner-only: files 0600, directories 0700. When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
 

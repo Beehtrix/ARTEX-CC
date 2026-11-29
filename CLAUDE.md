@@ -32,7 +32,7 @@ Add to `~/.claude.json` (or project `.mcp.json`):
 
 Without `--proxy`, traffic capture tools are not registered.
 
-**Docker (all-in-one):** `docker compose up` starts PostgreSQL and ARTEX together. Use `http://localhost:9400/mcp` (type `http`) as the MCP endpoint with the bearer token from `/app/data/mcp-config.json` in the container (regenerated on every start), or the Docker stdio config from the [getting started](https://artex-cc.com/docs/getting-started/#docker) page.
+**Docker (all-in-one):** `docker compose up` starts PostgreSQL and ARTEX together with the web UI on. The `artex` container prints a banner on every start with the URL (`http://localhost:9400`) and, until a password is set, a one-time setup token; reprint it on a running container with `docker compose exec artex artex-cc web-info --data /app/data`. For MCP, use `http://localhost:9400/mcp` (type `http`) with the bearer token from `/app/data/mcp-config.json` in the container (generated once and kept in `/app/data/mcp-token`; delete that file and restart to rotate), or the Docker stdio config from the [getting started](https://artex-cc.com/docs/getting-started/#docker) page.
 
 ## Start a pentest
 

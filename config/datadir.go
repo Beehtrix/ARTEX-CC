@@ -22,6 +22,8 @@ var artexPaths = []string{
 	"auth.json",
 	"mcp_servers.json",
 	"mcp-config.json",
+	"mcp-token",
+	"setup-token.json",
 	"approvals.json",
 	"intercept_rules.json",
 	"chat-mcp",
