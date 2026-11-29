@@ -73,8 +73,15 @@ func printWebInfo(w io.Writer, i webInfo) {
 	fmt.Fprintf(w, "  MCP:          %s/mcp  (bearer in %s)\n", i.URL, filepath.Join(data, "mcp-config.json"))
 	if i.ProxyAddr != "" {
 		creds := ""
-		if _, err := os.Stat(filepath.Join(i.DataDir, "proxy-auth")); err == nil {
+		stored, err := os.ReadFile(filepath.Join(i.DataDir, "proxy-auth")) //nolint:gosec // DataDir is the operator's --data directory
+		env := os.Getenv("ARTEX_PROXY_AUTH")
+		// The Docker entrypoint uses proxy-auth only while ARTEX_PROXY_AUTH is
+		// unset, so a file left from an earlier start may be stale.
+		switch {
+		case err == nil && (env == "" || env == strings.TrimSpace(string(stored))):
 			creds = fmt.Sprintf("  (credentials in %s)", filepath.Join(data, "proxy-auth"))
+		case env != "":
+			creds = "  (credentials from ARTEX_PROXY_AUTH)"
 		}
 		fmt.Fprintf(w, "  Proxy:        %s%s\n", i.ProxyAddr, creds)
 	}

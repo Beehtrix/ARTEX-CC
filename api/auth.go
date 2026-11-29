@@ -181,7 +181,7 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.authRequired && (a.setupToken == "" || subtle.ConstantTimeCompare([]byte(body.SetupToken), []byte(a.setupToken)) != 1) {
-		writeError(w, http.StatusForbidden, "invalid setup token: the server prints it in its logs at startup while no password is set")
+		writeError(w, http.StatusForbidden, "invalid setup token: the server prints it at startup while no password is set, and artex-cc web-info shows it again")
 		return
 	}
 	if a.storeAuth(w, r, body.Password) {

@@ -122,13 +122,15 @@ Open the **First login** link, which fills in the setup token, and choose a pass
 
 Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (for example `ARTEX_WEB_PORT=19400 docker compose up`); the banner shows the ports you chose.
 
-The recording proxy listens on `localhost:8788`. Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`, or set your own with `ARTEX_PROXY_AUTH`. Tools inside the container use `http://127.0.0.1:8788` without credentials.
+The recording proxy listens on `localhost:8788` (or the `ARTEX_PROXY_PORT` you chose). Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`. To choose your own, start with `ARTEX_PROXY_AUTH=user:password docker compose up -d` (see [Docker overrides](/docs/configuration/#docker-overrides)). Tools inside the container use `http://127.0.0.1:8788` without credentials.
 
-To set the engagement goal, pass `ARTEX_GOAL` on the first run (later runs reuse the engagement already in the `data` volume):
+To intercept HTTPS from the host, trust the proxy CA the container generated, after copying it out of the volume:
 
 ```sh
-ARTEX_GOAL="Pentest example.com" docker compose up
+docker compose cp artex:/app/data/traffic/_ca/mitmproxy-ca-cert.pem ./artex-ca.pem
 ```
+
+Then trust `artex-ca.pem` as in [Proxy CA trust](/docs/configuration/#proxy-ca-trust), or pass it per tool, for example `curl --cacert artex-ca.pem`.
 
 Connect Claude Code over HTTP:
 
@@ -165,6 +167,8 @@ Or use the stdio transport through Docker:
 ```
 
 The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
+
+You do not need to set a goal before the first start. The container creates an engagement named `Pentest engagement`, and the goals Claude works toward come from what you ask it, such as "pentest example.com, starting with reconnaissance", which it records with `set_goals`. To rename the engagement later, ask Claude to update the engagement goal (`update_engagement`). `ARTEX_GOAL` only pre-seeds that name, and only on the very first start of a fresh `data` volume; see [Configuration](/docs/configuration/#environment-variables).
 
 ## Next steps
 
