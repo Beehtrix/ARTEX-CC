@@ -64,8 +64,8 @@ func main() {
 		cmdCompletion(os.Args[2:])
 	case "hook":
 		cmdHook(os.Args[2:])
-	case "exec-drop":
-		cmdExecDrop(os.Args[2:])
+	case "exec-shell":
+		cmdExecShell(os.Args[2:])
 	case "version":
 		cmdVersion(os.Args[2:])
 	case "-h", "--help", "help":
@@ -670,6 +670,12 @@ func cmdServe(args []string) {
 		if err := setupRunnerShell(runner, *listen); err != nil {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)
+		}
+		if t != nil {
+			if err := runner.SetProxy(t.ProxyAddr(), t.CACertPath()); err != nil {
+				slog.Error("routing the chat shell through the recording proxy failed", "err", err)
+				os.Exit(1)
+			}
 		}
 		apiOpts = append(apiOpts, api.WithRunner(runner))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))

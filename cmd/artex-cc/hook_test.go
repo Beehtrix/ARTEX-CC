@@ -59,9 +59,19 @@ func TestPreToolUseHook(t *testing.T) {
 	}
 }
 
-func TestDropEnv(t *testing.T) {
-	in := []string{"PATH=/usr/bin", "ARTEX_PG=postgres://u:p@db/x", "ARTEX_CREDENTIAL_KEY=k", "ANTHROPIC_API_KEY=s", "CLAUDE_CODE_OAUTH_TOKEN=o", "AWS_SECRET_ACCESS_KEY=a", "LANG=C", "NMAP_PRIVILEGED=1"}
-	if got := dropEnv(in); !slices.Equal(got, []string{"PATH=/usr/bin", "LANG=C", "NMAP_PRIVILEGED=1"}) {
-		t.Errorf("dropEnv = %v", got)
+func TestShellEnv(t *testing.T) {
+	in := []string{"PATH=/usr/bin", "ARTEX_PG=postgres://u:p@db/x", "ANTHROPIC_API_KEY=s", "CLAUDE_CODE_OAUTH_TOKEN=o", "MY_SECRET=x", "HOME=/root", "LANG=C", "NMAP_PRIVILEGED=1", "LC_FOO=x"}
+	if got := shellEnv(in); !slices.Equal(got, []string{"PATH=/usr/bin", "LANG=C", "NMAP_PRIVILEGED=1"}) {
+		t.Errorf("shellEnv = %v", got)
+	}
+	f := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(f, []byte("HTTP_PROXY=http://127.0.0.1:8788\n\nNO_PROXY=localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readEnvFile(f); err != nil || !slices.Equal(got, []string{"HTTP_PROXY=http://127.0.0.1:8788", "NO_PROXY=localhost"}) {
+		t.Errorf("readEnvFile = %v %v", got, err)
+	}
+	if got, err := readEnvFile(filepath.Join(t.TempDir(), "missing")); err != nil || got != nil {
+		t.Errorf("missing env file = %v %v", got, err)
 	}
 }

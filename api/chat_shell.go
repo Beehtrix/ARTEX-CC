@@ -79,7 +79,10 @@ func ResolveShell(getenv func(string) string, euid int) (ShellConfig, string, er
 
 const (
 	scopeTokenFile  = "runner-scope-token"
-	execDropScript  = "exec-drop.sh"
+	shellScriptFile = "shell-prefix.sh"
+	shellEnvFile    = "shell-env"
+	proxyCAFile     = "runner-proxy-ca.pem"
+	proxyCABundle   = "runner-proxy-ca-bundle.pem"
 	scopeTokenHdr   = "X-Artex-Runner-Token"
 	maxScopeTargets = 64
 )
@@ -97,12 +100,75 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 		return errors.New("the chat shell needs the runner hook: call SetHooks first")
 	}
 	if cfg.Drop {
-		if err := r.prepareDrop(cfg, r.shellExe, r.scopeTokenPath); err != nil {
+		if err := r.prepareDrop(cfg, r.scopeTokenPath); err != nil {
 			return err
 		}
 	}
+	if err := r.writeShellScript(cfg); err != nil {
+		return err
+	}
 	r.shell = cfg
 	return nil
+}
+
+// writeShellScript writes the wrapper Claude Code runs every Bash command
+// and hook through: artex-cc exec-shell, which keeps only an allowlisted
+// environment, adds the runner's shell env file, and drops privileges when
+// cfg.Drop.
+func (r *Runner) writeShellScript(cfg ShellConfig) error {
+	dir := filepath.Join(r.dataDir, "chat-mcp")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	drop := ""
+	if cfg.Drop {
+		drop = fmt.Sprintf("--drop %d %d ", cfg.UID, cfg.GID)
+	}
+	r.shellEnvPath = filepath.Join(dir, shellEnvFile)
+	script := fmt.Sprintf("#!/bin/sh\nexec %s exec-shell %s--env %s \"$1\"\n", shellQuote(r.shellExe), drop, shellQuote(r.shellEnvPath))
+	r.shellScript = filepath.Join(dir, shellScriptFile)
+	return os.WriteFile(r.shellScript, []byte(script), 0o700) //nolint:gosec // the server's user runs it as Claude Code's shell prefix
+}
+
+// SetProxy routes the chat shell's traffic through the recording proxy at
+// proxyURL: Bash commands get the proxy variables and trust the proxy's CA,
+// caCert, on top of the system's, so HTTPS through it verifies. Only the
+// commands get them, through the shell env file, not claude itself, whose
+// own API traffic must not pass the MITM proxy. Without the shell it does
+// nothing.
+func (r *Runner) SetProxy(proxyURL, caCert string) error {
+	if !r.shell.Enabled || proxyURL == "" {
+		return nil
+	}
+	ca, err := os.ReadFile(caCert) //nolint:gosec // the recording proxy's own CA certificate
+	if err != nil {
+		return fmt.Errorf("read the proxy CA: %w", err)
+	}
+	caPath := filepath.Join(r.dataDir, proxyCAFile)
+	if err := os.WriteFile(caPath, ca, 0o644); err != nil { //nolint:gosec // a CA certificate is public; the shell must read it
+		return err
+	}
+	bundle := append([]byte(nil), ca...)
+	for _, sys := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
+		if b, err := os.ReadFile(sys); err == nil { //nolint:gosec // fixed system paths
+			bundle = append(append(bundle, '\n'), b...)
+			break
+		}
+	}
+	bundlePath := filepath.Join(r.dataDir, proxyCABundle)
+	if err := os.WriteFile(bundlePath, bundle, 0o644); err != nil { //nolint:gosec // public certificates
+		return err
+	}
+	var env []string
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		env = append(env, name+"="+proxyURL)
+	}
+	env = append(env, "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1", "NODE_USE_ENV_PROXY=1")
+	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
+		env = append(env, name+"="+bundlePath)
+	}
+	env = append(env, "NODE_EXTRA_CA_CERTS="+caPath)
+	return os.WriteFile(r.shellEnvPath, []byte(strings.Join(env, "\n")+"\n"), 0o600)
 }
 
 // SetHooks gives every conversation a PreToolUse hook on all tools that asks
@@ -127,20 +193,11 @@ func (r *Runner) SetHooks(url string) error {
 	return nil
 }
 
-func (r *Runner) prepareDrop(cfg ShellConfig, exe, tokenPath string) error {
+func (r *Runner) prepareDrop(cfg ShellConfig, tokenPath string) error {
 	if err := os.Chown(tokenPath, 0, cfg.GID); err != nil {
 		return err
 	}
 	if err := os.Chmod(tokenPath, 0o640); err != nil { //nolint:gosec // the token only answers scope questions
-		return err
-	}
-	dir := filepath.Join(r.dataDir, "chat-mcp")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	script := fmt.Sprintf("#!/bin/sh\nexec %s exec-drop %d %d \"$1\"\n", shellQuote(exe), cfg.UID, cfg.GID)
-	r.dropScript = filepath.Join(dir, execDropScript)
-	if err := os.WriteFile(r.dropScript, []byte(script), 0o700); err != nil { //nolint:gosec // root runs it as Claude Code's shell prefix
 		return err
 	}
 	// The executor needs to reach its own workspace below chat-workspaces,
@@ -166,10 +223,10 @@ func (r *Runner) shellArgs() []string {
 }
 
 func (r *Runner) shellEnv() []string {
-	if !r.shell.Drop {
+	if !r.shell.Enabled {
 		return nil
 	}
-	return []string{"CLAUDE_CODE_SHELL_PREFIX=" + r.dropScript}
+	return []string{"CLAUDE_CODE_SHELL_PREFIX=" + r.shellScript}
 }
 
 // hookTimeout bounds a hook call, which waits for an approval when a rule

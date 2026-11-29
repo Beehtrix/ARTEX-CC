@@ -12,28 +12,6 @@ import (
 	"time"
 )
 
-// secretEnvPrefixes name the variables exec-drop keeps from Bash commands:
-// ARTEX's own (database DSN, credential key, tokens) and the model
-// providers' credentials claude itself needs.
-var secretEnvPrefixes = []string{"ARTEX_", "ANTHROPIC_", "CLAUDE_CODE_OAUTH", "AWS_", "AZURE_", "GOOGLE_APPLICATION_CREDENTIALS", "VAULT_"}
-
-func dropEnv(env []string) []string {
-	out := env[:0:0]
-	for _, kv := range env {
-		keep := true
-		for _, p := range secretEnvPrefixes {
-			if strings.HasPrefix(kv, p) {
-				keep = false
-				break
-			}
-		}
-		if keep {
-			out = append(out, kv)
-		}
-	}
-	return out
-}
-
 // cmdHook runs the runner's Claude Code hooks. pre-tool-use passes a
 // PreToolUse event to the server and blocks the call, with exit code 2, when
 // the server denies it or cannot be asked.
