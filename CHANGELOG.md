@@ -5,7 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
 ### Upgrade notes
+This release gives web UI chat agents a shell and enforces the Intercept rules on their tool calls. Docker users get both on the first start, so read these before upgrading a stack that runs unattended.
+
+- **Chat agents can run shell commands.** In the Docker image (any `serve` running as root on Linux), each chat conversation gets the `Bash` tool. Commands run as an unprivileged user (uid and gid `10001`) with an allowlisted environment, cannot read the data directory or the `claude` login, and are refused when they name a target outside the approved scope. With `--proxy`, their HTTP and HTTPS traffic is recorded. To keep v0.8's ARTEX-tools-only chat, start with `ARTEX_CHAT_SHELL=off`. Outside Docker, `serve` run as your own user keeps the shell off unless you set `ARTEX_CHAT_SHELL=on`, which runs commands as you. See [Chat shell](https://artex-cc.com/docs/web-ui/#chat-shell).
+- **Intercept rules are enforced.** Every chat tool call is checked against the rules on the **Intercept** page; `ask` calls wait for **Approve** or **Deny** in the conversation for up to `ARTEX_APPROVAL_TIMEOUT` (default `5m`) and are then denied. The seeded "ask for every `Bash` call" rule becomes "ask for high-risk shell commands" where you left it unchanged, so an unattended run only stops on destructive, privilege, secret-reading, exfiltration or exploitation commands. Review your own rules before upgrading: an `ask` rule you added now blocks until someone answers. See [Intercept rules](https://artex-cc.com/docs/web-ui/#intercept-rules).
+- **Chat no longer loads your own Claude Code config.** Conversations load only the runner's settings: not your `~/.claude` settings, plugins, skills or `CLAUDE.md`, which the Docker mount used to bring in, and never settings from the workspace. Set `ARTEX_CHAT_USER_CONFIG=1` if your login needs your user settings, such as an `apiKeyHelper`.
+- **Usage limits pause chat instead of wrapping it up.** A conversation that starts with a usage window already over a wrap-up threshold is paused as `held` with **Proceed anyway** and **Wrap up**, instead of being told to stop. See [Web UI runner](https://artex-cc.com/docs/hands-free/#web-ui-runner).
 - `docker-compose.yml` now sets its project name to `artex-cc` and tags the image `artex-cc:local`, so the image, containers (`artex-cc-artex-1`, `artex-cc-postgres-1`) and volumes no longer depend on the checkout folder's name. An existing Docker stack starts with empty `artex-cc_pgdata` and `artex-cc_data` volumes: start it with `COMPOSE_PROJECT_NAME=<old-folder>` to keep the old volumes, or copy them across once. See [Docker starts with an empty engagement after upgrading](https://artex-cc.com/docs/troubleshooting/#docker-starts-with-an-empty-engagement-after-upgrading).
 
 ### Added
@@ -442,7 +450,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.1...v0.7.2
