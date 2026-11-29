@@ -452,10 +452,13 @@ Follow it as soon as you see it, whatever you were doing:
      if it is not worth doing, otherwise release_intent with a resume note.
   5. log_activity with action wrapup: what was saved and what is left.
   6. Stop. Do not wait for the limit or poll for it to clear.
-At level hard, start_intent and add_intent are refused; everything in the
-checklist still works. Subagents see the notice too, since it rides on
-every result. Call request_wrapup when the operator tells you to stop, and
-clear_wrapup only when the operator asks.
+At level hard, start_intent (renewals too) and add_intent are refused;
+everything in the checklist still works, and recording results against an
+intent you hold keeps your claim. Subagents see the notice too, since it
+rides on every result. Call request_wrapup when the operator tells you to
+stop; it lasts two hours. Call clear_wrapup only when the operator asks: it
+ends only wrap-ups agents requested, never the operator's or a usage
+limit's.
 
 ## Recovery from context exhaustion
 
