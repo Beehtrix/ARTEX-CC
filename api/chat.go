@@ -159,10 +159,17 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "claude binary not found")
 		return
 	}
+	if rr, ok := a.runner.(*Runner); ok {
+		rr.CancelResume(id)
+	}
 	if !a.runner.Running(id) {
 		if err := a.runner.Start(r.Context(), id, conv.Model, conv.Agent, conv.SystemPrompt); err != nil {
 			if errors.Is(err, ErrRunnerAtCapacity) {
 				writeError(w, http.StatusTooManyRequests, err.Error())
+				return
+			}
+			if errors.Is(err, ErrShuttingDown) {
+				writeError(w, http.StatusServiceUnavailable, err.Error())
 				return
 			}
 			writeChatError(w, err)

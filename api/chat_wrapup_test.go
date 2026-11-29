@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -286,11 +287,12 @@ func TestRunnerShutdownWrapsUpWithinTheDeadline(t *testing.T) {
 	h.r.now = time.Now
 	id := h.startBusy(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), stopGracePeriod+3*time.Second)
+	budget := shutdownReserve + 2*time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	start := time.Now()
 	h.r.StopAll(ctx)
-	if took := time.Since(start); took > stopGracePeriod+3*time.Second {
+	if took := time.Since(start); took > budget-shutdownReserve+stopGracePeriod {
 		t.Fatalf("shutdown took %s", took)
 	}
 	if h.r.Running(id) {
@@ -300,11 +302,51 @@ func TestRunnerShutdownWrapsUpWithinTheDeadline(t *testing.T) {
 		t.Error("no wrap-up message before the stop")
 	}
 	sigs := h.store.wrapupSignals()
-	if len(sigs) != 1 || sigs[0].Window != tools.WindowManual || sigs[0].Level != "hard" || sigs[0].ResetsAt == nil {
-		t.Fatalf("signals = %+v, want a timed manual hard", sigs)
+	if len(sigs) != 2 || sigs[0].Window != tools.WindowManual || sigs[0].Level != "hard" || sigs[0].ResetsAt == nil {
+		t.Fatalf("signals = %+v, want a timed manual hard, then its end", sigs)
 	}
 	if dl, _ := ctx.Deadline(); sigs[0].ResetsAt.After(dl.Add(time.Second)) {
 		t.Errorf("shutdown hard lasts until %v, past the deadline %v", sigs[0].ResetsAt, dl)
+	}
+	if state, _ := tools.CurrentWrapup(context.Background(), h.store, 1); state.Level != tools.WrapupNone {
+		t.Errorf("after StopAll the engagement is still at %+v", state)
+	}
+}
+
+func TestRunnerShutdownKeepsOthersWrapup(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.r.now = time.Now
+	h.startBusy(t)
+	resets := time.Now().Add(2 * time.Hour)
+	h.store.wrapupMu.Lock()
+	h.store.wrapup = []tools.WrapupRow{{Window: tools.WindowFiveHour, Level: tools.WrapupSoft, Reason: "near", Source: "statusline", ResetsAt: &resets, ExpiresAt: &resets}}
+	h.store.wrapupMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownReserve+time.Second)
+	defer cancel()
+	h.r.StopAll(ctx)
+	state, _ := tools.CurrentWrapup(context.Background(), h.store, 1)
+	if state.Level != tools.WrapupSoft || len(state.Windows) != 1 || state.Windows[0].Window != tools.WindowFiveHour {
+		t.Errorf("ending the shutdown wrap-up touched another window: %+v", state)
+	}
+}
+
+func TestRunnerRefusesStartsDuringShutdown(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.r.now = time.Now
+	h.set(func(s *WrapupSettings) { s.GraceSeconds = 3 })
+	h.startBusy(t)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownReserve+3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { h.r.StopAll(ctx); close(done) }()
+	time.Sleep(300 * time.Millisecond)
+	late, _ := h.chat.Create(CreateConversationRequest{})
+	if err := h.r.Start(context.Background(), late.ID, "", "", ""); !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("start during shutdown = %v, want ErrShuttingDown", err)
+	}
+	<-done
+	if ids := h.r.runningIDs(); len(ids) != 0 {
+		t.Errorf("still running after StopAll: %v", ids)
 	}
 }
 
@@ -391,11 +433,6 @@ func seedSpend(t *testing.T, chat *ChatStore, costs ...float64) {
 
 func TestRunnerBudget(t *testing.T) {
 	h := newWrapupHarness(t)
-	h.r.wrapupBudget(false)
-	if sigs := h.store.wrapupSignals(); len(sigs) != 0 {
-		t.Fatalf("budget off signaled %+v", sigs)
-	}
-
 	h.set(func(s *WrapupSettings) { s.BudgetUSD = 10 })
 	seedSpend(t, h.chat, 2, 5)
 	seedSpend(t, h.chat, 3.6)
@@ -415,11 +452,11 @@ func TestRunnerBudget(t *testing.T) {
 		t.Errorf("budget not refreshed against the staleness expiry: %d signals", n)
 	}
 
-	seedSpend(t, h.chat, 1.5)
-	h.r.wrapupResult("none", &ChatEvent{Kind: ChatKindResult})
+	turn := 1.5
+	h.r.wrapupResult("none", &ChatEvent{Kind: ChatKindResult, Usage: &ChatUsage{CostUSD: turn, TurnCostUSD: &turn}})
 	sigs = h.store.wrapupSignals()
 	if last := sigs[len(sigs)-1]; last.Level != "hard" || *last.Utilization != 1 || last.ResetsAt != nil {
-		t.Errorf("over budget = %+v", last)
+		t.Errorf("over budget from the cached spend plus a turn = %+v", last)
 	}
 
 	h.set(func(s *WrapupSettings) { s.BudgetUSD = 0 })
@@ -427,6 +464,22 @@ func TestRunnerBudget(t *testing.T) {
 	sigs = h.store.wrapupSignals()
 	if last := sigs[len(sigs)-1]; last.Window != tools.WindowBudget || last.Level != "none" {
 		t.Errorf("turning the budget off = %+v", last)
+	}
+}
+
+func TestRunnerBudgetOffClearsAStoredRow(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.store.wrapupMu.Lock()
+	h.store.wrapup = []tools.WrapupRow{{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "earlier process", Source: wrapupSource}}
+	h.store.wrapupMu.Unlock()
+	h.r.wrapupBudget(h.r.wrapupSettings())
+	state, _ := tools.CurrentWrapup(context.Background(), h.store, 1)
+	if state.Level != tools.WrapupNone {
+		t.Fatalf("a budget row from before a restart survived the budget being off: %+v", state)
+	}
+	h.r.wrapupBudget(h.r.wrapupSettings())
+	if n := len(h.store.wrapupSignals()); n != 1 {
+		t.Errorf("signals = %d, want a single clear", n)
 	}
 }
 

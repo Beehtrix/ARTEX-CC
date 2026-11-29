@@ -34,6 +34,7 @@ const (
 
 var ErrRunnerAtCapacity = errors.New("too many running conversations")
 var ErrNotRunning = errors.New("conversation is not running")
+var ErrShuttingDown = errors.New("the server is shutting down")
 
 type ChatRunner interface {
 	Bind(store *ChatStore, hub *Hub)
@@ -60,6 +61,8 @@ type Runner struct {
 	onAlert   func(Alert)
 	wrapup    *runnerWrapup
 	now       func() time.Time
+	// shuttingDown makes Start refuse once StopAll begins.
+	shuttingDown atomic.Bool
 }
 
 type runningConv struct {
@@ -364,6 +367,9 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		<-old.done
 		r.mu.Lock()
 	}
+	if r.shuttingDown.Load() {
+		return ErrShuttingDown
+	}
 	var settings LLMSettings
 	if r.settings != nil {
 		settings = r.settings()
@@ -543,12 +549,23 @@ func (r *Runner) Send(id, message string) error {
 	return nil
 }
 
+// Stop is an operator's stop: it also cancels a scheduled resume and leaves
+// the conversation idle, even one the runner marked limited.
 func (r *Runner) Stop(id string) error {
+	r.CancelResume(id)
+	r.stopProcess(id)
+	r.forceIdle(id)
+	return nil
+}
+
+// stopProcess interrupts the conversation's process and waits for it to
+// exit, killing it after stopGracePeriod. It leaves a limited status alone.
+func (r *Runner) stopProcess(id string) {
 	r.mu.Lock()
 	rc := r.processes[id]
 	r.mu.Unlock()
 	if rc == nil {
-		return nil
+		return
 	}
 	rc.stopping.Store(true)
 	_ = interruptProcessGroup(rc.cmd)
@@ -558,30 +575,33 @@ func (r *Runner) Stop(id string) error {
 		rc.cancel()
 		<-rc.done
 	}
-	return nil
 }
 
-// StopAll stops every conversation. ctx's deadline bounds the wrap-up it
-// first gives the conversations in a turn; see shutdownWrapup.
+// StopAll stops every conversation for shutdown and refuses new starts from
+// then on. ctx's deadline bounds the wrap-up it first gives conversations in
+// a turn; see shutdownWrapup. The processes are listed again after that
+// wait, so none started in the meantime outlives serve.
 func (r *Runner) StopAll(ctx context.Context) {
+	r.shuttingDown.Store(true)
+	if ids := r.runningIDs(); len(ids) > 0 {
+		r.shutdownWrapup(ctx, ids)
+	}
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.processes))
 	for id := range r.processes {
 		ids = append(ids, id)
 	}
 	r.mu.Unlock()
-	if len(ids) > 0 {
-		r.shutdownWrapup(ctx, ids)
-	}
 	var wg sync.WaitGroup
 	for _, id := range ids {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r.Stop(id) //nolint:errcheck
+			r.stopProcess(id)
 		}()
 	}
 	wg.Wait()
+	r.endShutdownRow(ctx)
 }
 
 func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
@@ -597,6 +617,7 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 	err := rc.cmd.Wait()
 	rc.exited.Store(true)
 	r.releaseClaims(id, ReleaseExited)
+	r.forgetActivity(id)
 	if r.afterExit != nil {
 		r.afterExit(id)
 	}
@@ -651,6 +672,7 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	default:
 		rc.model = parsed.model
 	}
+	r.touch(id)
 	if res := parsed.result; res != nil && res.Usage != nil {
 		turn := costDelta(rc.lastCost, res.Usage.CostUSD)
 		rc.lastCost = res.Usage.CostUSD
@@ -775,6 +797,24 @@ func (r *Runner) setStatus(id, status string) {
 	}
 	if changed {
 		r.publishStatus(id, status)
+	}
+}
+
+// forceIdle sets a stopped conversation idle, limited included.
+func (r *Runner) forceIdle(id string) {
+	var changed bool
+	_, err := r.store.Update(id, func(c *Conversation) {
+		changed = c.Status != ChatStatusIdle
+		c.Status = ChatStatusIdle
+	})
+	if err != nil {
+		if !errors.Is(err, ErrConversationNotFound) {
+			slog.Error("updating conversation status", "conversation", id, "err", err)
+		}
+		return
+	}
+	if changed {
+		r.publishStatus(id, ChatStatusIdle)
 	}
 }
 
