@@ -198,7 +198,7 @@ func ParseScopeLine(kind, value string) (*ScopeRule, error) {
 		if base := strings.TrimPrefix(d, "*."); base == "" || strings.ContainsAny(base, " \t/*") {
 			return nil, fmt.Errorf("invalid domain: %s", value)
 		}
-		if err := checkDomainBreadth(d); err != nil {
+		if err := checkDomainRule(d); err != nil {
 			return nil, err
 		}
 		r.Domain = d

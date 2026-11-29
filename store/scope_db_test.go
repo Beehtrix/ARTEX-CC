@@ -39,6 +39,35 @@ func TestListScopeRulesDB(t *testing.T) {
 	}
 }
 
+func TestListScopeRulesRefusesBroadRules(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+
+	mock.ExpectQuery(`FROM task_scope ts(.|\n)*UNION ALL(.|\n)*FROM company_scope cs`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "value", "reason"}).
+			AddRow("cidr", "0.0.0.0/0", "").
+			AddRow("domain", "*.com", "imported").
+			AddRow("root_domain", "10.10.10.10", "").
+			AddRow("subdomain", "*.home.arpa", ""))
+
+	got, err := s.ListScopeRules(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("ListScopeRules: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %d rules, want 4 so the scope never reads as empty", len(got))
+	}
+	for i, want := range []string{"refused", "refused", "root_domain", "subdomain"} {
+		if got[i].Kind != want {
+			t.Errorf("rule %d (%s) kind = %q, want %q", i, got[i].Value, got[i].Kind, want)
+		}
+	}
+	if !strings.Contains(got[0].Reason, "too broad") || !strings.Contains(got[1].Reason, "public suffix") {
+		t.Errorf("refused rules should carry the reason, got %q and %q", got[0].Reason, got[1].Reason)
+	}
+}
+
 func TestListTaskScopeDB(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
