@@ -526,7 +526,11 @@ func TestRunnerHoldsASessionStartingOverThreshold(t *testing.T) {
 	id := h.startBusy(t)
 
 	h.r.wrapupRateLimit(id, weekly(0.95, h.clock.Now().Add(72*time.Hour)))
-	waitFor(t, func() bool { return h.status(t, id) == ChatStatusHeld })
+	// The status is stored before the hold event is emitted, so wait for the event.
+	waitFor(t, func() bool { return holdEvent(t, h.chat, id) != nil })
+	if h.status(t, id) != ChatStatusHeld {
+		t.Fatalf("status = %q, want %q", h.status(t, id), ChatStatusHeld)
+	}
 	if h.r.Running(id) {
 		t.Error("a held conversation is still running")
 	}
