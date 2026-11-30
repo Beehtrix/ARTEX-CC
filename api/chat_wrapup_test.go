@@ -254,13 +254,17 @@ func TestRunnerGraceStopAtHard(t *testing.T) {
 	h.clock.Advance(3*time.Minute + time.Second)
 	h.r.checkWrapup(context.Background())
 	waitFor(t, func() bool { return !h.r.Running(id) })
+	// The status is stored before the resume is scheduled, so wait for the resume.
+	var at time.Time
 	waitFor(t, func() bool {
-		c, _ := h.chat.Get(id)
-		return c.Status == ChatStatusLimited
+		h.r.wrapup.mu.Lock()
+		defer h.r.wrapup.mu.Unlock()
+		at = h.r.wrapup.resumeAt[id]
+		return !at.IsZero()
 	})
-	h.r.wrapup.mu.Lock()
-	at := h.r.wrapup.resumeAt[id]
-	h.r.wrapup.mu.Unlock()
+	if s := h.status(t, id); s != ChatStatusLimited {
+		t.Fatalf("status = %q, want %q", s, ChatStatusLimited)
+	}
 	if !at.Equal(time.Unix(resets.Unix(), 0)) {
 		t.Errorf("resume at %v, want the five-hour reset", at)
 	}
