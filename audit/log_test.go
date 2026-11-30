@@ -310,8 +310,12 @@ func tail(path string, stop <-chan struct{}, out chan<- []byte) error {
 		cur, _ := fh.Stat()
 		next, statErr := os.Stat(path)
 		if statErr == nil && !os.SameFile(cur, next) {
-			if chunk, err := r.ReadBytes('\n'); len(chunk) > 0 || err == nil {
+			if chunk, err := r.ReadBytes('\n'); len(chunk) > 0 {
 				partial = append(partial, chunk...)
+				if err == nil {
+					out <- partial
+					partial = nil
+				}
 				continue
 			}
 			if len(partial) > 0 {
