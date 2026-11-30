@@ -67,6 +67,8 @@ type Runner struct {
 	shellExe       string
 	shellScript    string
 	shellEnvPath   string
+	execMu         sync.Mutex
+	execIDs        *execIDTable
 	scopeToken     string
 	scopeTokenPath string
 	hookURL        string
@@ -144,7 +146,7 @@ func (r *Runner) workspace(id string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // id is a UUID-validated conversation id
 		return "", err
 	}
-	if err := r.chownWorkspace(dir); err != nil {
+	if err := r.chownWorkspace(id, dir); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -473,7 +475,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if conv.SessionID != "" {
 		args = append(args, "--resume", conv.SessionID)
 	}
-	env := append(r.shellEnv(), r.configEnv()...)
+	env := append(r.shellEnv(id), r.configEnv()...)
 	if settings.SubagentModel != "" {
 		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL="+settings.SubagentModel)
 	}
