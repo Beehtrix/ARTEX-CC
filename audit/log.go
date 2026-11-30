@@ -100,7 +100,7 @@ func Open(opts Options) (*Log, error) {
 	for _, s := range Streams {
 		f := &file{log: l, stream: s, path: filepath.Join(opts.Dir, string(s)+".jsonl"), compressing: map[string]bool{}}
 		if err := f.open(l.started); err != nil {
-			l.closeFiles()
+			_ = l.closeFiles()
 			return nil, err
 		}
 		l.files[s] = f
@@ -183,7 +183,7 @@ func (l *Log) heartbeat() {
 				"artex.heartbeat.write_errors_total": f.writeErrors,
 			}
 			f.mu.Unlock()
-			l.Emit(s, Event{Time: now, Name: EventHeartbeat, Body: "heartbeat", Attrs: attrs})
+			_ = l.Emit(s, Event{Time: now, Name: EventHeartbeat, Body: "heartbeat", Attrs: attrs})
 		}
 	}
 }
