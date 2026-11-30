@@ -45,6 +45,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--allowed-host HOST` | Accept `HOST` from a same-host reverse proxy, in the `Host` header and in the `Origin` of web UI writes (or `ARTEX_ALLOWED_HOSTS`). Repeat the flag or separate hosts with commas. Forces `--auth` with `--web`, requires `ARTEX_MCP_TOKEN` without it, and `serve --stdio` refuses to start with it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | none |
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
+| `--audit-dir DIR` | Directory for the [audit log](#audit-log) (or `ARTEX_AUDIT_DIR`). The audit log is always on | `<data>/audit` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
 | `--plugin-dir DIR` | Plugin directory (or `ARTEX_PLUGIN_DIR`) | `~/.artex/plugins` |
 | `--no-plugins` | Disable plugin loading | off |
@@ -133,6 +134,8 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_WRAPUP_BUDGET_USD` | | Spend budget for the web UI runner over the whole engagement, on wrap-up window `budget`: `soft` at the `ARTEX_WRAPUP_SOFT` share, `hard` at 100%. `0` turns it off | `0` |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | | Enforce agents' scope widening at once instead of holding it pending (`1`/`true`), or force it off (`0`/`false`). Overrides the engagement's `agent_scope_auto_approve` either way; any value that is not a boolean is a startup error. Reopens the scope-widening risk on purpose; see [Agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) | the engagement's setting, else off |
 | `ARTEX_REQUIRE_IDENTITY` | `--require-identity` | Refuse intent claims from callers without a verified identity (`1`/`true`). Any value that is not a boolean is a startup error. HTTP only | off |
+| `ARTEX_AUDIT_DIR` | `--audit-dir` | Directory for the [audit log](#audit-log) | `<data>/audit` |
+| `ARTEX_AUDIT_HEARTBEAT` | | How often each audit stream gets an `artex.heartbeat` record (Go duration of at least `1s`, such as `30s`) | `60s` |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |
 
@@ -174,11 +177,33 @@ The same file can change the PostgreSQL service, for example `command: ["postgre
 
 ## Data directory
 
-The data directory holds `.artex.json`, the identity and claim label keys (`identity.key`, `owner-label.key`), captured traffic and the proxy CA under `traffic/`, saved evidence under `evidence/`, and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, and the [workspace](/docs/web-ui/) under `workspace/`).
+The data directory holds `.artex.json`, the identity and claim label keys (`identity.key`, `owner-label.key`), captured traffic and the proxy CA under `traffic/`, saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, and the [workspace](/docs/web-ui/) under `workspace/`).
 
 ARTEX writes these owner-only: files 0600, directories 0700. When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
 
 Because the files are owner-only, run `init` and `serve` as the same user. A `serve` running as another user cannot read `.artex.json` and exits with `failed to load engagement config`.
+
+## Audit log
+
+`serve` writes an append-only audit log as JSON lines, one file per stream, in `<data>/audit/` or the directory `--audit-dir` (or `ARTEX_AUDIT_DIR`) names. The files are the authoritative record; any other export is a copy. Point a log shipper such as Filebeat, Grafana Alloy, Vector, Fluent Bit or the Datadog Agent at `*.jsonl` in that directory.
+
+| File | Stream |
+|------|--------|
+| `target.jsonl` | Traffic to targets |
+| `agent.jsonl` | MCP tool calls and Claude Code hook events |
+| `anthropic.jsonl` | Anthropic API requests |
+
+`serve` creates all three at startup, even when empty, so a shipper can attach before the first event.
+
+**Lines.** Each line is one complete UTF-8 JSON object ending in a newline, written in a single `write`, so concurrent events never interleave. The first key is `time`, the event time in RFC 3339 UTC with nanoseconds, for shippers that read the leading timestamp. Keys are flat and dotted, following OpenTelemetry semantic conventions, with ARTEX-only fields under `artex.*`. Every line carries `log.record.uid` (a ULID, for deduplication, since shippers deliver at least once), `artex.seq` (a sequence number per stream that rises by one per record within one `serve` process, identified by `service.instance.id`, so a gap means a lost record), `artex.schema_version` and `artex.stream`. A line is at most 16 KiB: a longer event has its body and string fields cut and carries `artex.truncated: true`.
+
+**Heartbeat.** Every 60 seconds (`ARTEX_AUDIT_HEARTBEAT`) each stream gets an `artex.heartbeat` record with counters since startup: `artex.heartbeat.events_total`, `artex.heartbeat.dropped_total` and `artex.heartbeat.write_errors_total`, plus `artex.heartbeat.uptime_s` and `artex.heartbeat.interval_s`. A stream with no heartbeat for a few intervals means the writer or the shipper is down, not that agents are idle.
+
+**Rotation.** A file rotates before a write would take it past 100 MiB, and on the first write of a new UTC day. Rotation renames the file, for example `target.jsonl` to `target.jsonl.20261128T100000Z`, and opens a new `target.jsonl`; files are never truncated or copied. Rotated names do not match `*.jsonl`, so a shipper watching that glob does not read a generation twice. The generation just rotated stays uncompressed so a shipper can finish reading it; older generations are gzipped (`target.jsonl.20261128T100000Z.gz`). Rotated files are kept; nothing prunes them yet.
+
+**Permissions.** The directory is created `0750` and the files `0640`, owned by the user `serve` runs as and that user's primary group (`root` in the Docker image). A sidecar shipper reads them as the same user or as a member of that group. A data directory ARTEX created is `0711`, so a group member can reach `<data>/audit` by its path; under a data directory that is `0700`, set `--audit-dir` outside it.
+
+**Backfill.** Several backends reject events older than a limit, for example about 18 hours for Datadog, about 72 hours for Dynatrace and about 14 days for CloudWatch Logs. After a long shipper outage, lines older than that stay only in the files.
 
 ## Credential encryption
 
