@@ -79,7 +79,8 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `ARTEX_CHAT_SHELL` | Env var: give web UI chat agents the `Bash` tool (`auto`, the default: only when `serve` runs as root on Linux, as in Docker, where each command runs as an unprivileged user; `on`; `off`). A `PreToolUse` hook blocks commands naming targets outside the approved scope |
 | `ARTEX_APPROVAL_TIMEOUT` | Env var: how long a chat tool call an Intercept `ask` rule matches waits for approval before it is denied (default `5m`) |
 | `ARTEX_CHAT_USER_CONFIG` | Env var: let web UI chat conversations load the server user's Claude Code settings, plugins, skills and `CLAUDE.md` (`1`/`true`; default off, so they load only the runner's own settings). Project and local settings never load, since the shell can write the workspace |
-| `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | Env vars: the uid and gid chat agents' `Bash` commands run as (default `10001`) |
+| `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | Env vars: where the range of uids and gids chat agents' `Bash` commands run as starts (default `10001`). Each conversation gets its own pair from the next 49999 ids, recorded in `chat-mcp/exec-ids.json` so it survives restarts; the base id itself is never given out |
+| `ARTEX_EXEC_ACCOUNTS` | Env var: add an `/etc/passwd` and `/etc/group` entry for each executor id as it is given out, so tools that look up the current user, such as `ssh`, work (`1`/`true`; the Docker image sets it) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 
 ## Credential encryption
