@@ -81,6 +81,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `ARTEX_CHAT_USER_CONFIG` | Env var: let web UI chat conversations load the server user's Claude Code settings, plugins, skills and `CLAUDE.md` (`1`/`true`; default off, so they load only the runner's own settings). Project and local settings never load, since the shell can write the workspace |
 | `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | Env vars: the uid and gid chat agents' `Bash` commands run as (default `10001`) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
+| `ARTEX_NOISE_PROFILE` | Env var: per-host pacing of traffic to targets through the recording proxy and the enrich HTTP probe: `off` (the default, strict passthrough), `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40); an unknown name is treated as `off` |
 
 ## Credential encryption
 
