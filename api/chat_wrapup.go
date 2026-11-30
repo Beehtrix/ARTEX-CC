@@ -101,8 +101,18 @@ func (r *Runner) wrapupSettings() WrapupSettings {
 // for the grace stop at hard. It is the MCP server's tool call hook.
 func (r *Runner) ToolCall(identity string) func() {
 	id, ok := strings.CutPrefix(identity, "chat/")
+	if !ok {
+		return func() {}
+	}
+	return r.busy(id)
+}
+
+// busy counts the conversation as active until the returned func is
+// called: during an ARTEX tool call, and while a tool call waits for an
+// operator's approval, which produces no output.
+func (r *Runner) busy(id string) func() {
 	w := r.wrapup
-	if !ok || w == nil {
+	if w == nil {
 		return func() {}
 	}
 	w.callsMu.Lock()
@@ -153,7 +163,7 @@ func (r *Runner) forgetActivity(id string) {
 }
 
 // quietSince is when the conversation last made an ARTEX call or wrote
-// output, no earlier than from, and false while a call is in flight.
+// output, no earlier than from, and false while it is busy.
 func (r *Runner) quietSince(id string, from time.Time) (time.Time, bool) {
 	w := r.wrapup
 	r.mu.Lock()

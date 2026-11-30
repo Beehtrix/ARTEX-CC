@@ -386,6 +386,17 @@ func (r *Runner) Running(id string) bool {
 	return ok && !rc.exited.Load()
 }
 
+// processDone is closed when the conversation's running process ends, and
+// nil when none runs.
+func (r *Runner) processDone(id string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rc := r.processes[id]; rc != nil {
+		return rc.done
+	}
+	return nil
+}
+
 func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
