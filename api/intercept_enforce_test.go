@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 type hookHarness struct {
@@ -64,6 +66,12 @@ func (h *hookHarness) call(t *testing.T, id, tool string) hookDecision {
 	return d
 }
 
+func (h *hookHarness) rc(id string) *runningConv {
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	return h.r.processes[id]
+}
+
 func TestApprovalWaitHoldsOffTheGraceStop(t *testing.T) {
 	h := newHookHarness(t, WithApprovalTimeout(time.Hour))
 	rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}
@@ -113,5 +121,40 @@ func TestApprovalWaitHoldsOffTheGraceStop(t *testing.T) {
 	}
 	if _, quiet := h.r.quietSince(id, time.Time{}); !quiet {
 		t.Error("still busy after the approval wait ended")
+	}
+}
+
+func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
+	h := newHookHarness(t, WithToolList([]tools.Tool{{Name: "start_intent"}, {Name: "graph_overview", ReadOnly: true}}))
+	id := h.startBusy(t)
+
+	for tool, want := range map[string]string{
+		"mcp__artex__start_intent":   gateBeforeUsage,
+		"mcp__artex__list_sessions":  gateBeforeUsage,
+		"mcp__artex__graph_overview": "",
+		"mcp__other__start_intent":   "",
+		"Write":                      "",
+	} {
+		d := h.call(t, id, tool)
+		if got := map[bool]string{true: d.Reason}[d.Decision == "deny"]; got != want {
+			t.Errorf("%s before the first reading = %+v, want reason %q", tool, d, want)
+		}
+	}
+
+	rc := h.rc(id)
+	rc.toolResulted.Store(true)
+	rc.readUsage.Store(true)
+	if d := h.call(t, id, "mcp__artex__start_intent"); d.Decision != "allow" {
+		t.Errorf("after the reading = %+v", d)
+	}
+
+	h.r.wrapup.mu.Lock()
+	h.r.wrapup.holding[id] = true
+	h.r.wrapup.mu.Unlock()
+	if d := h.call(t, id, "mcp__artex__start_intent"); d.Reason != gateHeld {
+		t.Errorf("while holding = %+v", d)
+	}
+	if d := h.call(t, id, "mcp__artex__graph_overview"); d.Decision != "allow" {
+		t.Errorf("read-only tool while holding = %+v", d)
 	}
 }

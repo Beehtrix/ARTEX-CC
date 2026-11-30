@@ -671,7 +671,7 @@ func TestRunnerHoldsAMessageSentOverThreshold(t *testing.T) {
 	}
 }
 
-func TestShellGate(t *testing.T) {
+func TestUsageGate(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)
 	h.r.mu.Lock()
@@ -679,12 +679,12 @@ func TestShellGate(t *testing.T) {
 	h.r.mu.Unlock()
 	ctx := context.Background()
 
-	if msg := h.r.shellGate(ctx, id); msg != shellBeforeUsage {
+	if msg := h.r.usageGate(ctx, id); msg != gateBeforeUsage {
 		t.Errorf("before any tool result = %q", msg)
 	}
 	rc.toolResulted.Store(true)
 	start := time.Now()
-	if msg := h.r.shellGate(ctx, id); msg != "" || time.Since(start) < usageGrace {
+	if msg := h.r.usageGate(ctx, id); msg != "" || time.Since(start) < usageGrace {
 		t.Errorf("without a reading after the grace = %q after %s", msg, time.Since(start))
 	}
 	if !rc.readUsage.Load() {
@@ -693,10 +693,10 @@ func TestShellGate(t *testing.T) {
 	h.r.wrapup.mu.Lock()
 	h.r.wrapup.holding[id] = true
 	h.r.wrapup.mu.Unlock()
-	if msg := h.r.shellGate(ctx, id); msg != shellHeld {
+	if msg := h.r.usageGate(ctx, id); msg != gateHeld {
 		t.Errorf("while holding = %q", msg)
 	}
-	if msg := h.r.shellGate(ctx, "unknown"); msg != "" {
+	if msg := h.r.usageGate(ctx, "unknown"); msg != "" {
 		t.Errorf("unknown conversation = %q", msg)
 	}
 }

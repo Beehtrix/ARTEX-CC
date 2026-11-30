@@ -206,9 +206,10 @@ func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Re
 
 // RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
 // {"conversation", "tool_name", "tool_input"} with the runner token returns
-// {"decision": "allow"|"deny", "reason"}. A Bash call must pass the usage
-// gate and name only in-scope targets; then the intercept rules apply, and
-// a call they mark ask waits for the operator's decision.
+// {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX tool call
+// that is not read-only, must pass the usage gate, and a Bash call must name
+// only in-scope targets; then the intercept rules apply, and a call they
+// mark ask waits for the operator's decision.
 func (a *API) RunnerHookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runner, ok := a.runner.(*Runner)
@@ -242,10 +243,12 @@ func (a *API) RunnerHookHandler() http.Handler {
 
 func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall) (hookDecision, error) {
 	var risk *RiskReport
-	if call.ToolName == "Bash" {
-		if msg := runner.shellGate(ctx, call.Conversation); msg != "" {
+	if call.ToolName == "Bash" || a.changesState(call.ToolName) {
+		if msg := runner.usageGate(ctx, call.Conversation); msg != "" {
 			return deny(msg), nil
 		}
+	}
+	if call.ToolName == "Bash" {
 		cmd := call.command()
 		var denied []string
 		for _, t := range CommandTargets(cmd) {
@@ -279,6 +282,21 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 		return a.awaitApproval(ctx, call, rule, risk, runner.processDone(call.Conversation))
 	}
 	return hookDecision{Decision: "allow"}, nil
+}
+
+// changesState reports whether tool is an ARTEX tool the catalog does not
+// mark read-only. One missing from the catalog counts as changing state.
+func (a *API) changesState(tool string) bool {
+	name, ok := strings.CutPrefix(tool, "mcp__"+builtinMCPName+"__")
+	if !ok {
+		return false
+	}
+	for _, t := range a.toolList {
+		if t.Name == name {
+			return !t.ReadOnly
+		}
+	}
+	return true
 }
 
 // awaitApproval queues the call for the operator, shows it in the
