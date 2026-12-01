@@ -47,6 +47,11 @@ jobs:
             have=$(sed -nE 's/^ *version "([^"]+)".*/\1/p' "$(brew --repo sresarehumantoo/tap)/Casks/artex-cc.rb")
             echo "tap has $have${want:+, want $want}"
             if [ -z "$want" ] || [ "$have" = "$want" ]; then exit 0; fi
+            newest=$(printf '%s\n%s\n' "$want" "$have" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+            if [ "$newest" = "$have" ]; then
+              echo "::notice::a newer release ($have) already replaced $want in the tap; testing that"
+              exit 0
+            fi
             sleep 15
             brew update --quiet
           done
