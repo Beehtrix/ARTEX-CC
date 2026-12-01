@@ -206,9 +206,10 @@ func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Re
 
 // RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
 // {"conversation", "tool_name", "tool_input"} with the runner token returns
-// {"decision": "allow"|"deny", "reason"}. A Bash call must pass the usage
-// gate and name only in-scope targets; then the intercept rules apply, and
-// a call they mark ask waits for the operator's decision.
+// {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX tool call
+// that is not read-only, must pass the usage gate, and a Bash call must name
+// only in-scope targets; then the intercept rules apply, and a call they
+// mark ask waits for the operator's decision.
 func (a *API) RunnerHookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runner, ok := a.runner.(*Runner)
@@ -242,10 +243,12 @@ func (a *API) RunnerHookHandler() http.Handler {
 
 func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall) (hookDecision, error) {
 	var risk *RiskReport
-	if call.ToolName == "Bash" {
-		if msg := runner.shellGate(ctx, call.Conversation); msg != "" {
+	if call.ToolName == "Bash" || a.changesState(call.ToolName) {
+		if msg := runner.usageGate(ctx, call.Conversation); msg != "" {
 			return deny(msg), nil
 		}
+	}
+	if call.ToolName == "Bash" {
 		cmd := call.command()
 		var denied []string
 		for _, t := range CommandTargets(cmd) {
@@ -275,14 +278,31 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	case "deny":
 		return deny("Denied by the operator's intercept rule " + ruleLabel(rule) + "."), nil
 	case "ask":
-		return a.awaitApproval(ctx, call, rule, risk)
+		defer runner.busy(call.Conversation)()
+		return a.awaitApproval(ctx, call, rule, risk, runner.processDone(call.Conversation))
 	}
 	return hookDecision{Decision: "allow"}, nil
 }
 
+// changesState reports whether tool is an ARTEX tool the catalog does not
+// mark read-only. One missing from the catalog counts as changing state.
+func (a *API) changesState(tool string) bool {
+	name, ok := strings.CutPrefix(tool, "mcp__"+builtinMCPName+"__")
+	if !ok {
+		return false
+	}
+	for _, t := range a.toolList {
+		if t.Name == name {
+			return !t.ReadOnly
+		}
+	}
+	return true
+}
+
 // awaitApproval queues the call for the operator, shows it in the
-// conversation, and waits for the decision or the approval timeout.
-func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptRule, risk *RiskReport) (hookDecision, error) {
+// conversation, and waits for the decision, the approval timeout, or the
+// end of the conversation's process, which a hold or a stop brings about.
+func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptRule, risk *RiskReport, stopped <-chan struct{}) (hookDecision, error) {
 	ap := Approval{
 		ID:             newInterceptID("a"),
 		ConversationID: call.Conversation,
@@ -329,15 +349,18 @@ func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptR
 		}
 		return deny("The operator denied this " + call.ToolName + " call."), nil
 	case <-t.C:
-		a.expireApproval(ap.ID)
+		a.expireApproval(ap.ID, "timeout")
 		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. Ask the operator before trying it again.", timeout, call.ToolName)), nil
+	case <-stopped:
+		a.expireApproval(ap.ID, "stopped")
+		return deny("The conversation was stopped while this " + call.ToolName + " call waited for approval."), nil
 	case <-ctx.Done():
-		a.expireApproval(ap.ID)
+		a.expireApproval(ap.ID, "timeout")
 		return deny("The approval request was abandoned."), nil
 	}
 }
 
-func (a *API) expireApproval(id string) {
+func (a *API) expireApproval(id, by string) {
 	interceptMu.Lock()
 	defer interceptMu.Unlock()
 	list, err := a.loadApprovals()
@@ -347,7 +370,7 @@ func (a *API) expireApproval(id string) {
 	for i := range list {
 		if list[i].ID == id && list[i].Status == "pending" {
 			list[i].Status = "expired"
-			list[i].DecidedBy = "timeout"
+			list[i].DecidedBy = by
 			list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
 			if err := a.files.WriteJSON(approvalsPath, list); err != nil {
 				slog.Warn("expiring an approval", "id", id, "err", err)
