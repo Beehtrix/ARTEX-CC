@@ -583,7 +583,6 @@ func cmdServe(args []string) {
 		r := api.ShellRisk(cmd)
 		return r.Score, r.Level, r.Reasons
 	})
-	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, execCfg, riskScorer)
 
 	// Read ARTEX_NOISE_PROFILE at startup, so an unknown name is reported now
 	// rather than on the first request to a target.
@@ -613,9 +612,20 @@ func cmdServe(args []string) {
 		if proxyAuth {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
+		absData, err := filepath.Abs(*dataDir)
+		if err == nil {
+			execCfg.Env, err = tools.ProxyEnv(absData, t.ProxyAddr(), t.CACertPath())
+		}
+		if err != nil {
+			slog.Error("routing executors through the recording proxy failed", "err", err)
+			os.Exit(1)
+		}
 		go runProxy(t.Start, &proxyFailed, cancel)
-		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
+	}
+	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, execCfg, riskScorer)
+	if t != nil {
+		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 	}
 
 	// srv is assigned below; plugin handlers only read it once serving starts.
@@ -692,11 +702,9 @@ func cmdServe(args []string) {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)
 		}
-		if t != nil {
-			if err := runner.SetProxy(t.ProxyAddr(), t.CACertPath()); err != nil {
-				slog.Error("routing the chat shell through the recording proxy failed", "err", err)
-				os.Exit(1)
-			}
+		if err := runner.SetProxy(execCfg.Env); err != nil {
+			slog.Error("routing the chat shell through the recording proxy failed", "err", err)
+			os.Exit(1)
 		}
 		apiOpts = append(apiOpts, api.WithRunner(runner))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))

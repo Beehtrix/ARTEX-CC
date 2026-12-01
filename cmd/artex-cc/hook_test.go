@@ -62,11 +62,7 @@ func TestPreToolUseHook(t *testing.T) {
 	}
 }
 
-func TestShellEnv(t *testing.T) {
-	in := []string{"PATH=/usr/bin", "ARTEX_PG=postgres://u:p@db/x", "ANTHROPIC_API_KEY=s", "CLAUDE_CODE_OAUTH_TOKEN=o", "MY_SECRET=x", "HOME=/root", "LANG=C", "NMAP_PRIVILEGED=1", "LC_FOO=x"}
-	if got := shellEnv(in); !slices.Equal(got, []string{"PATH=/usr/bin", "LANG=C", "NMAP_PRIVILEGED=1"}) {
-		t.Errorf("shellEnv = %v", got)
-	}
+func TestReadEnvFile(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "env")
 	if err := os.WriteFile(f, []byte("HTTP_PROXY=http://127.0.0.1:8788\n\nNO_PROXY=localhost\n"), 0o600); err != nil {
 		t.Fatal(err)

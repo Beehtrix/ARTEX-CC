@@ -1,0 +1,97 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestExecEnv(t *testing.T) {
+	in := []string{"PATH=/usr/bin", "ARTEX_PG=postgres://u:p@db/x", "ANTHROPIC_API_KEY=s", "CLAUDE_CODE_OAUTH_TOKEN=o", "MY_SECRET=x", "HOME=/root", "LANG=C", "NMAP_PRIVILEGED=1", "LC_FOO=x"}
+	want := []string{"PATH=/usr/bin", "LANG=C", "NMAP_PRIVILEGED=1", "HTTP_PROXY=http://127.0.0.1:8788", "PYTHONDONTWRITEBYTECODE=1", "PYTHONSAFEPATH=1"}
+	if got := ExecEnv(in, []string{"HTTP_PROXY=http://127.0.0.1:8788"}); !slices.Equal(got, want) {
+		t.Errorf("ExecEnv = %v", got)
+	}
+}
+
+func TestProxyEnv(t *testing.T) {
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := ProxyEnv(dir, "http://127.0.0.1:8788", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"HTTPS_PROXY=http://127.0.0.1:8788", "NO_PROXY=localhost,127.0.0.1,::1", "SSL_CERT_FILE=" + filepath.Join(dir, proxyCABundle), "NODE_EXTRA_CA_CERTS=" + filepath.Join(dir, proxyCAFile)} {
+		if !slices.Contains(env, want) {
+			t.Errorf("proxy env lacks %q: %v", want, env)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, proxyCABundle)); !strings.HasPrefix(string(b), "-----BEGIN CERTIFICATE-----\nproxy") {
+		t.Errorf("bundle does not start with the proxy CA")
+	}
+	if _, err := ProxyEnv(dir, "http://127.0.0.1:8788", filepath.Join(dir, "missing.pem")); err == nil {
+		t.Error("a missing CA was accepted")
+	}
+}
+
+func TestCaptureCommandOutputEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	secrets := map[string]string{
+		"ARTEX_PG":             "postgres://artex:hunter2@db/ccartex",
+		"ARTEX_CREDENTIAL_KEY": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"ARTEX_PROXY_AUTH":     "artex:s3cret",
+		"ARTEX_MCP_TOKEN":      "mcp-token-value",
+	}
+	for k, v := range secrets {
+		t.Setenv(k, v)
+	}
+	t.Setenv("HOME", "/home/operator")
+	es := newEvidenceStore(t)
+	ms := &evidenceMockStore{findingExists: true, inScope: true}
+	reg := NewRegistry()
+	proxy := []string{"HTTPS_PROXY=http://127.0.0.1:8788", "CURL_CA_BUNDLE=/data/runner-proxy-ca-bundle.pem"}
+	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{Env: proxy}, nil)
+
+	tool, _ := reg.Lookup("capture_command_output")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"finding_id": 1, "command": "env"}`))
+	if err != nil || r.IsError {
+		t.Fatalf("run: %v %s", err, r.Content)
+	}
+	var res struct {
+		EvidenceID string `json:"evidence_id"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &res); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := es.Read(context.Background(), res.EvidenceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for k, v := range secrets {
+		if strings.Contains(out, k) || strings.Contains(out, v) {
+			t.Errorf("the command saw %s", k)
+		}
+	}
+	for _, want := range append(proxy, "PYTHONSAFEPATH=1", "HOME=/home/operator") {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("the command lacks %q:\n%s", want, out)
+		}
+	}
+}

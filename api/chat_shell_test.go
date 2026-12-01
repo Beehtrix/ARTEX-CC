@@ -751,25 +751,15 @@ func TestRunnerShellProxy(t *testing.T) {
 	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	ca := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.SetProxy("http://127.0.0.1:8788", ca); err != nil {
+	if err := r.SetProxy([]string{"HTTPS_PROXY=http://127.0.0.1:8788", "SSL_CERT_FILE=/data/bundle.pem"}); err != nil {
 		t.Fatal(err)
 	}
 	script, _ := os.ReadFile(r.shellScript)
 	if !strings.Contains(string(script), "exec-shell --env") || strings.Contains(string(script), "--drop") {
 		t.Errorf("script without the drop = %s", script)
 	}
-	envFile, _ := os.ReadFile(r.shellEnvPath)
-	for _, want := range []string{"HTTPS_PROXY=http://127.0.0.1:8788", "NO_PROXY=localhost,127.0.0.1,::1", "SSL_CERT_FILE=" + filepath.Join(dir, proxyCABundle), "NODE_EXTRA_CA_CERTS=" + filepath.Join(dir, proxyCAFile)} {
-		if !strings.Contains(string(envFile), want+"\n") {
-			t.Errorf("shell env lacks %q:\n%s", want, envFile)
-		}
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, proxyCABundle)); !strings.HasPrefix(string(b), "-----BEGIN CERTIFICATE-----\nproxy") {
-		t.Errorf("bundle does not start with the proxy CA")
+	if envFile, _ := os.ReadFile(r.shellEnvPath); string(envFile) != "HTTPS_PROXY=http://127.0.0.1:8788\nSSL_CERT_FILE=/data/bundle.pem\n" {
+		t.Errorf("shell env = %q", envFile)
 	}
 
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))

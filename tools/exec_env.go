@@ -1,0 +1,88 @@
+package tools
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// execEnvNames are the server variables an executor's command keeps: a chat
+// agent's shell command or capture_command_output's. It is an allowlist: a
+// credential under any name not listed here, such as one an operator or an
+// image adds, never reaches the command. The caller sets HOME, and the proxy
+// and CA variables come from ProxyEnv.
+var execEnvNames = map[string]bool{
+	"PATH": true, "LANG": true, "LANGUAGE": true, "TERM": true, "TZ": true, "TMPDIR": true, "SHELL": true,
+	"LC_ALL": true, "LC_CTYPE": true, "LC_NUMERIC": true, "LC_TIME": true, "LC_COLLATE": true, "LC_MONETARY": true,
+	"LC_MESSAGES": true, "LC_PAPER": true, "LC_NAME": true, "LC_ADDRESS": true, "LC_TELEPHONE": true,
+	"LC_MEASUREMENT": true, "LC_IDENTIFICATION": true,
+	"PAGER": true, "GIT_PAGER": true, "NMAP_PRIVILEGED": true,
+	"CLAUDECODE": true, "CLAUDE_CODE_ENTRYPOINT": true,
+}
+
+// pythonSafeEnv is added to every executor command unconditionally.
+// PYTHONDONTWRITEBYTECODE stops the interpreter from writing .pyc files,
+// reducing the surface for bytecode-shadowing attacks where a trojaned .pyc
+// in __pycache__/ is accepted because its header carries the clean .py's
+// hash. PYTHONSAFEPATH (3.11+) removes the current directory and the script
+// directory from sys.path at startup, preventing the simplest form of the
+// attack where stdlib names in an extracted archive shadow real modules.
+var pythonSafeEnv = []string{
+	"PYTHONDONTWRITEBYTECODE=1",
+	"PYTHONSAFEPATH=1",
+}
+
+// ExecEnv is the environment an executor's command runs with, but for
+// HOME: the allowlisted variables of environ, then extra and the Python
+// hardening variables.
+func ExecEnv(environ, extra []string) []string {
+	out := make([]string, 0, len(environ)+len(extra)+len(pythonSafeEnv))
+	for _, kv := range environ {
+		if name, _, ok := strings.Cut(kv, "="); ok && execEnvNames[name] {
+			out = append(out, kv)
+		}
+	}
+	out = append(out, extra...)
+	return append(out, pythonSafeEnv...)
+}
+
+const (
+	proxyCAFile   = "runner-proxy-ca.pem"
+	proxyCABundle = "runner-proxy-ca-bundle.pem"
+)
+
+// ProxyEnv routes executors' commands through the recording proxy at
+// proxyURL. It writes the proxy's CA, caCert, to dir, along with a bundle
+// of it and the system's CAs so HTTPS through the proxy verifies, both
+// readable by executors, and returns the proxy and CA variables.
+func ProxyEnv(dir, proxyURL, caCert string) ([]string, error) {
+	ca, err := os.ReadFile(caCert) //nolint:gosec // the recording proxy's own CA certificate
+	if err != nil {
+		return nil, fmt.Errorf("read the proxy CA: %w", err)
+	}
+	caPath := filepath.Join(dir, proxyCAFile)
+	if err := os.WriteFile(caPath, ca, 0o644); err != nil { //nolint:gosec // a CA certificate is public; executors must read it
+		return nil, err
+	}
+	bundle := append([]byte(nil), ca...)
+	for _, sys := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
+		if b, err := os.ReadFile(sys); err == nil { //nolint:gosec // fixed system paths
+			bundle = append(append(bundle, '\n'), b...)
+			break
+		}
+	}
+	bundlePath := filepath.Join(dir, proxyCABundle)
+	if err := os.WriteFile(bundlePath, bundle, 0o644); err != nil { //nolint:gosec // public certificates
+		return nil, err
+	}
+	var env []string
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		env = append(env, name+"="+proxyURL)
+	}
+	env = append(env, "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1", "NODE_USE_ENV_PROXY=1")
+	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
+		env = append(env, name+"="+bundlePath)
+	}
+	return append(env, "NODE_EXTRA_CA_CERTS="+caPath), nil
+}
