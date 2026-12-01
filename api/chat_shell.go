@@ -674,6 +674,10 @@ func configFileTargets(cmd string) []string {
 				continue
 			}
 			seen[path] = true
+			fi, err := os.Lstat(path)
+			if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConfigFileSize {
+				continue
+			}
 			data, err := readFile(path)
 			if err != nil || len(data) > maxConfigFileSize {
 				continue
