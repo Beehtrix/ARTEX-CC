@@ -124,6 +124,16 @@ Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTE
 
 The recording proxy listens on `localhost:8788` (or the `ARTEX_PROXY_PORT` you chose). Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`. To choose your own, start with `ARTEX_PROXY_AUTH=user:password docker compose up -d` (see [Docker overrides](/docs/configuration/#docker-overrides)). Tools inside the container use `http://127.0.0.1:8788` without credentials.
 
+To test a lab running on the Docker host itself, agents in the container can reach it as `host.docker.internal`, which the compose file maps to the host on Linux too. Add that name (or the host's address) to the engagement scope first, or tools refuse it like any other out-of-scope target.
+
+On an SELinux host (Fedora, RHEL), the container cannot read the bind-mounted `~/.claude` until it is relabeled. Add the overlay that does it:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
+```
+
+It uses the shared `:z` label rather than the private `:Z`, because `:Z` would make your real `~/.claude` readable only by this container and lock out Claude Code on the host. See [Troubleshooting](/docs/troubleshooting/#permission-denied-on-rootclaude-under-selinux).
+
 To intercept HTTPS from the host, trust the proxy CA the container generated, after copying it out of the volume:
 
 ```sh

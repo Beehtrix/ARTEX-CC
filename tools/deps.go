@@ -302,6 +302,8 @@ type Overview struct {
 
 	UnrestoredTargetChanges []map[string]any `json:"unrestored_target_changes,omitempty"`
 	UnownedTargetChanges    *UnownedWarning  `json:"unowned_target_changes,omitempty"`
+
+	DataNote string `json:"data_note,omitempty"`
 }
 
 // Node is a vertex in the exploration graph (goal, hint, intent, fact, or finding).

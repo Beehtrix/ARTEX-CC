@@ -403,6 +403,9 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 	if !strings.Contains(result.Content, `"findings_total"`) {
 		t.Fatalf("expected content to contain findings_total, got: %s", result.Content)
 	}
+	if !strings.Contains(result.Content, `"data_note":"`+overviewDataNote+`"`) {
+		t.Fatalf("expected content to carry the data note, got: %s", result.Content)
+	}
 }
 
 func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*WrapupRows, error) {
