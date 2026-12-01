@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
@@ -26,21 +28,33 @@ const (
 	ShellOff  = "off"
 )
 
-// DefaultExecID is the uid and gid Bash commands run as when the runner can
-// drop privileges. It is a number, not an account: the kernel accepts any.
+// DefaultExecID is where the uids and gids Bash commands run as start when
+// the runner can drop privileges. They are numbers, not accounts: the kernel
+// accepts any.
 const DefaultExecID = 10001
+
+// execIDRange is how many ids, counting from the base, conversations'
+// executor ids are taken from. The default range, 10001 to 60000, stays
+// below nobody (65534).
+const execIDRange = 50000
 
 // ShellConfig is how the runner gives conversations a Bash tool.
 type ShellConfig struct {
 	Enabled bool
-	// Drop runs every Bash command, and the scope hook, as UID and GID
+	// Drop runs every Bash command, and the scope hook, as a uid and gid of
+	// the conversation's own, taken from the range starting at UID and GID,
 	// instead of the server's user, so a command cannot read the data
-	// directory's secrets or the claude login.
+	// directory's secrets, the claude login or another conversation's
+	// workspace.
 	Drop     bool
 	UID, GID int
+	// Accounts adds an /etc/passwd and /etc/group entry for each executor
+	// id, so tools that look up the current user, such as ssh, work.
+	Accounts bool
 }
 
-// ResolveShell reads ARTEX_CHAT_SHELL, ARTEX_EXEC_UID and ARTEX_EXEC_GID.
+// ResolveShell reads ARTEX_CHAT_SHELL, ARTEX_EXEC_UID, ARTEX_EXEC_GID and
+// ARTEX_EXEC_ACCOUNTS.
 // auto, the default, turns the shell on only where the server runs as root
 // on Linux, since only there can each command drop to the executor
 // identity. on turns it on anyway, without the drop when not root, and
@@ -56,10 +70,17 @@ func ResolveShell(getenv func(string) string, euid int) (ShellConfig, string, er
 			continue
 		}
 		n, err := strconv.Atoi(s)
-		if err != nil || n <= 0 || n > 1<<31-1 {
-			return ShellConfig{}, "", fmt.Errorf("%s=%q is not an unprivileged id (a number above 0)", v.name, s)
+		if err != nil || n <= 0 || n > 1<<31-1-execIDRange {
+			return ShellConfig{}, "", fmt.Errorf("%s=%q is not an unprivileged id (a number above 0) that leaves room for %d more", v.name, s, execIDRange)
 		}
 		*v.dst = n
+	}
+	switch v := strings.ToLower(strings.TrimSpace(getenv("ARTEX_EXEC_ACCOUNTS"))); v {
+	case "", "0", "false":
+	case "1", "true":
+		cfg.Accounts = true
+	default:
+		return ShellConfig{}, "", fmt.Errorf("ARTEX_EXEC_ACCOUNTS=%q must be 1 or 0", v)
 	}
 	canDrop := runtime.GOOS == "linux" && euid == 0
 	switch mode := strings.ToLower(strings.TrimSpace(getenv("ARTEX_CHAT_SHELL"))); mode {
@@ -80,6 +101,7 @@ func ResolveShell(getenv func(string) string, euid int) (ShellConfig, string, er
 const (
 	scopeTokenFile  = "runner-scope-token"
 	shellScriptFile = "shell-prefix.sh"
+	execIDsFile     = "exec-ids.json"
 	shellEnvFile    = "shell-env"
 	proxyCAFile     = "runner-proxy-ca.pem"
 	proxyCABundle   = "runner-proxy-ca-bundle.pem"
@@ -89,8 +111,9 @@ const (
 
 // SetShell turns on the Bash tool for the runner's conversations. It writes
 // the scope hook's token, which only answers scope questions and so may be
-// readable by the executor, and with Drop the wrapper Claude Code runs every
-// Bash command and hook through.
+// readable by every executor. Without Drop it writes the wrapper Claude Code
+// runs every Bash command and hook through; with Drop each conversation gets
+// its own when its workspace is set up.
 func (r *Runner) SetShell(cfg ShellConfig) error {
 	if !cfg.Enabled {
 		r.shell = ShellConfig{}
@@ -99,35 +122,39 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 	if r.hookURL == "" {
 		return errors.New("the chat shell needs the runner hook: call SetHooks first")
 	}
+	dir := filepath.Join(r.dataDir, "chat-mcp")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	r.shellEnvPath = filepath.Join(dir, shellEnvFile)
+	r.shellScript = filepath.Join(dir, shellScriptFile)
 	if cfg.Drop {
-		if err := r.prepareDrop(cfg, r.scopeTokenPath); err != nil {
+		if err := r.prepareDrop(r.scopeTokenPath); err != nil {
 			return err
 		}
-	}
-	if err := r.writeShellScript(cfg); err != nil {
+	} else if err := r.writeShellScript(r.shellScript, ""); err != nil {
 		return err
 	}
 	r.shell = cfg
 	return nil
 }
 
-// writeShellScript writes the wrapper Claude Code runs every Bash command
-// and hook through: artex-cc exec-shell, which keeps only an allowlisted
-// environment, adds the runner's shell env file, and drops privileges when
-// cfg.Drop.
-func (r *Runner) writeShellScript(cfg ShellConfig) error {
-	dir := filepath.Join(r.dataDir, "chat-mcp")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	drop := ""
-	if cfg.Drop {
-		drop = fmt.Sprintf("--drop %d %d ", cfg.UID, cfg.GID)
-	}
-	r.shellEnvPath = filepath.Join(dir, shellEnvFile)
+// writeShellScript writes a wrapper Claude Code runs every Bash command and
+// hook through: artex-cc exec-shell, which keeps only an allowlisted
+// environment, adds the runner's shell env file, and applies drop, its
+// --drop option or empty.
+func (r *Runner) writeShellScript(path, drop string) error {
 	script := fmt.Sprintf("#!/bin/sh\nexec %s exec-shell %s--env %s \"$1\"\n", shellQuote(r.shellExe), drop, shellQuote(r.shellEnvPath))
-	r.shellScript = filepath.Join(dir, shellScriptFile)
-	return os.WriteFile(r.shellScript, []byte(script), 0o700) //nolint:gosec // the server's user runs it as Claude Code's shell prefix
+	return os.WriteFile(path, []byte(script), 0o700) //nolint:gosec // the server's user runs it as Claude Code's shell prefix
+}
+
+// shellScriptPath is the wrapper conversation id's claude runs commands
+// through.
+func (r *Runner) shellScriptPath(id string) string {
+	if r.shell.Drop {
+		return filepath.Join(r.dataDir, "chat-mcp", id+".shell.sh")
+	}
+	return r.shellScript
 }
 
 // SetProxy routes the chat shell's traffic through the recording proxy at
@@ -193,11 +220,13 @@ func (r *Runner) SetHooks(url string) error {
 	return nil
 }
 
-func (r *Runner) prepareDrop(cfg ShellConfig, tokenPath string) error {
-	if err := os.Chown(tokenPath, 0, cfg.GID); err != nil {
+func (r *Runner) prepareDrop(tokenPath string) error {
+	if err := os.Chown(tokenPath, 0, 0); err != nil {
 		return err
 	}
-	if err := os.Chmod(tokenPath, 0o640); err != nil { //nolint:gosec // the token only answers scope questions
+	// Each conversation's executor has a gid of its own, so the token is
+	// world-readable.
+	if err := os.Chmod(tokenPath, 0o644); err != nil { //nolint:gosec // the token only answers scope questions
 		return err
 	}
 	// The executor needs to reach its own workspace below chat-workspaces,
@@ -222,11 +251,11 @@ func (r *Runner) shellArgs() []string {
 	return []string{"Bash"}
 }
 
-func (r *Runner) shellEnv() []string {
+func (r *Runner) shellEnv(id string) []string {
 	if !r.shell.Enabled {
 		return nil
 	}
-	return []string{"CLAUDE_CODE_SHELL_PREFIX=" + r.shellScript}
+	return []string{"CLAUDE_CODE_SHELL_PREFIX=" + r.shellScriptPath(id)}
 }
 
 // hookTimeout bounds a hook call, which waits for an approval when a rule
@@ -304,13 +333,190 @@ func (r *Runner) usageGate(ctx context.Context, id string) string {
 	return ""
 }
 
-// chownWorkspace hands a conversation's workspace to the executor, so its
-// Bash commands can work there.
-func (r *Runner) chownWorkspace(dir string) error {
+// chownWorkspace hands conversation id's workspace, dir, to the
+// conversation's own executor ids, so its Bash commands can work there and
+// no other conversation's can, and writes the wrapper that drops to them.
+// What an earlier executor id in the range owned there, such as the single
+// id every conversation shared before, moves to the new one.
+func (r *Runner) chownWorkspace(id, dir string) error {
 	if !r.shell.Drop {
 		return nil
 	}
-	return os.Chown(dir, r.shell.UID, r.shell.GID) //nolint:gosec // dir is the workspace of a UUID-validated conversation id
+	r.execMu.Lock()
+	defer r.execMu.Unlock()
+	off, err := r.execOffset(id)
+	if err != nil {
+		return err
+	}
+	uid, gid := r.shell.UID+off, r.shell.GID+off
+	info, err := os.Lstat(dir) //nolint:gosec // dir is the workspace of a UUID-validated conversation id
+	if err != nil {
+		return err
+	}
+	if owner, ok := fileOwner(info); ok && owner != uid && owner >= r.shell.UID && owner < r.shell.UID+execIDRange {
+		if err := migrateWorkspace(dir, owner, uid, gid); err != nil {
+			return fmt.Errorf("move workspace %s from executor uid %d to %d: %w", id, owner, uid, err)
+		}
+	}
+	if err := lchown(dir, uid, gid); err != nil {
+		return err
+	}
+	if r.shell.Accounts {
+		if err := addExecAccount(passwdFile, groupFile, uid, gid, dir); err != nil {
+			return fmt.Errorf("add the executor account: %w", err)
+		}
+	}
+	return r.writeShellScript(r.shellScriptPath(id), fmt.Sprintf("--drop %d %d ", uid, gid))
+}
+
+// execIDTable records each conversation's offset from the executor base
+// ids. Offsets are never reused, and 0, the id every conversation shared
+// before, is never given out, so a workspace not yet moved off it stays out
+// of every new conversation's reach.
+type execIDTable struct {
+	Next int            `json:"next"`
+	IDs  map[string]int `json:"ids"`
+}
+
+// execOffset is conversation id's offset, allocating the next one on first
+// use. The caller holds execMu.
+func (r *Runner) execOffset(id string) (int, error) {
+	if r.execIDs == nil {
+		t, err := r.loadExecIDs()
+		if err != nil {
+			return 0, err
+		}
+		r.execIDs = t
+	}
+	t := r.execIDs
+	if off, ok := t.IDs[id]; ok {
+		return off, nil
+	}
+	if t.Next >= execIDRange {
+		return 0, fmt.Errorf("all %d executor ids from ARTEX_EXEC_UID are taken", execIDRange-1)
+	}
+	t.IDs[id] = t.Next
+	t.Next++
+	data, err := json.Marshal(t)
+	if err != nil {
+		return 0, err
+	}
+	path := filepath.Join(r.dataDir, "chat-mcp", execIDsFile)
+	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil { //nolint:gosec // fixed name in the data dir
+		return 0, err
+	}
+	if err := os.Rename(path+".tmp", path); err != nil { //nolint:gosec // fixed name in the data dir
+		return 0, err
+	}
+	return t.IDs[id], nil
+}
+
+// loadExecIDs reads the table. A workspace it has no record of that an
+// executor id in the range already owns keeps that id, so a lost or
+// restored table neither hands a live workspace's id to a new conversation
+// nor moves the workspace.
+func (r *Runner) loadExecIDs() (*execIDTable, error) {
+	t := &execIDTable{}
+	b, err := os.ReadFile(filepath.Join(r.dataDir, "chat-mcp", execIDsFile)) //nolint:gosec // fixed name in the data dir
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(b, t); err != nil {
+			return nil, fmt.Errorf("read %s: %w", execIDsFile, err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, err
+	}
+	if t.IDs == nil {
+		t.IDs = map[string]int{}
+	}
+	t.Next = max(t.Next, 1)
+	used := map[int]bool{}
+	for _, off := range t.IDs {
+		used[off] = true
+		t.Next = max(t.Next, off+1)
+	}
+	entries, err := os.ReadDir(filepath.Join(r.dataDir, chatWorkspacesDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries {
+		if _, ok := t.IDs[e.Name()]; ok || !e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		owner, ok := fileOwner(info)
+		off := owner - r.shell.UID
+		if !ok || off < 1 || off >= execIDRange || used[off] {
+			continue
+		}
+		t.IDs[e.Name()], used[off] = off, true
+		t.Next = max(t.Next, off+1)
+	}
+	return t, nil
+}
+
+var lchown = os.Lchown
+
+// migrateWorkspace gives everything below dir that uid from owns to uid and
+// gid. It never follows a symlink, and leaves what anyone else owns, such as
+// a hard link to a file outside, alone.
+func migrateWorkspace(dir string, from, uid, gid int) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error { //nolint:gosec // dir is a conversation workspace
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if owner, ok := fileOwner(info); ok && owner == from {
+			return lchown(path, uid, gid)
+		}
+		return nil
+	})
+}
+
+var (
+	passwdFile = "/etc/passwd"
+	groupFile  = "/etc/group"
+)
+
+// addExecAccount adds a passwd entry for uid, with home as its home
+// directory, and a group entry for gid, unless either id has one.
+func addExecAccount(passwd, group string, uid, gid int, home string) error {
+	line := fmt.Sprintf("artex-exec-%d:x:%d:%d:ARTEX chat executor:%s:/sbin/nologin", uid, uid, gid, home)
+	if err := appendAccount(passwd, uid, line); err != nil {
+		return err
+	}
+	return appendAccount(group, gid, fmt.Sprintf("artex-exec-%d:x:%d:", gid, gid))
+}
+
+func appendAccount(path string, id int, line string) error {
+	b, err := os.ReadFile(path) //nolint:gosec // /etc/passwd or /etc/group
+	if err != nil {
+		return err
+	}
+	want := strconv.Itoa(id)
+	for l := range strings.SplitSeq(string(b), "\n") {
+		if f := strings.Split(l, ":"); len(f) > 2 && f[2] == want {
+			return nil
+		}
+	}
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		line = "\n" + line
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0) //nolint:gosec // /etc/passwd or /etc/group
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func shellQuote(s string) string {
