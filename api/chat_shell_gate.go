@@ -17,23 +17,31 @@ import (
 
 // Workspace is where a Bash command runs: relative paths resolve against
 // Cwd, and the gate reads scripts only below Root. The zero value resolves
-// against the server's own directory and reads no scripts.
+// against the server's own directory and reads no scripts. With Drop, the
+// gate opens files only as the conversation's executor, UID and GID, and
+// opens none when it has no executor ids.
 type Workspace struct {
-	Root string
-	Cwd  string
+	Root     string
+	Cwd      string
+	Drop     bool
+	UID, GID int
 }
 
 // commandWorkspace is conversation id's workspace, with cwd, the directory
 // the hook reports the command runs in, when it is inside it.
 func (r *Runner) commandWorkspace(id, cwd string) Workspace {
+	ws := Workspace{Drop: r.shell.Drop}
 	if u, err := uuid.Parse(id); err != nil || u.String() != id {
-		return Workspace{}
+		return ws
+	}
+	if ws.Drop {
+		ws.UID, ws.GID = r.execIDsOf(id)
 	}
 	root, err := filepath.EvalSymlinks(filepath.Join(r.dataDir, chatWorkspacesDir, id))
 	if err != nil {
-		return Workspace{}
+		return ws
 	}
-	ws := Workspace{Root: root, Cwd: root}
+	ws.Root, ws.Cwd = root, root
 	if cwd != "" {
 		if c, err := filepath.EvalSymlinks(cwd); err == nil && within(c, root) {
 			ws.Cwd = c
@@ -300,12 +308,25 @@ func hostWord(w string, add func(string)) {
 
 // readGateFile reads a regular file of at most maxConfigFileSize for the
 // gate, which runs as the server's user: never a device, FIFO or symlink,
-// and with root set, only a file below root, checked again on the opened
-// file so a path swapped after the check is not read.
-func readGateFile(path, root string) ([]byte, bool) {
-	if root != "" {
+// with ws.Drop only one the executor could open itself, by a path free of
+// symlinks, since a /proc/self link would let the server's thread past a
+// directory the executor cannot search, and with confine, only a file below
+// ws.Root, both checked again on the opened file so a path swapped after
+// the check is not read.
+func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
+	root := ""
+	if confine {
+		if ws.Root == "" {
+			return nil, false
+		}
+		root = ws.Root
+	}
+	if ws.Drop && (ws.UID <= 0 || ws.GID <= 0) {
+		return nil, false
+	}
+	if root != "" || ws.Drop {
 		real, err := filepath.EvalSymlinks(path)
-		if err != nil || !within(real, root) {
+		if err != nil || root != "" && !within(real, root) {
 			return nil, false
 		}
 		path = real
@@ -314,7 +335,12 @@ func readGateFile(path, root string) ([]byte, bool) {
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConfigFileSize {
 		return nil, false
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // checked above, and again on the open file
+	var f *os.File
+	if ws.Drop {
+		f, err = openAsExecutor(path, ws.UID, ws.GID)
+	} else {
+		f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // checked above, and again on the open file
+	}
 	if err != nil {
 		return nil, false
 	}
@@ -322,8 +348,9 @@ func readGateFile(path, root string) ([]byte, bool) {
 	if st, err := f.Stat(); err != nil || !os.SameFile(fi, st) {
 		return nil, false
 	}
-	if root != "" {
-		if p, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil && !within(p, root) {
+	if root != "" || ws.Drop {
+		p, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
+		if err == nil && root != "" && !within(p, root) || ws.Drop && (err != nil || p != path) {
 			return nil, false
 		}
 	}
@@ -398,7 +425,7 @@ func executedScripts(cmd string, ws Workspace) []gateScript {
 			continue
 		}
 		seen[path] = true
-		data, ok := readGateFile(path, ws.Root)
+		data, ok := readGateFile(path, ws, true)
 		if !ok || slices.Contains(data, 0) {
 			continue
 		}

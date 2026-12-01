@@ -411,6 +411,25 @@ func (r *Runner) execOffset(id string) (int, error) {
 	return t.IDs[id], nil
 }
 
+// execIDsOf is conversation id's executor uid and gid, or zeros when it has
+// none.
+func (r *Runner) execIDsOf(id string) (int, int) {
+	r.execMu.Lock()
+	defer r.execMu.Unlock()
+	if r.execIDs == nil {
+		t, err := r.loadExecIDs()
+		if err != nil {
+			return 0, 0
+		}
+		r.execIDs = t
+	}
+	off, ok := r.execIDs.IDs[id]
+	if !ok {
+		return 0, 0
+	}
+	return r.shell.UID + off, r.shell.GID + off
+}
+
 // loadExecIDs reads the table. A workspace it has no record of that an
 // executor id in the range already owns keeps that id, so a lost or
 // restored table neither hands a live workspace's id to a new conversation
@@ -669,8 +688,9 @@ var cfgFilePatterns = []cfgFilePattern{
 
 // configFileTargets reads config files referenced by cmd, a relative path
 // resolved against the workspace's Cwd, and extracts their network targets.
-// It is best-effort: a file that does not exist or cannot be read is
-// silently skipped.
+// It is best-effort: a file that does not exist or cannot be read, as the
+// conversation's executor when the runner drops privileges, is silently
+// skipped, so the deny reason never shows what the agent could not read.
 func configFileTargets(cmd string, ws Workspace) []string {
 	var targets []string
 	seen := map[string]bool{}
@@ -681,7 +701,7 @@ func configFileTargets(cmd string, ws Workspace) []string {
 				continue
 			}
 			seen[path] = true
-			data, ok := readGateFile(path, "")
+			data, ok := readGateFile(path, ws, false)
 			if !ok {
 				continue
 			}

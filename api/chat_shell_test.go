@@ -107,14 +107,127 @@ func TestCommandWorkspace(t *testing.T) {
 		id, cwd string
 		want    Workspace
 	}{
-		{id, "", Workspace{root, root}},
-		{id, filepath.Join(root, "sub"), Workspace{root, filepath.Join(root, "sub")}},
-		{id, t.TempDir(), Workspace{root, root}},
+		{id, "", Workspace{Root: root, Cwd: root}},
+		{id, filepath.Join(root, "sub"), Workspace{Root: root, Cwd: filepath.Join(root, "sub")}},
+		{id, t.TempDir(), Workspace{Root: root, Cwd: root}},
 		{"../../etc", "", Workspace{}},
 		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", "", Workspace{}},
 	} {
 		if got := r.commandWorkspace(c.id, c.cwd); got != c.want {
 			t.Errorf("%s %q: got %+v, want %+v", c.id, c.cwd, got, c.want)
+		}
+	}
+
+	r.shell = ShellConfig{Enabled: true, Drop: true, UID: 10001, GID: 20001}
+	r.execIDs = &execIDTable{Next: 4, IDs: map[string]int{id: 3}}
+	for _, c := range []struct {
+		id   string
+		want Workspace
+	}{
+		{id, Workspace{Root: root, Cwd: root, Drop: true, UID: 10004, GID: 20004}},
+		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", Workspace{Drop: true}},
+		{"../../etc", Workspace{Drop: true}},
+	} {
+		if got := r.commandWorkspace(c.id, ""); got != c.want {
+			t.Errorf("drop %s: got %+v, want %+v", c.id, got, c.want)
+		}
+	}
+}
+
+func TestReadGateFileWithoutExecutorIDs(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "ssh_config")
+	if err := os.WriteFile(cfg, []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readGateFile(cfg, Workspace{Root: dir, Cwd: dir, Drop: true}, false); ok {
+		t.Error("read a config file with Drop and no executor ids")
+	}
+	if got := CommandTargets("ssh -F "+cfg+" x", Workspace{Drop: true}); slices.Contains(got, "secret.example.com") {
+		t.Errorf("got %v, want no hosts from the config file", got)
+	}
+}
+
+// TestReadGateFileAsExecutor needs root on Linux, as in the Docker image,
+// since only root can take on another uid.
+func TestReadGateFileAsExecutor(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("needs root on Linux")
+	}
+	const uid, gid = 10007, 20007
+	top := t.TempDir()
+	for _, d := range []string{filepath.Dir(top), top} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name              string
+		dirMode, fileMode os.FileMode
+		dirOwner, fileUID int
+		fileGID           int
+		want              bool
+	}{
+		{"world-readable", 0o755, 0o644, 0, 0, 0, true},
+		{"root-only file", 0o755, 0o600, 0, 0, 0, false},
+		{"root's group", 0o755, 0o640, 0, 0, 0, false},
+		{"untraversable dir", 0o700, 0o644, 0, 0, 0, false},
+		{"executor's own file", 0o755, 0o600, 0, uid, gid, true},
+		{"executor's group", 0o755, 0o640, 0, 0, gid, true},
+		{"executor's own dir", 0o700, 0o644, uid, 0, 0, true},
+		{"owner without read", 0o755, 0o044, 0, uid, gid, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(top, strings.ReplaceAll(c.name, " ", "-"))
+			if err := os.Mkdir(dir, c.dirMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(dir, c.dirOwner, 0); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(dir, "ssh_config")
+			if err := os.WriteFile(cfg, []byte("Host x\n  HostName secret.example.com\n"), c.fileMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(cfg, c.fileUID, c.fileGID); err != nil {
+				t.Fatal(err)
+			}
+			ws := Workspace{Drop: true, UID: uid, GID: gid}
+			if _, ok := readGateFile(cfg, ws, false); ok != c.want {
+				t.Errorf("read: got %v, want %v", ok, c.want)
+			}
+			if got := slices.Contains(CommandTargets("ssh -F "+cfg+" x", ws), "secret.example.com"); got != c.want {
+				t.Errorf("host from the config file: got %v, want %v", got, c.want)
+			}
+		})
+	}
+	// The server's cwd link must not carry the executor past a directory it
+	// cannot search.
+	inner := filepath.Join(top, "closed", "inner")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(inner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inner, "ssh_config"), []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(inner)
+	if _, ok := readGateFile("/proc/self/cwd/ssh_config", Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+		t.Error("read a file below an unsearchable directory through /proc/self/cwd")
+	}
+	// The server's own reads keep root's credentials.
+	secret := filepath.Join(top, "root-only")
+	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if _, ok := readGateFile(secret, Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+			t.Fatal("the executor read a root-only file")
+		}
+		if _, err := os.ReadFile(secret); err != nil { //nolint:gosec // test file
+			t.Fatalf("the server lost its credentials: %v", err)
 		}
 	}
 }
