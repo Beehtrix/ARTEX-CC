@@ -353,7 +353,7 @@ func TestShutdown_NilTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &store.Store{DB: db}
-	shutdown(nil, s, time.Second)
+	shutdown(nil, s, nil, time.Second)
 }
 
 func TestOpenTraffic_AddressHeld(t *testing.T) {
@@ -404,7 +404,7 @@ func TestRunProxy_ShutdownIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shutdown(tr, &store.Store{DB: db}, time.Second)
+	shutdown(tr, &store.Store{DB: db}, nil, time.Second)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -750,7 +750,7 @@ func TestShutdown_WithStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shutdown(nil, s, 5*time.Second)
+	shutdown(nil, s, nil, 5*time.Second)
 }
 
 func TestSetupURL(t *testing.T) {

@@ -80,3 +80,34 @@ func TestWaitCancelRefundsToken(t *testing.T) {
 		t.Errorf("sent = %d, want 1", sent)
 	}
 }
+
+// An enrich/governed request cancelled mid-sleep gives its reserved token back
+// and frees its host slot, so later requests to the same host see no debt.
+func TestAcquireCancelRefundsToken(t *testing.T) {
+	t.Parallel()
+	g := New(Profile{Name: "test", RPS: 1, Burst: 1, MaxPerHost: 1, MaxGlobal: 1})
+	release, err := g.acquire(context.Background(), "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if _, err := g.acquire(ctx, "h"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if tok := tokens(g, "h"); tok < -0.01 {
+		t.Errorf("bucket at %.2f after cancelled acquire sleep, want no debt", tok)
+	}
+	g.mu.Lock()
+	sent := g.hosts["h"].sent
+	slotsUsed := len(g.hosts["h"].slots)
+	g.mu.Unlock()
+	if sent != 1 {
+		t.Errorf("sent = %d, want 1", sent)
+	}
+	if slotsUsed != 0 {
+		t.Errorf("host slots in use = %d, want 0", slotsUsed)
+	}
+}

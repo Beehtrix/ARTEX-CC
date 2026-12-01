@@ -65,14 +65,16 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `--allowed-host HOST` | Accept this Host (and Origin on web UI writes) from a same-host reverse proxy; repeatable or comma-separated (or `ARTEX_ALLOWED_HOSTS`). Forces `--auth` with `--web`, needs `ARTEX_MCP_TOKEN` without it, rejected with `--stdio`. `X-Forwarded-Host` is never trusted |
 | `--require-identity` | Refuse intent claims from callers without a verified `X-Artex-Identity` header (or `ARTEX_REQUIRE_IDENTITY`; HTTP only, rejected with `--stdio`) |
 | `--claude-bin PATH` | Path to the `claude` CLI the web UI runner launches (or `ARTEX_CLAUDE_BIN`, default `claude`) |
+| `--audit-dir DIR` | Directory for the audit streams `target.jsonl`, `agent.jsonl` and `anthropic.jsonl` (or `ARTEX_AUDIT_DIR`, default `<data>/audit`). Always on; files rotate at 100 MiB or a new UTC day |
 | `--plugin-dir DIR` | Plugin directory (or `ARTEX_PLUGIN_DIR`, default `~/.artex/plugins`) |
 | `--no-plugins` | Disable plugin loading |
 | `--timeout 30` | Graceful shutdown timeout in seconds |
 | `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on when allowed hosts are set; `false` sends the cookie in cleartext over plain HTTP |
+| `ARTEX_AUDIT_HEARTBEAT` | Env var: how often each audit stream gets an `artex.heartbeat` record (at least `1s`, default `60s`) |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
 | `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works. Read per process, so set it on every `serve` sharing the database (default `on`) |
 | `ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT` | Env vars: utilization fractions at which the web UI runner sets wrap-up `soft` (five-hour, default `0.85`), `hard` (default `0.95`) and weekly `soft` (default `0.95`) |
-| `ARTEX_WRAPUP_GRACE` | Env var: at `hard`, how long a web UI conversation in a turn may go without activity before it is stopped (at least `1s`, default `3m`) |
+| `ARTEX_WRAPUP_GRACE` | Env var: at `hard`, how long a web UI conversation in a turn may go without activity before it is stopped; a tool call waiting for an Intercept approval counts as activity (at least `1s`, default `3m`) |
 | `ARTEX_WRAPUP_RESUME` | Env var: resume `limited` web UI conversations after their usage window resets (default off) |
 | `ARTEX_WRAPUP_BUDGET_USD` | Env var: web UI runner spend budget for the engagement, `soft` at the soft share (default 85%) and `hard` at 100% (default `0`, off) |
 | `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | Env var: enforce agents' scope widening at once instead of holding it for approval on the web UI Scope tab, still marked auto-approved (`1`/`true`; overrides `init --agent-scope-auto-approve`). Reopens the prompt-injection scope risk on purpose; for unattended lab runs |
