@@ -19,6 +19,12 @@ func TestRedactDSN(t *testing.T) {
 		{"url password and sslpassword", "postgres://artex:s3cret@db/ccartex?sslpassword=k3y&password=s3cret#frag", "postgres://artex:***@db/ccartex?sslpassword=***&password=***#frag"},
 		{"kv sslpassword", "host=db sslkey=/k.pem sslpassword=k3y dbname=ccartex", "host=db sslkey=/k.pem sslpassword=*** dbname=ccartex"},
 		{"kv password and sslpassword", "host=db password=s3cret SSLPASSWORD = 'k 3y' dbname=ccartex", "host=db password=*** SSLPASSWORD = *** dbname=ccartex"},
+		{"kv unquoted escaped space", `host=db password=pa\ ss dbname=ccartex`, "host=db password=*** dbname=ccartex"},
+		{"kv unquoted escaped backslash", `password=pa\\ss host=db`, "password=*** host=db"},
+		{"kv unquoted trailing escape", `host=db password=pa\`, "host=db password=***"},
+		{"kv unterminated quote", `host=db password='pa ss dbname=ccartex`, "host=db password=***"},
+		{"kv unterminated quote trailing escape", `password='pa ss\`, "password=***"},
+		{"kv two escaped passwords", `password=one\ a sslpassword='two\'b' host=db`, "password=*** sslpassword=*** host=db"},
 		{"kv no password", "dbname=ccartex sslmode=disable", "dbname=ccartex sslmode=disable"},
 		{"empty", "", ""},
 	} {
