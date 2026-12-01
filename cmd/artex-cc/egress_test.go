@@ -13,19 +13,22 @@ func TestSetupExecEgressRefusesWhatItCannotConfine(t *testing.T) {
 	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
 	for _, tc := range []struct {
 		mode  string
+		pin   string
 		ec    tools.ExecConfig
 		proxy string
 		want  string
 	}{
-		{"", tools.ExecConfig{}, "", ""},
-		{"off", tools.ExecConfig{}, "", ""},
-		{"bogus", dropped, "127.0.0.1:8788", "must be off, proxy or scope"},
-		{"scope", tools.ExecConfig{}, "127.0.0.1:8788", "executor uids"},
-		{"proxy", dropped, "", "--proxy"},
+		{"", "", tools.ExecConfig{}, "", ""},
+		{"off", "bogus", tools.ExecConfig{}, "", ""},
+		{"bogus", "", dropped, "127.0.0.1:8788", "must be off, proxy or scope"},
+		{"scope", "bogus", dropped, "127.0.0.1:8788", "ARTEX_EXEC_EGRESS_PIN"},
+		{"scope", "", tools.ExecConfig{}, "127.0.0.1:8788", "executor uids"},
+		{"proxy", "", dropped, "", "--proxy"},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.mode+"/"+tc.pin, func(t *testing.T) {
 			t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
-			remove, err := setupExecEgress(context.Background(), tc.ec, tc.proxy, noScope)
+			t.Setenv("ARTEX_EXEC_EGRESS_PIN", tc.pin)
+			remove, err := setupExecEgress(context.Background(), tc.ec, tc.proxy, noScope, nil)
 			if remove != nil {
 				t.Fatal("expected no firewall")
 			}

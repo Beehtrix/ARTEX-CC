@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -151,7 +152,7 @@ func TestScopeEgress(t *testing.T) {
 		return nil, errors.New("no such host")
 	}
 	var got []string
-	for _, p := range ScopeEgress(context.Background(), rules, lookup) {
+	for _, p := range NewScopeEgress(true, nil).Allow(context.Background(), rules, lookup) {
 		got = append(got, p.String())
 	}
 	want := []string{"10.0.0.5/32", "10.0.20.0/24", "192.0.2.1/32", "192.0.2.9/32", "203.0.113.10/32", "203.0.113.20/32", "2001:db8::10/128"}
@@ -160,6 +161,191 @@ func TestScopeEgress(t *testing.T) {
 	}
 	if wantLooked := []string{"example.com", "lab.example.com", "gone.example"}; !slices.Equal(looked, wantLooked) {
 		t.Errorf("looked up %v, want %v", looked, wantLooked)
+	}
+}
+
+func TestResolveEgressPin(t *testing.T) {
+	for in, want := range map[string]bool{"": true, "on": true, " OFF ": false} {
+		got, err := ResolveEgressPin(func(string) string { return in })
+		if err != nil || got != want {
+			t.Errorf("%q: got %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := ResolveEgressPin(func(string) string { return "maybe" }); err == nil {
+		t.Error("an unknown value was accepted")
+	}
+}
+
+func TestPinDomains(t *testing.T) {
+	type step struct {
+		resolved map[string][]string
+		allow    []string
+		moved    []string
+	}
+	ipScope := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("2001:db8:a::/48")}
+	for _, tc := range []struct {
+		name  string
+		pin   bool
+		steps []step
+	}{
+		{"first resolution pins whatever it returns", true, []step{
+			{map[string][]string{"a.test": {"198.51.100.1", "10.0.0.9"}}, []string{"10.0.0.0/24", "10.0.0.9/32", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+		}},
+		{"unchanged", true, []step{
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+		}},
+		{"moved outside IP scope stays on the proxy and alerts once", true, []step{
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"203.0.113.66"}}, []string{"10.0.0.0/24", "2001:db8:a::/48"}, []string{"203.0.113.66"}},
+			{map[string][]string{"a.test": {"203.0.113.66", "198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+		}},
+		{"moved inside IP scope", true, []step{
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"10.0.0.20"}}, []string{"10.0.0.0/24", "10.0.0.20/32", "2001:db8:a::/48"}, nil},
+		}},
+		{"a failed lookup keeps the pin", true, []step{
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": nil}, []string{"10.0.0.0/24", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"203.0.113.66"}}, []string{"10.0.0.0/24", "2001:db8:a::/48"}, []string{"203.0.113.66"}},
+		}},
+		{"rule removed and added again pins afresh", true, []step{
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"203.0.113.66"}}, []string{"10.0.0.0/24", "2001:db8:a::/48"}, []string{"203.0.113.66"}},
+			{map[string][]string{}, []string{"10.0.0.0/24", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"203.0.113.66"}}, []string{"10.0.0.0/24", "203.0.113.66/32", "2001:db8:a::/48"}, nil},
+		}},
+		{"IPv6", true, []step{
+			{map[string][]string{"a.test": {"2001:db8:1::1"}}, []string{"10.0.0.0/24", "2001:db8:1::1/128", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"2001:db8:1::1", "2001:db8:66::1", "2001:db8:a::5"}}, []string{"10.0.0.0/24", "2001:db8:1::1/128", "2001:db8:a::/48", "2001:db8:a::5/128"}, []string{"2001:db8:66::1"}},
+		}},
+		{"pinning off allows the move but still alerts", false, []step{
+			{map[string][]string{"a.test": {"198.51.100.1"}}, []string{"10.0.0.0/24", "198.51.100.1/32", "2001:db8:a::/48"}, nil},
+			{map[string][]string{"a.test": {"203.0.113.66"}}, []string{"10.0.0.0/24", "203.0.113.66/32", "2001:db8:a::/48"}, []string{"203.0.113.66"}},
+			{map[string][]string{"a.test": {"203.0.113.66"}}, []string{"10.0.0.0/24", "203.0.113.66/32", "2001:db8:a::/48"}, nil},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pins map[string]domainPin
+			for i, st := range tc.steps {
+				var domains []domainResolution
+				for name, addrs := range st.resolved {
+					d := domainResolution{kind: "domain", value: name, name: name}
+					for _, a := range addrs {
+						d.addrs = append(d.addrs, netip.MustParseAddr(a))
+					}
+					domains = append(domains, d)
+				}
+				allow, next, moved := pinDomains(pins, ipScope, domains, tc.pin)
+				pins = next
+				var gotAllow, gotMoved []string
+				for _, p := range allow {
+					gotAllow = append(gotAllow, p.String())
+				}
+				for _, m := range moved {
+					gotMoved = append(gotMoved, m.Addr.String())
+					if m.Allowed == tc.pin || m.Name != "a.test" || len(m.Pinned) == 0 {
+						t.Errorf("step %d: move %+v", i, m)
+					}
+				}
+				if !slices.Equal(gotAllow, st.allow) {
+					t.Errorf("step %d: allow %v, want %v", i, gotAllow, st.allow)
+				}
+				if !slices.Equal(gotMoved, st.moved) {
+					t.Errorf("step %d: moved %v, want %v", i, gotMoved, st.moved)
+				}
+			}
+		})
+	}
+}
+
+type fakeAuditor struct {
+	streams []audit.Stream
+	events  []audit.Event
+}
+
+func (f *fakeAuditor) Emit(stream audit.Stream, ev audit.Event) error {
+	f.streams = append(f.streams, stream)
+	f.events = append(f.events, ev)
+	return nil
+}
+
+func TestScopeEgressAlertsOnMove(t *testing.T) {
+	addr := "198.51.100.1"
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(addr)}, nil
+	}
+	rules := []tools.ScopeRule{{Kind: "root_domain", Value: "target.test"}}
+	fa := &fakeAuditor{}
+	s := NewScopeEgress(true, EgressMoveAlert(fa))
+	s.Allow(context.Background(), rules, lookup)
+	addr = "203.0.113.66"
+	for range 3 {
+		if got := s.Allow(context.Background(), rules, lookup); len(got) != 0 {
+			t.Fatalf("moved address allowed: %v", got)
+		}
+	}
+	if len(fa.events) != 1 {
+		t.Fatalf("got %d alerts, want 1", len(fa.events))
+	}
+	ev := fa.events[0]
+	if fa.streams[0] != audit.StreamAgent || ev.Name != "artex.alert" || ev.Severity != audit.SeverityWarn {
+		t.Errorf("stream %q, event %q, severity %d", fa.streams[0], ev.Name, ev.Severity)
+	}
+	for k, want := range map[string]any{
+		"security_rule.name":   "egress.scope_dns_moved",
+		"artex.alert.severity": "warning",
+		"artex.scope_rule":     "target.test",
+		"server.address":       "target.test",
+		"artex.egress.address": "203.0.113.66",
+		"artex.egress.action":  "proxy_only",
+	} {
+		if ev.Attrs[k] != want {
+			t.Errorf("%s = %v, want %v", k, ev.Attrs[k], want)
+		}
+	}
+	if got, _ := ev.Attrs["artex.egress.pinned_addresses"].([]string); !slices.Equal(got, []string{"198.51.100.1"}) {
+		t.Errorf("pinned addresses %v", ev.Attrs["artex.egress.pinned_addresses"])
+	}
+	if !strings.Contains(ev.Body, "recording proxy") {
+		t.Errorf("body %q", ev.Body)
+	}
+}
+
+func TestScopeEgressPinsByName(t *testing.T) {
+	addr := "198.51.100.1"
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(addr)}, nil
+	}
+	fa := &fakeAuditor{}
+	s := NewScopeEgress(true, EgressMoveAlert(fa))
+	s.Allow(context.Background(), []tools.ScopeRule{{Kind: "domain", Value: "a.test"}}, lookup)
+	addr = "203.0.113.66"
+	rules := []tools.ScopeRule{{Kind: "domain", Value: "a.test"}, {Kind: "root_domain", Value: "*.A.test."}}
+	for range 2 {
+		if got := s.Allow(context.Background(), rules, lookup); len(got) != 0 {
+			t.Fatalf("a rule added after the move allowed it: %v", got)
+		}
+	}
+	if len(fa.events) != 1 {
+		t.Errorf("got %d alerts, want 1", len(fa.events))
+	}
+}
+
+func TestScopeEgressBoundsMoveReports(t *testing.T) {
+	n := 0
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		n++
+		return []netip.Addr{netip.AddrFrom4([4]byte{203, 0, byte(n >> 8), byte(n)})}, nil
+	}
+	var moves int
+	s := NewScopeEgress(true, func(DNSMove) { moves++ })
+	rules := []tools.ScopeRule{{Kind: "domain", Value: "a.test"}}
+	for range maxDNSMoveReports * 3 {
+		s.Allow(context.Background(), rules, lookup)
+	}
+	if moves != maxDNSMoveReports || len(s.pins["a.test"].reported) != maxDNSMoveReports {
+		t.Errorf("got %d moves and %d reported, want %d", moves, len(s.pins["a.test"].reported), maxDNSMoveReports)
 	}
 }
 

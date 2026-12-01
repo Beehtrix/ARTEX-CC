@@ -718,7 +718,7 @@ func cmdServe(args []string) {
 	}
 	removeEgress, err := setupExecEgress(ctx, execCfg, proxyListen, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
-	})
+	}, auditLog)
 	if err != nil {
 		slog.Error("restricting executors' egress failed", "err", err)
 		os.Exit(1)
@@ -1186,9 +1186,13 @@ const execEgressRefresh = 30 * time.Second
 // is none. proxyListen is where the recording proxy listens, empty when it
 // is off. Where the restriction was asked for but cannot apply, it fails
 // rather than let executors out unrestricted.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil || mode == api.EgressOff {
+		return nil, err
+	}
+	pin, err := api.ResolveEgressPin(os.Getenv)
+	if err != nil {
 		return nil, err
 	}
 	if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
@@ -1203,6 +1207,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
 	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)
+	pins := api.NewScopeEgress(pin, api.EgressMoveAlert(auditor))
 	scopeEgress := func() ([]netip.Prefix, error) {
 		rules, err := scope(ctx)
 		if err != nil {
@@ -1210,7 +1215,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 		}
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return api.ScopeEgress(lctx, rules, lookup), nil
+		return pins.Allow(lctx, rules, lookup), nil
 	}
 	var allow []netip.Prefix
 	if mode == api.EgressScope {
