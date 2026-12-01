@@ -59,7 +59,7 @@ func TestEnrichServiceHTTP(t *testing.T) {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 
-	r, err := EnrichService(context.Background(), host, port, "http")
+	r, err := EnrichService(context.Background(), host, port, "http", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestEnrichServiceHTTPS(t *testing.T) {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 
-	r, err := EnrichService(context.Background(), host, port, "https")
+	r, err := EnrichService(context.Background(), host, port, "https", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestTechFingerprinting(t *testing.T) {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 
-	r, err := EnrichService(context.Background(), host, port, "http")
+	r, err := EnrichService(context.Background(), host, port, "http", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,5 +146,50 @@ func TestTechFingerprinting(t *testing.T) {
 	}
 	if !hasPoweredBy {
 		t.Errorf("expected X-Powered-By header fact; got %v", r.Facts)
+	}
+}
+
+func TestEnrichServiceRedirectScope(t *testing.T) {
+	t.Parallel()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "<title>Target</title>")
+	}))
+	defer target.Close()
+	tu, _ := url.Parse(target.URL)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://localhost:"+tu.Port()+"/", http.StatusFound)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	for _, tc := range []struct {
+		name  string
+		allow bool
+		want  string
+	}{
+		{"in scope", true, "title: Target"},
+		{"out of scope", false, "redirect to http://localhost:" + tu.Port() + "/ not followed: out of scope (no rule)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			r, err := EnrichService(context.Background(), u.Hostname(), port, "http", func(host string) (bool, string) {
+				asked = append(asked, host)
+				return tc.allow, "no rule"
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(asked) != 1 || asked[0] != "localhost" {
+				t.Errorf("scope asked for %v; want [localhost]", asked)
+			}
+			var found bool
+			for _, f := range r.Facts {
+				found = found || f.Text == tc.want
+			}
+			if !found {
+				t.Errorf("missing fact %q; got %v", tc.want, r.Facts)
+			}
+		})
 	}
 }

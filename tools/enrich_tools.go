@@ -162,7 +162,13 @@ func makeEnrichService(store Store, taskID int64) Tool {
 			}
 			ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 			defer cancel()
-			r, err := enrich.EnrichService(ctx, a.Host, a.Port, a.Scheme)
+			r, err := enrich.EnrichService(ctx, a.Host, a.Port, a.Scheme, func(host string) (bool, string) {
+				ok, reason, _, err := store.IsInScope(ctx, taskID, host)
+				if err != nil {
+					return false, "scope check failed: " + err.Error()
+				}
+				return ok, reason
+			})
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
