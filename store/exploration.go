@@ -239,6 +239,17 @@ func (s *Store) RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder s
 	return err
 }
 
+func normalizeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), ".")
+}
+
+// assetHostMatches is the condition that asset a is at the normalized host
+// in param: its domain, its IP, or the host of its URL.
+func assetHostMatches(param string) string {
+	return `(rtrim(lower(a.domain), '.') = ` + param + ` OR lower(btrim(a.ip, '[]')) = ` + param + `
+			    OR rtrim(lower(btrim(substring(a.url FROM '^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/?#]*@)?(\[[^]]*\]|[^:/?#]*)'), '[]')), '.') = ` + param + `)`
+}
+
 // RenewIntentClaimsForHost extends live claims on running intents anchored
 // to an asset at host, when exactly one holder has such claims, because
 // recorded proxy traffic to host is then attributable to it. It never
@@ -249,7 +260,7 @@ func (s *Store) RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder s
 // servers with different leases on one database bound it by their own.
 // It returns the intents it renewed.
 func (s *Store) RenewIntentClaimsForHost(ctx context.Context, explorationID int64, host string, lease time.Duration) ([]int64, error) {
-	host = strings.TrimSuffix(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), ".")
+	host = normalizeHost(host)
 	if host == "" {
 		return nil, nil
 	}
@@ -264,8 +275,7 @@ func (s *Store) RenewIntentClaimsForHost(ctx context.Context, explorationID int6
 			JOIN assets a ON a.id = an.asset_id
 			WHERE n.exploration_id = $1 AND n.kind = 'intent' AND n.state = 'running'
 			  AND n.claim_expires_at > now() AND COALESCE(n.owner, '') <> ''
-			  AND (rtrim(lower(a.domain), '.') = $2 OR lower(btrim(a.ip, '[]')) = $2
-			    OR rtrim(lower(btrim(substring(a.url FROM '^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/?#]*@)?(\[[^]]*\]|[^:/?#]*)'), '[]')), '.') = $2)
+			  AND `+assetHostMatches("$2")+`
 		)
 		UPDATE exploration_nodes n
 		SET claim_expires_at = `+capped+`

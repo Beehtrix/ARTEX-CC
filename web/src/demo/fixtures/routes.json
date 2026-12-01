@@ -2604,6 +2604,32 @@
    }
   },
   {
+   "name": "lease_status",
+   "description": "Check who holds a claim and how long it has left before you start work that could collide with it, such as changing a host another agent is working on. Pass intent_ids to look up those intents, host to list the running intents anchored to an asset at that host (domain, IP or URL host) together with the unrestored target changes recorded on it, or both. Each lease shows the holder label, claim_expires_at, seconds_remaining, whether the claim is live and whether you hold it. If another holder's claim is live, pick other work or do read-only work on that host; do not wait for it to lapse, since the claim renews while its holder records results and sends traffic to the host. Pass the same owner you pass to start_intent, if any, so yours is set correctly.",
+   "read_only": true,
+   "category": "other",
+   "schema": {
+    "properties": {
+     "host": {
+      "description": "host to check, e.g. app.example.com or 10.0.0.5, written as in record_target_change",
+      "type": "string"
+     },
+     "intent_ids": {
+      "description": "intents to look up",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     },
+     "owner": {
+      "description": "stable label identifying you as a claim holder, e.g. a random hex string chosen once and passed on every claim call. Required when the transport has no session and no X-Artex-Identity header (MCP HTTP protocol 2026-07-28); otherwise optional, and it splits your session or identity into separate holders",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  {
    "name": "export_engagement",
    "description": "Export the current engagement (or a specific one). Includes assets, exploration graph, findings, credentials, coverage, and scope. Format: json (default) returns the full export object; csv returns per-entity CSV tables (assets, findings, nodes).",
    "read_only": true,

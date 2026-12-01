@@ -87,6 +87,10 @@ func (m *mockStore) ListClaims(_ context.Context, _ int64, _ string) ([]HeldClai
 	return nil, nil
 }
 
+func (m *mockStore) IntentLeases(_ context.Context, _ int64, _ []int64, _ string) ([]ClaimLease, error) {
+	return nil, nil
+}
+
 func (m *mockStore) RecordTargetChange(_ context.Context, _ int64, _ TargetChangeInput) (*TargetChangeRecord, error) {
 	return nil, nil
 }

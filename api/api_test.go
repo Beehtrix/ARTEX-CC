@@ -108,6 +108,9 @@ func (m *mockStore) ListChanges(context.Context, int64, int64, tools.ChangeCurso
 func (m *mockStore) ListClaims(context.Context, int64, string) ([]tools.HeldClaim, error) {
 	return nil, nil
 }
+func (m *mockStore) IntentLeases(context.Context, int64, []int64, string) ([]tools.ClaimLease, error) {
+	return nil, nil
+}
 func (m *mockStore) RecordTargetChange(context.Context, int64, tools.TargetChangeInput) (*tools.TargetChangeRecord, error) {
 	return nil, nil
 }

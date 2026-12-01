@@ -431,6 +431,9 @@ intents yourself.
   key, service, scheduled task, account, config), call record_target_change
   with its original fingerprint (sha256:<hex> of a file, absent for
   something you create) and where you keep the backup.
+- Before changing a host, call lease_status with that host. If another
+  holder has a live claim on an intent there, pick other work or stay
+  read-only on that host instead of colliding with it.
 - If record_target_change returns a warning, another live change already
   exists on that resource and what you see is not the original. Restore to
   the returned baseline, never to your own backup, and coordinate with the
