@@ -39,9 +39,10 @@ func riskRank(level string) int {
 }
 
 type riskSignal struct {
-	reason string
-	points int
-	re     *regexp.Regexp
+	reason  string
+	points  int
+	re      *regexp.Regexp
+	exclude *regexp.Regexp
 }
 
 // shellRiskBase is the score of a command that matches no signal. A
@@ -50,29 +51,45 @@ const shellRiskBase = 10
 
 var shellRiskSignals = []riskSignal{
 	{"destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
-		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`)},
+		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil},
 	{"reverse shell pattern (/dev/tcp, nc -e)", 60,
-		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`)},
+		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil},
 	{"privilege change (sudo, su, chmod 777, setcap)", 40,
-		regexp.MustCompile(`(^|[\s;&|(])(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`)},
+		regexp.MustCompile(`(^|[\s;&|(])(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil},
 	{"reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
-		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`)},
+		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil},
 	// curl takes a short flag's value attached (-dfoo, -d@file, -Tshell.php), and
 	// only -d, -F and -T among its short flags send a body, so the letter after
 	// the dash decides. Case matters: -D dumps headers and -f fails on errors.
 	{"possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)", 40,
-		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`)},
+		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`), nil},
 	{"exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
-		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`)},
+		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil},
 	{"pipes a download into a shell", 30,
-		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`)},
+		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil},
+	{"Python deserialization (pickle, joblib, torch, shelve)", 30,
+		regexp.MustCompile(`\b(pickle\.loads?|joblib\.load|torch\.load|shelve\.open)\b`), nil},
+	{"unsafe YAML load (yaml.load without SafeLoader)", 30,
+		regexp.MustCompile(`\byaml\.load\b`),
+		regexp.MustCompile(`\byaml\.safe_load\b|SafeLoader`)},
+	{"eval/exec on file or variable data", 20,
+		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil},
+	{"chmod +x (prepares a file for execution)", 20,
+		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil},
+	{"executes a relative path (./)", 20,
+		regexp.MustCompile(`(^|[\s;&|])\./\S`), nil},
+	{"compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
+		regexp.MustCompile(`(^|[\s;&|])(make|gcc|cc|cmake)\b|(^|[\s;&|])g\+\+(\s|$)|(^|[\s;&|])(cargo\s+build|go\s+build)\b`),
+		regexp.MustCompile(`(^|[\s;&|])(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)\b`)},
+	{"repository dumping tool (git-dumper)", 20,
+		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.
 func ShellRisk(cmd string) RiskReport {
 	r := RiskReport{Score: shellRiskBase}
 	for _, s := range shellRiskSignals {
-		if s.re.MatchString(cmd) {
+		if s.re.MatchString(cmd) && (s.exclude == nil || !s.exclude.MatchString(cmd)) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)
 		}

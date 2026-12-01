@@ -297,3 +297,165 @@ func TestOldBashSeedMigrates(t *testing.T) {
 		t.Error("the migration was not saved")
 	}
 }
+
+func TestShellRiskDeserialization(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`python3 -c "import pickle; pickle.load(open('data.pkl','rb'))"`, true},
+		{`python3 -c "pickle.loads(buf)"`, true},
+		{`python3 -c "import joblib; joblib.load('model.pkl')"`, true},
+		{`python3 -c "torch.load('weights.pt')"`, true},
+		{`python3 -c "import shelve; shelve.open('db')"`, true},
+		{`python3 -c "print('hello')"`, false},
+		{`python3 -c "import json; json.load(open('x'))"`, false},
+	} {
+		reasons := ShellRisk(c.cmd).Reasons
+		got := slices.Contains(reasons, "Python deserialization (pickle, joblib, torch, shelve)")
+		if got != c.want {
+			t.Errorf("%s: deserialization signal = %v, want %v (reasons=%v)", c.cmd, got, c.want, reasons)
+		}
+	}
+}
+
+func TestShellRiskUnsafeYAML(t *testing.T) {
+	const reason = "unsafe YAML load (yaml.load without SafeLoader)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`python3 -c "yaml.load(data)"`, true},
+		{`python3 -c "yaml.load(open('x'))"`, true},
+		{`python3 -c "yaml.safe_load(data)"`, false},
+		{`python3 -c "yaml.load(data, Loader=SafeLoader)"`, false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: yaml signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskEvalExec(t *testing.T) {
+	const reason = "eval/exec on file or variable data"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`python3 -c "eval(open('x').read())"`, true},
+		{`python3 -c "exec(data)"`, true},
+		{`python3 -c "eval(resp.text)"`, true},
+		{`python3 -c "exec(payload)"`, true},
+		{`python3 -c "eval(f.read())"`, true},
+		{`python3 -c "eval(content)"`, true},
+		{`python3 -c "eval(input())"`, true},
+		{`python3 -c "print(eval('2+2'))"`, false},
+		{`python3 -c "exec('print(1)')"`, false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: eval/exec signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskChmodExec(t *testing.T) {
+	const reason = "chmod +x (prepares a file for execution)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`chmod +x ./exploit`, true},
+		{`chmod +x /tmp/shell.sh`, true},
+		{`chmod 644 file.txt`, false},
+		{`chmod 777 /var/www`, false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: chmod+x signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskRelativePath(t *testing.T) {
+	const reason = "executes a relative path (./)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`./exploit`, true},
+		{`chmod +x ./shell; ./shell`, true},
+		{`ls ./foo`, true},
+		{`/usr/bin/python3 script.py`, false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: relative path signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskBuildTools(t *testing.T) {
+	const reason = "compiles target-sourced code (make, gcc, cmake, cargo build, go build)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`make`, true},
+		{`gcc -o exploit exploit.c`, true},
+		{`g++ -o pwn pwn.cpp`, true},
+		{`cc -o shell shell.c`, true},
+		{`cmake .`, true},
+		{`cargo build`, true},
+		{`go build ./cmd/exploit`, true},
+		{`make test`, false},
+		{`make check`, false},
+		{`make clean`, false},
+		{`make lint`, false},
+		{`make fmt`, false},
+		{`make vet`, false},
+		{`gcc --version`, true},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: build tool signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskGitDumper(t *testing.T) {
+	const reason = "repository dumping tool (git-dumper)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`git-dumper http://target/.git/ output`, true},
+		{`git_dumper http://target/.git/ output`, true},
+		{`gitdumper http://target/.git/ output`, true},
+		{`git clone http://target/repo`, false},
+		{`git dump-refs`, false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: git-dumper signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskCombinedDeserialization(t *testing.T) {
+	r := ShellRisk(`python3 -c "import pickle; pickle.load(open('data.pkl','rb'))"`)
+	if r.Level != "medium" {
+		t.Errorf("pickle.load alone = %s (%d), want medium (30+)", r.Level, r.Score)
+	}
+}
+
+func TestShellRiskCombinedUntrustedBinary(t *testing.T) {
+	r := ShellRisk(`chmod +x ./exploit; ./exploit`)
+	if r.Score < 50 {
+		t.Errorf("chmod+x and execute = %d, want >= 50 (base 10 + chmod 20 + relative 20)", r.Score)
+	}
+	if r.Level != "medium" {
+		t.Errorf("chmod+x and execute level = %s, want medium", r.Level)
+	}
+}
