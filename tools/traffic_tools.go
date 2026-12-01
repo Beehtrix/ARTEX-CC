@@ -6,11 +6,18 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
-func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID, explorationID int64) {
+// AuditEmitter writes events to the audit streams; *audit.Log satisfies it.
+type AuditEmitter interface {
+	Emit(stream audit.Stream, ev audit.Event) error
+}
+
+func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID, explorationID int64, auditor AuditEmitter) {
 	reg.Register(makeTrafficSearch(t))
 	reg.Register(makeTrafficGet(t))
 	reg.Register(makeTrafficBlob(t))
@@ -21,7 +28,7 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 	reg.Register(makeTrafficStats(t))
 	reg.Register(makeTrafficTimeline(t))
 	reg.Register(makeTrafficPatterns(t))
-	reg.Register(makeTrafficClear(t, store, explorationID))
+	reg.Register(makeTrafficClear(t, store, explorationID, auditor))
 	reg.Register(makeBindFindingTraffic(store, t.Exists))
 	reg.Register(makeBindFactTraffic(store, func(id string) (string, error) { return exchangeText(t, id) }))
 }
@@ -520,12 +527,12 @@ func parseRawRequest(raw string) (method, reqURL string, headers map[string]stri
 	return
 }
 
-func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64) Tool {
+func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, auditor AuditEmitter) Tool {
 	return Tool{
 		Name:     "traffic_clear",
 		Category: CategoryTraffic,
 		Description: "Delete captured traffic for a given host substring. Exchanges a finding cites as evidence (bind_finding_traffic) are kept. " +
-			"Every call is recorded in the activity log with the host pattern and what was deleted and kept, whether or not it succeeds. " +
+			"Every call is recorded in the activity log and emits an audit.tamper alert to the agent audit stream, with the host pattern, what was deleted and kept, and the caller identity, whether or not it succeeds. " +
 			"Returns the number of deleted and kept exchanges.",
 		Schema: obj(map[string]any{
 			"host": str("host substring to match for deletion"),
@@ -547,6 +554,7 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64) Tool
 				n, kept, err = t.DeleteHostExcept(host, bound)
 			}
 			logTrafficClear(ctx, store, explorationID, host, n, kept, err)
+			auditTrafficClear(ctx, auditor, host, n, kept, err)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
@@ -576,6 +584,37 @@ func logTrafficClear(ctx context.Context, store Store, explorationID int64, host
 		Detail:  detail,
 	}); err != nil {
 		slog.Warn("could not record traffic_clear in the activity log", "host", host, "err", err)
+	}
+}
+
+func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, deleted, kept int64, clearErr error) {
+	if auditor == nil {
+		return
+	}
+	body := fmt.Sprintf("traffic_clear %q: deleted %d exchanges, kept %d cited by findings", host, deleted, kept)
+	attrs := map[string]any{
+		"security_rule.name":               "audit.tamper",
+		"security_rule.description":        "Tool call removed recorded traffic",
+		"security_rule.category":           "audit",
+		"artex.alert.severity":             "high",
+		"gen_ai.tool.name":                 "traffic_clear",
+		"artex.traffic.host":               host,
+		"artex.traffic.deleted":            deleted,
+		"artex.traffic.kept":               kept,
+		"artex.attribution.identity_trust": "none",
+	}
+	if name := IdentityName(ctx); name != "" {
+		attrs["artex.identity"] = name
+		attrs["artex.attribution.identity_trust"] = "verified"
+	}
+	if clearErr != nil {
+		body = fmt.Sprintf("traffic_clear %q failed: %s", host, clearErr)
+		attrs["error.type"] = "_OTHER"
+		attrs["error.message"] = clearErr.Error()
+	}
+	ev := audit.Event{Time: time.Now(), Severity: audit.SeverityError, Name: "artex.alert", Body: body, Attrs: attrs}
+	if err := auditor.Emit(audit.StreamAgent, ev); err != nil {
+		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
 }
 

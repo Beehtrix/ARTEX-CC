@@ -36,6 +36,7 @@ type Server struct {
 	taskID        int64
 	explorationID int64
 	traffic       *traffic.Traffic
+	audit         tools.AuditEmitter
 	evidence      *evidence.Store
 	execCfg       tools.ExecConfig
 	riskScorer    tools.RiskScorer
@@ -61,6 +62,11 @@ func WithEngagement(store tools.Store, taskID, explorationID int64) Option {
 // WithTraffic returns an Option that provides the traffic proxy for re-registration on engagement switch.
 func WithTraffic(t *traffic.Traffic) Option {
 	return func(s *Server) { s.traffic = t }
+}
+
+// WithAudit returns an Option that provides the audit log for re-registration on engagement switch.
+func WithAudit(a tools.AuditEmitter) Option {
+	return func(s *Server) { s.audit = a }
 }
 
 // WithEvidence returns an Option that provides the evidence store for re-registration on engagement switch.

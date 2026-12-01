@@ -614,7 +614,7 @@ func cmdServe(args []string) {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
 		go runProxy(t.Start, &proxyFailed, cancel)
-		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID)
+		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
 
@@ -652,6 +652,7 @@ func cmdServe(args []string) {
 	var srvOpts []mcpserver.Option
 	srvOpts = append(srvOpts, mcpserver.WithEngagement(s, engCfg.TaskID, engCfg.ExplorationID))
 	srvOpts = append(srvOpts, mcpserver.WithEvidence(evStore))
+	srvOpts = append(srvOpts, mcpserver.WithAudit(auditLog))
 	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
 	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
 	if t != nil {

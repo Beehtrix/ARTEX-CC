@@ -9,7 +9,7 @@ import (
 func TestTrafficPatternsRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1, nil)
 
 	tool, ok := reg.Lookup("traffic_patterns")
 	if !ok {
@@ -23,7 +23,7 @@ func TestTrafficPatternsRegistered(t *testing.T) {
 func TestTrafficPatternsInvalidJSON(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1, nil)
 
 	tool, _ := reg.Lookup("traffic_patterns")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -38,7 +38,7 @@ func TestTrafficPatternsInvalidJSON(t *testing.T) {
 func TestTrafficPatternsEmptyHost(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1, nil)
 
 	tool, ok := reg.Lookup("traffic_patterns")
 	if !ok {
@@ -53,7 +53,7 @@ func TestTrafficPatternsEmptyHost(t *testing.T) {
 func TestTrafficAnalysisToolsAllRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1)
+	RegisterTrafficTools(reg, nil, &mockStore{}, 1, 1, nil)
 
 	expected := []string{
 		"traffic_stats", "traffic_timeline", "traffic_patterns",

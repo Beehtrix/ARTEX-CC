@@ -3063,7 +3063,7 @@
   },
   {
    "name": "traffic_clear",
-   "description": "Delete captured traffic for a given host substring. Exchanges a finding cites as evidence (bind_finding_traffic) are kept. Every call is recorded in the activity log with the host pattern and what was deleted and kept, whether or not it succeeds. Returns the number of deleted and kept exchanges.",
+   "description": "Delete captured traffic for a given host substring. Exchanges a finding cites as evidence (bind_finding_traffic) are kept. Every call is recorded in the activity log and emits an audit.tamper alert to the agent audit stream, with the host pattern, what was deleted and kept, and the caller identity, whether or not it succeeds. Returns the number of deleted and kept exchanges.",
    "read_only": false,
    "category": "traffic",
    "schema": {
