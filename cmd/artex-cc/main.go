@@ -578,7 +578,12 @@ func cmdServe(args []string) {
 	tools.RegisterAll(reg, s, engCfg.TaskID, engCfg.ExplorationID)
 
 	evStore := evidence.NewStore(*dataDir)
-	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID)
+	execCfg := evidenceExecConfig()
+	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
+		r := api.ShellRisk(cmd)
+		return r.Score, r.Level, r.Reasons
+	})
+	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, execCfg, riskScorer)
 
 	// Read ARTEX_NOISE_PROFILE at startup, so an unknown name is reported now
 	// rather than on the first request to a target.
@@ -647,6 +652,8 @@ func cmdServe(args []string) {
 	var srvOpts []mcpserver.Option
 	srvOpts = append(srvOpts, mcpserver.WithEngagement(s, engCfg.TaskID, engCfg.ExplorationID))
 	srvOpts = append(srvOpts, mcpserver.WithEvidence(evStore))
+	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
+	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
 	if t != nil {
 		srvOpts = append(srvOpts, mcpserver.WithTraffic(t))
 	}
@@ -1103,6 +1110,19 @@ func cmdVersion(args []string) {
 	} else {
 		fmt.Println("artex-cc " + version)
 	}
+}
+
+// evidenceExecConfig builds the privilege-drop config for
+// capture_command_output from the same env vars the chat shell reads.
+// When the server runs as root on Linux, the command drops to the base
+// executor uid (offset 0, which no conversation ever gets), so it cannot
+// reach the data directory or another conversation's workspace.
+func evidenceExecConfig() tools.ExecConfig {
+	cfg, _, err := api.ResolveShell(os.Getenv, os.Geteuid())
+	if err != nil || !cfg.Drop {
+		return tools.ExecConfig{}
+	}
+	return tools.ExecConfig{Drop: true, UID: cfg.UID, GID: cfg.GID}
 }
 
 // setupRunnerShell gives chat conversations the Bash tool per

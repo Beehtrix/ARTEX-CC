@@ -37,6 +37,8 @@ type Server struct {
 	explorationID int64
 	traffic       *traffic.Traffic
 	evidence      *evidence.Store
+	execCfg       tools.ExecConfig
+	riskScorer    tools.RiskScorer
 	notifier      ToolNotifier
 	onRelease     func(holder string, claims int64)
 	wrapup        *wrapupCache
@@ -64,6 +66,18 @@ func WithTraffic(t *traffic.Traffic) Option {
 // WithEvidence returns an Option that provides the evidence store for re-registration on engagement switch.
 func WithEvidence(es *evidence.Store) Option {
 	return func(s *Server) { s.evidence = es }
+}
+
+// WithExecConfig returns an Option that sets the privilege-drop
+// configuration for capture_command_output.
+func WithExecConfig(cfg tools.ExecConfig) Option {
+	return func(s *Server) { s.execCfg = cfg }
+}
+
+// WithRiskScorer returns an Option that scores every command
+// capture_command_output runs and includes the result in the response.
+func WithRiskScorer(fn tools.RiskScorer) Option {
+	return func(s *Server) { s.riskScorer = fn }
 }
 
 // WithNotifier returns an Option that installs a callback invoked after each

@@ -20,7 +20,7 @@ const demoRoutesPath = "../web/src/demo/fixtures/routes.json"
 func TestDemoToolsFixture(t *testing.T) {
 	reg := tools.NewRegistry()
 	tools.RegisterAll(reg, nil, 0, 0)
-	tools.RegisterEvidenceTools(reg, nil, nil, 0)
+	tools.RegisterEvidenceTools(reg, nil, nil, 0, tools.ExecConfig{}, nil)
 	tools.RegisterTrafficTools(reg, nil, nil, 0, 0)
 	a := New(&mockStore{}, nil, 1, 1, WithToolList(reg.Tools()))
 

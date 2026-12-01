@@ -22,7 +22,7 @@ type CatalogEntry struct {
 func Catalog() []CatalogEntry {
 	reg := tools.NewRegistry()
 	tools.RegisterAll(reg, nil, 0, 0)
-	tools.RegisterEvidenceTools(reg, nil, nil, 0)
+	tools.RegisterEvidenceTools(reg, nil, nil, 0, tools.ExecConfig{}, nil)
 	s := &Server{}
 	all := append(reg.Tools(), s.listSessionsTool(), s.switchEngagementTool())
 

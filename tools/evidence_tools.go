@@ -15,12 +15,28 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 )
 
-// RegisterEvidenceTools registers evidence management tools.
-func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID int64) {
+// ExecConfig controls how capture_command_output runs the child process.
+type ExecConfig struct {
+	// Drop runs the command as UID and GID with supplementary groups
+	// cleared, instead of the server's own user.
+	Drop     bool
+	UID, GID int
+}
+
+// RiskScorer scores a shell command's danger level. The tools package
+// cannot import the api package (which owns ShellRisk), so the caller
+// passes the scorer in.
+type RiskScorer func(cmd string) (score int, level string, reasons []string)
+
+// RegisterEvidenceTools registers evidence management tools. exec
+// controls privilege dropping for capture_command_output; a zero value
+// runs the command as the server user. risk, when non-nil, scores each
+// captured command and includes the result in the response.
+func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID int64, exec ExecConfig, risk RiskScorer) {
 	reg.Register(makeSaveEvidence(evidenceStore, store, taskID))
 	reg.Register(makeListEvidence(evidenceStore, taskID))
 	reg.Register(makeGetEvidence(evidenceStore))
-	reg.Register(makeCaptureCommandOutput(evidenceStore, store, taskID))
+	reg.Register(makeCaptureCommandOutput(evidenceStore, store, taskID, exec, risk))
 }
 
 func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
@@ -197,7 +213,7 @@ const (
 	commandTimeout       = 30 * time.Second
 )
 
-func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64) Tool {
+func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec ExecConfig, risk RiskScorer) Tool {
 	return Tool{
 		Name:     "capture_command_output",
 		Category: CategoryEvidence,
@@ -249,6 +265,9 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64) Too
 			defer cancel()
 
 			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
+			if ec.Drop {
+				setCredential(cmd, ec.UID, ec.GID)
+			}
 			output, execErr := cmd.CombinedOutput()
 
 			exitCode := 0
@@ -281,11 +300,21 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64) Too
 				preview = preview[:500]
 			}
 
-			return jsonResult(map[string]any{
+			res := map[string]any{
 				"evidence_id":    ev.ID,
 				"exit_code":      exitCode,
 				"output_preview": preview,
-			})
+			}
+			if risk != nil {
+				score, level, reasons := risk(a.Command)
+				res["risk"] = map[string]any{
+					"score":   score,
+					"level":   level,
+					"reasons": reasons,
+				}
+			}
+
+			return jsonResult(res)
 		},
 	}
 }
