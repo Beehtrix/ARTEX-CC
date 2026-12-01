@@ -26,13 +26,13 @@ func TestRunnerRecordsTurnCostPerProcess(t *testing.T) {
 		return out
 	}
 	for range 2 {
+		n := len(turns())
 		if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.Send(conv.ID, "go"); err != nil {
 			t.Fatal(err)
 		}
-		n := len(turns())
 		waitFor(t, func() bool { return len(turns()) == n+2 })
 		r.Stop(conv.ID)
 	}
