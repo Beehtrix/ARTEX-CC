@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -50,7 +51,7 @@ func TestEgressRules(t *testing.T) {
 -A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
 COMMIT
 `
-	if got := egressRules(false, ns, nil, allow); got != want4 {
+	if got := egressRules(false, "ARTEX-EXEC", ns, nil, allow); got != want4 {
 		t.Errorf("IPv4 rules:\n%s\nwant:\n%s", got, want4)
 	}
 	want6 := `*filter
@@ -64,10 +65,10 @@ COMMIT
 -A ARTEX-EXEC -j REJECT --reject-with icmp6-port-unreachable
 COMMIT
 `
-	if got := egressRules(true, ns, nil, allow); got != want6 {
+	if got := egressRules(true, "ARTEX-EXEC", ns, nil, allow); got != want6 {
 		t.Errorf("IPv6 rules:\n%s\nwant:\n%s", got, want6)
 	}
-	if got := egressRules(false, nil, nil, nil); strings.Contains(got, " -d ") {
+	if got := egressRules(false, "ARTEX-EXEC", nil, nil, nil); strings.Contains(got, " -d ") {
 		t.Errorf("proxy mode without resolvers allows a destination:\n%s", got)
 	}
 }
@@ -83,10 +84,10 @@ func TestEgressRulesProxyBeyondLoopback(t *testing.T) {
 -A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
 COMMIT
 `
-	if got := egressRules(false, nil, proxies, nil); got != want4 {
+	if got := egressRules(false, "ARTEX-EXEC", nil, proxies, nil); got != want4 {
 		t.Errorf("IPv4 rules:\n%s\nwant:\n%s", got, want4)
 	}
-	if got := egressRules(true, nil, proxies, nil); !strings.Contains(got, "-A ARTEX-EXEC -d 2001:db8::80/128 -p tcp --dport 8788 -j ACCEPT\n") || strings.Contains(got, "192.0.2.80") {
+	if got := egressRules(true, "ARTEX-EXEC", nil, proxies, nil); !strings.Contains(got, "-A ARTEX-EXEC -d 2001:db8::80/128 -p tcp --dport 8788 -j ACCEPT\n") || strings.Contains(got, "192.0.2.80") {
 		t.Errorf("IPv6 rules:\n%s", got)
 	}
 }
@@ -358,60 +359,234 @@ func TestNameservers(t *testing.T) {
 	if want := []string{"127.0.0.11", "fe80::1%eth0"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	rules := egressRules(true, Nameservers([]byte(conf)), nil, nil)
+	rules := egressRules(true, "ARTEX-EXEC", Nameservers([]byte(conf)), nil, nil)
 	if !strings.Contains(rules, "-d fe80::1/128 -p udp --dport 53") {
 		t.Errorf("zone not stripped:\n%s", rules)
 	}
 }
 
-func TestExecFirewall(t *testing.T) {
-	var calls []string
-	failing := map[string]bool{}
-	fw := NewExecFirewall(10001, nil, nil)
-	fw.run = func(stdin string, args ...string) error {
+// fakeFirewall is a firewall for uids 10001-60000 owned by pid 100 in pid
+// namespace 4026531836. Its iptables calls are recorded with stdin's lines
+// joined by " | ", and fail when their command and first argument are in
+// failing.
+type fakeFirewall struct {
+	*ExecFirewall
+	calls    []string
+	failing  map[string]bool
+	listing  map[string]string
+	live     map[int]bool
+	ipv6     bool
+	warnings []string
+}
+
+func newFakeFirewall() *fakeFirewall {
+	ff := &fakeFirewall{ExecFirewall: NewExecFirewall(10001, nil, nil), failing: map[string]bool{}, listing: map[string]string{}, live: map[int]bool{}}
+	ff.chain, ff.pid, ff.pidNS = "ARTEX-EXEC-0a1b2c3d", 100, "4026531836"
+	ff.run = func(stdin string, args ...string) (string, error) {
 		c := strings.Join(args, " ")
 		if stdin != "" {
-			c += " <" + strings.SplitN(stdin, "\n", 2)[0]
+			c += " <" + strings.Join(strings.Split(strings.TrimSuffix(stdin, "\n"), "\n"), " | ")
 		}
-		calls = append(calls, c)
-		if failing[args[0]+" "+args[1]] {
-			return errors.New("failed")
+		ff.calls = append(ff.calls, c)
+		if ff.failing[args[0]+" "+args[1]] {
+			return "", errors.New("failed")
 		}
-		return nil
+		if args[1] == "-S" {
+			return ff.listing[args[0]], nil
+		}
+		return "", nil
 	}
-	jump := "-m owner --uid-owner 10001-60000 -j ARTEX-EXEC"
-	failing["iptables -C"], failing["ip6tables -C"] = true, true
-	if err := fw.Install(nil); err != nil {
+	ff.alive = func(pid int) bool { return ff.live[pid] }
+	ff.ipv6InUse = func() bool { return ff.ipv6 }
+	ff.warn = func(msg string, _ ...any) { ff.warnings = append(ff.warnings, msg) }
+	return ff
+}
+
+func (ff *fakeFirewall) restores(cmd string) []string {
+	var out []string
+	for _, c := range ff.calls {
+		if strings.HasPrefix(c, cmd+" --noflush <") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestExecFirewall(t *testing.T) {
+	ff := newFakeFirewall()
+	jump := "-m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=100:pidns=4026531836 -j ARTEX-EXEC-0a1b2c3d"
+	if err := ff.Install(nil); err != nil {
 		t.Fatal(err)
 	}
+	if got := ff.restores("iptables-restore"); len(got) != 1 || !strings.Contains(got[0], ":ARTEX-EXEC-0a1b2c3d - [0:0]") || !strings.HasSuffix(got[0], " | -I OUTPUT 1 "+jump+" | COMMIT") {
+		t.Errorf("IPv4 install did not hook the chain in the same restore:\n%s", strings.Join(ff.calls, "\n"))
+	}
+	if got := ff.restores("ip6tables-restore"); len(got) != 1 || !strings.Contains(got[0], "icmp6-port-unreachable | -I OUTPUT 1 "+jump) {
+		t.Errorf("IPv6 install:\n%s", strings.Join(ff.calls, "\n"))
+	}
+	if ff.IPv4Only() {
+		t.Error("IPv4Only after a full install")
+	}
+
+	ff.calls = nil
+	if err := ff.Update(nil); err != nil || len(ff.calls) != 0 {
+		t.Errorf("unchanged update ran %v, %v", ff.calls, err)
+	}
+	if err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || len(ff.calls) != 2 || strings.Contains(strings.Join(ff.calls, ""), "-I OUTPUT") {
+		t.Errorf("changed update ran %v, %v", ff.calls, err)
+	}
+
+	ff.calls = nil
+	ff.Remove()
 	want := []string{
-		"iptables-restore --noflush <*filter",
-		"ip6tables-restore --noflush <*filter",
-		"iptables -C OUTPUT " + jump,
-		"iptables -I OUTPUT 1 " + jump,
-		"ip6tables -C OUTPUT " + jump,
-		"ip6tables -I OUTPUT 1 " + jump,
+		"iptables -D OUTPUT " + jump,
+		"iptables -F ARTEX-EXEC-0a1b2c3d",
+		"iptables -X ARTEX-EXEC-0a1b2c3d",
+		"ip6tables -D OUTPUT " + jump,
+		"ip6tables -F ARTEX-EXEC-0a1b2c3d",
+		"ip6tables -X ARTEX-EXEC-0a1b2c3d",
 	}
-	if !slices.Equal(calls, want) {
-		t.Errorf("install:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	if !slices.Equal(ff.calls, want) {
+		t.Errorf("remove:\n%s\nwant:\n%s", strings.Join(ff.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestExecFirewallRollsBackAFailedIPv6Install(t *testing.T) {
+	ff := newFakeFirewall()
+	ff.failing["ip6tables-restore --noflush"] = true
+	ff.ipv6 = true
+	if err := ff.Install(nil); err == nil {
+		t.Fatal("a failed IPv6 install with IPv6 configured did not fail")
+	}
+	if !slices.Contains(ff.calls, "iptables -X ARTEX-EXEC-0a1b2c3d") || slices.Contains(ff.calls, "ip6tables -X ARTEX-EXEC-0a1b2c3d") {
+		t.Errorf("rollback:\n%s", strings.Join(ff.calls, "\n"))
+	}
+}
+
+func TestExecFirewallIPv4OnlyWithoutIPv6(t *testing.T) {
+	ff := newFakeFirewall()
+	ff.failing["ip6tables-restore --noflush"] = true
+	if err := ff.Install(nil); err != nil {
+		t.Fatalf("ip6tables unusable without IPv6 failed the install: %v", err)
+	}
+	if !ff.IPv4Only() || len(ff.warnings) != 1 || !strings.Contains(ff.warnings[0], "IPv4 only") {
+		t.Errorf("IPv4Only %v, warnings %q", ff.IPv4Only(), ff.warnings)
+	}
+	ff.calls = nil
+	if err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || len(ff.calls) != 1 || !strings.HasPrefix(ff.calls[0], "iptables-restore") {
+		t.Errorf("update ran %v, %v", ff.calls, err)
+	}
+	ff.calls = nil
+	ff.Remove()
+	if len(ff.calls) != 3 || strings.Contains(strings.Join(ff.calls, "\n"), "ip6tables") {
+		t.Errorf("remove ran %v", ff.calls)
 	}
 
-	calls = nil
-	if err := fw.Update(nil); err != nil || len(calls) != 0 {
-		t.Errorf("unchanged update ran %v, %v", calls, err)
+	ff = newFakeFirewall()
+	ff.failing["iptables-restore --noflush"] = true
+	if err := ff.Install(nil); err == nil {
+		t.Error("a failed IPv4 install succeeded")
 	}
-	if err := fw.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || len(calls) != 2 {
-		t.Errorf("changed update ran %v, %v", calls, err)
-	}
+}
 
-	calls = nil
-	failing["ip6tables -I"] = true
-	fw2 := NewExecFirewall(10001, nil, nil)
-	fw2.run = fw.run
-	if err := fw2.Install(nil); err == nil {
-		t.Fatal("a failed IPv6 jump did not fail the install")
+func TestExecFirewallRemovesStaleChains(t *testing.T) {
+	ff := newFakeFirewall()
+	ff.live[200] = true
+	ff.live[400] = true
+	ff.listing["iptables"] = `-P INPUT ACCEPT
+-P OUTPUT ACCEPT
+-N ARTEX-EXEC
+-N ARTEX-EXEC-dead0001
+-N ARTEX-EXEC-a11e0002
+-N ARTEX-EXEC-0f9a0003
+-N ARTEX-EXEC-0de40004
+-N ARTEX-EXEC-0dd10005
+-N DOCKER
+-A OUTPUT -m owner --uid-owner 20001-70000 -m comment --comment "artex-cc:pid=200:pidns=4026531836" -j ARTEX-EXEC-a11e0002
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-dead0001
+-A OUTPUT -m owner --uid-owner 30001-80000 -j ARTEX-EXEC
+-A OUTPUT -m owner --uid-owner 70000 -m comment --comment "artex-cc:pid=300:pidns=9999" -j ARTEX-EXEC-0de40004
+-A OUTPUT -m owner --uid-owner 90000-99999 -m comment --comment "artex-cc:pid=400:pidns=4026531836" -j ARTEX-EXEC-0dd10005
+-A OUTPUT -j DOCKER
+-A ARTEX-EXEC-dead0001 -o lo -j ACCEPT
+`
+	ff.listing["ip6tables"] = ff.listing["iptables"]
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Contains(calls, "iptables -D OUTPUT "+jump) || !slices.Contains(calls, "iptables -X ARTEX-EXEC") {
-		t.Errorf("a failed install left the IPv4 chain in place:\n%s", strings.Join(calls, "\n"))
+	got := ff.restores("iptables-restore")
+	var removed []string
+	for _, c := range got {
+		for l := range strings.SplitSeq(c, " | ") {
+			if x, ok := strings.CutPrefix(l, "-X "); ok {
+				removed = append(removed, x)
+			}
+		}
+	}
+	if want := []string{"ARTEX-EXEC", "ARTEX-EXEC-dead0001", "ARTEX-EXEC-0f9a0003"}; !slices.Equal(removed, want) {
+		t.Errorf("removed %v, want %v\n%s", removed, want, strings.Join(got, "\n"))
+	}
+	if !slices.Contains(got, `iptables-restore --noflush <*filter | -D OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-dead0001 | -F ARTEX-EXEC-dead0001 | -X ARTEX-EXEC-dead0001 | COMMIT`) {
+		t.Errorf("the dead serve's chain was not removed with its jump:\n%s", strings.Join(got, "\n"))
+	}
+	if len(ff.warnings) != 1 || !strings.Contains(ff.warnings[0], "ARTEX_EXEC_UID") {
+		t.Errorf("warnings %q, want one about the live overlapping chain", ff.warnings)
+	}
+}
+
+func TestParseEgressChains(t *testing.T) {
+	got := parseEgressChains(`-N ARTEX-EXEC-0000000a
+-N ARTEX-EXECUTOR
+-N ARTEX-EXEC-custom
+-N ARTEX-EXEC-0000000A
+-A OUTPUT -m comment --comment "artex-cc:pid=9" -j ARTEX-EXEC-custom
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=7:pidns=12 -j ARTEX-EXEC-0000000a
+-A OUTPUT -m owner --uid-owner 5 -m comment --comment "artex-cc:pid=8:pidns=12" -j ARTEX-EXEC-0000000b
+`)
+	if len(got) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	if a := got[0]; a.name != "ARTEX-EXEC-0000000a" || a.pid != 7 || a.pidNS != "12" || a.uidFrom != 10001 || a.uidTo != 60000 || len(a.jumps) != 1 {
+		t.Errorf("a: %+v", a)
+	}
+	if b := got[1]; b.name != "ARTEX-EXEC-0000000b" || b.pid != 8 || b.uidFrom != 5 || b.uidTo != 5 {
+		t.Errorf("b: %+v", b)
+	}
+}
+
+func TestIPv6InUse(t *testing.T) {
+	loAddr := "00000000000000000000000000000001 01 80 10 80       lo\n"
+	loRoute := "00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000002 00000000 80200001       lo\n"
+	ethAddr := "fe800000000000000000000000000001 02 40 20 80     eth0\n"
+	ethRoute := "fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0\n"
+	for _, tc := range []struct {
+		addrs, routes string
+		want          bool
+	}{
+		{"", "", false},
+		{loAddr, loRoute, false},
+		{loAddr + ethAddr, loRoute, true},
+		{loAddr, loRoute + ethRoute, true},
+	} {
+		if got := ipv6InUse([]byte(tc.addrs), []byte(tc.routes)); got != tc.want {
+			t.Errorf("ipv6InUse(%q, %q) = %v, want %v", tc.addrs, tc.routes, got, tc.want)
+		}
+	}
+}
+
+func TestProxyEgressLookupTimeout(t *testing.T) {
+	var deadline time.Time
+	_, err := ProxyEgress(context.Background(), "proxy.lan:8788", func(ctx context.Context, _ string) ([]netip.Addr, error) {
+		var ok bool
+		if deadline, ok = ctx.Deadline(); !ok {
+			return nil, errors.New("no deadline")
+		}
+		return []netip.Addr{netip.MustParseAddr("192.0.2.80")}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(deadline); left <= 0 || left > proxyLookupTimeout {
+		t.Errorf("lookup deadline %v away, want within %v", left, proxyLookupTimeout)
 	}
 }

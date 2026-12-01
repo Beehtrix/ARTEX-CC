@@ -44,3 +44,23 @@ func TestSetupExecEgressRefusesWhatItCannotConfine(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
+	noScope := func(context.Context) ([]tools.ScopeRule, error) { return nil, nil }
+	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
+	orig := canLimitExecCaps
+	canLimitExecCaps = func() bool { return false }
+	t.Cleanup(func() { canLimitExecCaps = orig })
+
+	t.Setenv("ARTEX_EXEC_EGRESS", "off")
+	if remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil); remove != nil || err != nil {
+		t.Fatalf("mode off without CAP_SETPCAP: %v", err)
+	}
+	for _, mode := range []string{"proxy", "scope"} {
+		t.Setenv("ARTEX_EXEC_EGRESS", mode)
+		remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil)
+		if remove != nil || err == nil || !strings.Contains(err.Error(), "CAP_SETPCAP") {
+			t.Errorf("%s without CAP_SETPCAP: err = %v", mode, err)
+		}
+	}
+}

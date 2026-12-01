@@ -85,7 +85,13 @@ Do not change it to `:Z`: that labels the directory private to one container, an
 docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d
 ```
 
-Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict executors` instead names another missing requirement, such as `--proxy` or running `serve` as root.
+Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict executors` instead names another missing requirement, such as `--proxy`, running `serve` as root, or `CAP_SETPCAP`.
+
+When the error comes from `ip6tables-restore` while `iptables-restore` worked, the kernel or container has no usable IPv6 netfilter but does have IPv6 configured beyond `lo`, so `serve` will not leave IPv6 open. Load the `ip6_tables` module (or the nftables equivalents) on the host, or disable IPv6 in the container (`sysctl net.ipv6.conf.all.disable_ipv6=1`, or a Docker network without IPv6); `serve` then restricts IPv4 only.
+
+## `serve` warns that it lacks `CAP_SETPCAP`
+
+`serve` runs as root but without `CAP_SETPCAP`, as under a runtime that drops it while keeping the rest, so it cannot take capabilities out of the bounding set of chat agents' commands and `capture_command_output`. They still run as unprivileged uids, but a setuid or file-capability program could hand them any capability `serve` holds. With `ARTEX_EXEC_EGRESS` off, `serve` warns and runs them with the full bounding set; with it on, `serve` refuses to start, since `CAP_NET_ADMIN` regained that way would undo the restriction. Grant the capability back (`cap_add: [SETPCAP]`, or remove it from `cap_drop`); Docker's default set includes it.
 
 ## Agents cannot reach a lab on the Docker host
 

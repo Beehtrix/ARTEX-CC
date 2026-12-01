@@ -12,6 +12,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// TestLimitExecCapsWithoutSetpcap checks that a process without
+// CAP_SETPCAP, such as the unprivileged test itself, is reported as unable
+// to limit the bounding set and that LimitExecCaps then skips the drop
+// instead of failing.
+func TestLimitExecCapsWithoutSetpcap(t *testing.T) {
+	if holdsSetpcap() {
+		t.Skip("the test holds CAP_SETPCAP")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	caps, err := execCapsToDrop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CanLimitExecCaps() != (len(caps) == 0) {
+		t.Errorf("CanLimitExecCaps = %v with %d capabilities to drop and no CAP_SETPCAP", CanLimitExecCaps(), len(caps))
+	}
+	if err := LimitExecCaps(); err != nil {
+		t.Errorf("LimitExecCaps without CAP_SETPCAP: %v", err)
+	}
+	if after, _ := execCapsToDrop(); len(after) != len(caps) {
+		t.Errorf("bounding set changed from %v to %v", caps, after)
+	}
+}
+
 // TestLimitExecCaps runs itself again as root in a user namespace, where
 // the bounding set is full and CAP_SETPCAP is held, and checks that only
 // CAP_NET_RAW (bit 13) is left.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,31 +15,62 @@ import (
 // thread's bounding set, so a process it starts after dropping root can
 // never regain another one, such as CAP_NET_ADMIN, through a setuid or
 // file-capability binary. CAP_NET_RAW stays for nmap's file capability.
+// Without CAP_SETPCAP it drops nothing; CanLimitExecCaps reports that.
 // The caller must hold the thread with runtime.LockOSThread.
 func LimitExecCaps() error {
-	for c := 0; ; c++ {
-		in, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, uintptr(c), 0, 0, 0)
-		if errors.Is(err, unix.EINVAL) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("reading capability %d: %w", c, err)
-		}
-		if in == 0 || c == unix.CAP_NET_RAW {
-			continue
-		}
+	caps, err := execCapsToDrop()
+	if err != nil || len(caps) == 0 || !holdsSetpcap() {
+		return err
+	}
+	for _, c := range caps {
 		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0); err != nil {
 			return fmt.Errorf("dropping capability %d: %w", c, err)
 		}
 	}
+	return nil
+}
+
+// CanLimitExecCaps reports whether LimitExecCaps leaves only CAP_NET_RAW
+// in the bounding set: whether the process holds CAP_SETPCAP, or there is
+// nothing else to drop.
+func CanLimitExecCaps() bool {
+	caps, err := execCapsToDrop()
+	return err == nil && (len(caps) == 0 || holdsSetpcap())
+}
+
+// execCapsToDrop lists the capabilities in the calling thread's bounding
+// set other than CAP_NET_RAW.
+func execCapsToDrop() ([]int, error) {
+	var out []int
+	for c := 0; ; c++ {
+		in, err := unix.PrctlRetInt(unix.PR_CAPBSET_READ, uintptr(c), 0, 0, 0)
+		if errors.Is(err, unix.EINVAL) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading capability %d: %w", c, err)
+		}
+		if in != 0 && c != unix.CAP_NET_RAW {
+			out = append(out, c)
+		}
+	}
+}
+
+func holdsSetpcap() bool {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	return unix.Capget(&hdr, &data[0]) == nil && data[0].Effective&(1<<unix.CAP_SETPCAP) != 0
 }
 
 // runDropped runs cmd as uid and gid with the bounding set LimitExecCaps
-// leaves, and returns its combined output. It starts cmd from a thread of
+// leaves, in a process group of its own that is killed when cmd's context
+// ends, and returns its combined output. It starts cmd from a thread of
 // its own that is never unlocked, so the runtime discards the thread and
 // its reduced bounding set once the goroutine ends.
 func runDropped(cmd *exec.Cmd, uid, gid int) ([]byte, error) {
 	setCredential(cmd, uid, gid)
+	cmd.SysProcAttr.Setpgid = true
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	started := make(chan error, 1)

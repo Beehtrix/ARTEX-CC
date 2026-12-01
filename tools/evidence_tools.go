@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
@@ -217,6 +218,47 @@ const (
 	commandTimeout       = 30 * time.Second
 )
 
+// execTracker counts the capture_command_output commands running, so
+// serve can end them before it lifts the egress restriction they run
+// under.
+type execTracker struct {
+	mu     sync.Mutex
+	wg     sync.WaitGroup
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newExecTracker() *execTracker {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &execTracker{ctx: ctx, cancel: cancel}
+}
+
+var runningExecs = newExecTracker()
+
+// start counts a command in, unless stop was called. The command must end
+// once ctx is done, and call done when it has.
+func (t *execTracker) start() (ctx context.Context, done func(), ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ctx.Err() != nil {
+		return nil, nil, false
+	}
+	t.wg.Add(1)
+	return t.ctx, t.wg.Done, true
+}
+
+func (t *execTracker) stop() {
+	t.mu.Lock()
+	t.cancel()
+	t.mu.Unlock()
+	t.wg.Wait()
+}
+
+// StopExecs kills the capture_command_output commands still running, with
+// their process groups where they dropped privileges, refuses new ones,
+// and waits for them to end.
+func StopExecs() { runningExecs.stop() }
+
 func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec ExecConfig, risk RiskScorer) Tool {
 	return Tool{
 		Name:     "capture_command_output",
@@ -265,11 +307,18 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				}
 			}
 
+			stopCtx, done, ok := runningExecs.start()
+			if !ok {
+				return errResult("the server is shutting down"), nil
+			}
+			defer done()
 			cmdCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 			defer cancel()
+			defer context.AfterFunc(stopCtx, cancel)()
 
 			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
 			cmd.Env = ExecEnv(os.Environ(), ec.Env)
+			cmd.WaitDelay = 2 * time.Second
 			var output []byte
 			var execErr error
 			if ec.Drop {
@@ -288,6 +337,8 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			if execErr != nil {
 				if exitErr, ok := execErr.(*exec.ExitError); ok {
 					exitCode = exitErr.ExitCode()
+				} else if stopCtx.Err() != nil {
+					return errResult("command stopped: the server is shutting down"), nil
 				} else if cmdCtx.Err() != nil {
 					return errResult("command timed out after 30s"), nil
 				} else {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 )
@@ -756,4 +757,28 @@ func TestSanitizeForFilename(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecTrackerStop(t *testing.T) {
+	tr := newExecTracker()
+	ctx, done, ok := tr.start()
+	if !ok {
+		t.Fatal("start refused before stop")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		tr.stop()
+		close(stopped)
+	}()
+	<-ctx.Done()
+	select {
+	case <-stopped:
+		t.Fatal("stop returned while a command was running")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if _, _, ok := tr.start(); ok {
+		t.Error("start accepted a command after stop")
+	}
+	done()
+	<-stopped
 }

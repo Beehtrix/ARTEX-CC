@@ -674,6 +674,7 @@ func cmdServe(args []string) {
 	var runner *api.Runner
 	var mcpToken string
 	var webIdentity *identity.Signer
+	var setupToken string
 	if *webUI {
 		apiOpts := webAPIOptions(*dataDir, *authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts, reg.Tools(), *claudeBin)
 		if secureCookie != nil {
@@ -711,6 +712,10 @@ func cmdServe(args []string) {
 		apiOpts = append(apiOpts, api.WithRunner(runner))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
+		if setupToken, err = restAPI.IssueSetupToken(); err != nil {
+			slog.Error("generating setup token failed", "err", err)
+			os.Exit(1)
+		}
 	}
 	proxyListen := ""
 	if t != nil {
@@ -765,21 +770,19 @@ func cmdServe(args []string) {
 	if watchesUnowned(restAPI, *stdio) {
 		go restAPI.WatchUnownedChanges(ctx)
 	}
+	// Past this point a failure falls through to the shutdown below, so the
+	// executors stop before their egress restriction is lifted.
+	failed := false
 	if *stdio {
 		slog.Info("serving", "transport", "stdio")
 		if err := srv.ServeStdio(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("stdio server failed", "err", err)
-			os.Exit(1)
+			failed = true
 		}
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
 		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
 		httpServer := &http.Server{Addr: *listen, Handler: handler}
-		setupToken, err := restAPI.IssueSetupToken()
-		if err != nil {
-			slog.Error("generating setup token failed", "err", err)
-			os.Exit(1)
-		}
 		proxyShown := ""
 		if t != nil {
 			proxyShown = publicProxy(t.Addr())
@@ -803,30 +806,31 @@ func cmdServe(args []string) {
 		case err := <-errCh:
 			if err != nil && ctx.Err() == nil {
 				slog.Error("http server failed", "err", err)
-				os.Exit(1)
+				failed = true
 			}
 		case <-ctx.Done():
-			sdCtx, sdCancel := context.WithTimeout(context.Background(), time.Duration(*shutdownSecs)*time.Second)
-			defer sdCancel()
-			// Conversations wrap up through /mcp, so stop them before the HTTP server.
-			runner.StopAll(sdCtx)
-			httpServer.Shutdown(sdCtx)
 		}
+		sdCtx, sdCancel := context.WithTimeout(context.Background(), time.Duration(*shutdownSecs)*time.Second)
+		defer sdCancel()
+		// Conversations wrap up through /mcp, so stop them before the HTTP server.
+		runner.StopAll(sdCtx)
+		httpServer.Shutdown(sdCtx)
 	} else {
 		middleware := listenMiddleware(srv, loadIdentitySigner(*dataDir), listenToken)
 		middleware = append(middleware, loopbackHostOnly(hosts), api.SecurityHeaders)
 		slog.Info("serving", "addr", *listen, "mcp_auth", listenToken != "", "allowed_hosts", hosts)
 		if err := srv.ServeHTTP(ctx, *listen, middleware...); err != nil && ctx.Err() == nil {
 			slog.Error("http server failed", "err", err)
-			os.Exit(1)
+			failed = true
 		}
 	}
 
+	tools.StopExecs()
+	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
 	if removeEgress != nil {
 		removeEgress()
 	}
-	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
-	if proxyFailed.Load() {
+	if failed || proxyFailed.Load() {
 		os.Exit(1)
 	}
 }
@@ -1180,16 +1184,30 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 // re-resolves its domain names.
 const execEgressRefresh = 30 * time.Second
 
+var canLimitExecCaps = tools.CanLimitExecCaps
+
 // setupExecEgress restricts the outbound traffic of the executor uids,
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
 // is none. proxyListen is where the recording proxy listens, empty when it
 // is off. Where the restriction was asked for but cannot apply, it fails
-// rather than let executors out unrestricted.
+// rather than let executors out unrestricted. Without CAP_SETPCAP the
+// executors keep the server's capability bounding set, which would let a
+// setuid or file-capability program hand one of them CAP_NET_ADMIN and
+// undo the restriction, so that fails too; with the mode off it is only
+// warned about, since executors ran with the full bounding set before it
+// was limited.
 func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
-	if err != nil || mode == api.EgressOff {
+	if err != nil {
 		return nil, err
+	}
+	capsLimited := !ec.Drop || canLimitExecCaps()
+	if mode == api.EgressOff {
+		if !capsLimited {
+			slog.Warn("serve lacks CAP_SETPCAP: chat agents' commands and capture_command_output keep the server's full capability bounding set, so a setuid or file-capability program can give them any capability serve holds; grant CAP_SETPCAP to limit it")
+		}
+		return nil, nil
 	}
 	pin, err := api.ResolveEgressPin(os.Getenv)
 	if err != nil {
@@ -1197,6 +1215,9 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	}
 	if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: %s; set it to off to run them unrestricted", mode, reason)
+	}
+	if !capsLimited {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: serve lacks CAP_SETPCAP, so it cannot limit their capability bounding set and a setuid or file-capability program could give them CAP_NET_ADMIN; grant CAP_SETPCAP or set ARTEX_EXEC_EGRESS=off", mode)
 	}
 	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -1226,7 +1247,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	if err := fw.Install(allow); err != nil {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.egress.yml grants: %w", mode, err)
 	}
-	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "uids", fw.UIDRange(), "direct_prefixes", len(allow))
+	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "chain", fw.Chain(), "uids", fw.UIDRange(), "ipv4_only", fw.IPv4Only(), "direct_prefixes", len(allow))
 	var mu sync.Mutex
 	removed := false
 	if mode == api.EgressScope {
