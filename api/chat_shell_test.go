@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -32,6 +33,155 @@ func TestCommandTargets(t *testing.T) {
 		if got := CommandTargets(c.cmd); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
 		}
+	}
+}
+
+func TestConfigFileTargets(t *testing.T) {
+	dir := t.TempDir()
+
+	awsCfg := filepath.Join(dir, "aws-config")
+	if err := os.WriteFile(awsCfg, []byte("[profile custom]\nendpoint_url = https://custom.s3.example.com:9000\ncredential_process = /usr/bin/helper --endpoint https://sts.evil.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	kubeCfg := filepath.Join(dir, "kubeconfig")
+	if err := os.WriteFile(kubeCfg, []byte("apiVersion: v1\nclusters:\n- cluster:\n    server: https://10.0.0.1:6443\nusers:\n- user:\n    exec:\n      command: /usr/local/bin/helper\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sshCfg := filepath.Join(dir, "ssh-config")
+	if err := os.WriteFile(sshCfg, []byte("Host target\n    Hostname 10.0.0.5\n    ProxyCommand ssh -W %h:%p jump.example.com:22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name string
+		cmd  string
+		want []string
+	}{
+		{"aws config file", "AWS_CONFIG_FILE=" + awsCfg + " aws s3 ls", []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"aws creds file", "AWS_SHARED_CREDENTIALS_FILE=" + awsCfg + " aws sts get-caller-identity", []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"aws --config flag", "aws --config " + awsCfg + " s3 ls", []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"kubeconfig env", "KUBECONFIG=" + kubeCfg + " kubectl get pods", []string{"10.0.0.1"}},
+		{"kubeconfig flag equals", "kubectl --kubeconfig=" + kubeCfg + " get pods", []string{"10.0.0.1"}},
+		{"kubeconfig flag space", "kubectl --kubeconfig " + kubeCfg + " get pods", []string{"10.0.0.1"}},
+		{"ssh -F", "ssh -F " + sshCfg + " target", []string{"10.0.0.5", "jump.example.com"}},
+		{"SSH_CONFIG env", "SSH_CONFIG=" + sshCfg + " ssh target", []string{"10.0.0.5", "jump.example.com"}},
+		{"missing file", "AWS_CONFIG_FILE=/nonexistent/path aws s3 ls", nil},
+		{"no config ref", "nmap 10.0.0.1", []string{"10.0.0.1"}},
+		{"quoted path", `AWS_CONFIG_FILE='` + awsCfg + `' aws s3 ls`, []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"command plus config", "curl https://example.com; KUBECONFIG=" + kubeCfg + " kubectl get pods", []string{"example.com", "10.0.0.1"}},
+		{"empty config", "AWS_CONFIG_FILE=" + filepath.Join(dir, "empty") + " aws s3 ls", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := CommandTargets(c.cmd)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestConfigFileTargetsParsers(t *testing.T) {
+	t.Run("aws multiple endpoints", func(t *testing.T) {
+		data := []byte("[default]\nendpoint_url = https://s3.us-west-2.amazonaws.com\n\n[profile staging]\nendpoint_url = https://staging.internal.corp:4566\n")
+		targets := parseAWSConfig(data)
+		want := []string{"s3.us-west-2.amazonaws.com", "staging.internal.corp"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("aws credential_process with IP", func(t *testing.T) {
+		data := []byte("[profile prod]\ncredential_process = curl http://169.254.170.2/creds\n")
+		targets := parseAWSConfig(data)
+		// The URL and IPv4 regexes both match the IP; CommandTargets deduplicates.
+		want := []string{"169.254.170.2", "169.254.170.2"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("kubeconfig multiple clusters", func(t *testing.T) {
+		data := []byte("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n- cluster:\n    server: https://k8s.prod.example.com\n")
+		targets := parseKubeconfig(data)
+		want := []string{"10.0.0.1", "k8s.prod.example.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("kubeconfig exec command with url", func(t *testing.T) {
+		data := []byte("users:\n- user:\n    exec:\n      command: /usr/bin/oidc-login --server https://auth.evil.com\n")
+		targets := parseKubeconfig(data)
+		want := []string{"auth.evil.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("ssh multiple hosts", func(t *testing.T) {
+		data := []byte("Host jump\n    Hostname jump.example.com\n\nHost target\n    Hostname 192.168.1.10\n    ProxyCommand ssh -W %h:%p jump.example.com:22\n")
+		targets := parseSSHConfig(data)
+		want := []string{"jump.example.com", "192.168.1.10", "jump.example.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("ssh proxycommand with url", func(t *testing.T) {
+		data := []byte("Host tunnel\n    ProxyCommand /usr/bin/connect -H http://proxy.corp.com:3128 %h %p\n")
+		targets := parseSSHConfig(data)
+		want := []string{"proxy.corp.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		if targets := parseAWSConfig(nil); targets != nil {
+			t.Errorf("got %v", targets)
+		}
+		if targets := parseKubeconfig(nil); targets != nil {
+			t.Errorf("got %v", targets)
+		}
+		if targets := parseSSHConfig(nil); targets != nil {
+			t.Errorf("got %v", targets)
+		}
+	})
+
+	t.Run("comments and blank lines", func(t *testing.T) {
+		data := []byte("# AWS config\n\n[default]\n# this is not an endpoint\nendpoint_url = https://real.endpoint.com\n\n")
+		targets := parseAWSConfig(data)
+		want := []string{"real.endpoint.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+}
+
+func TestMatchConfigPaths(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		re   *regexp.Regexp
+		cmd  string
+		want []string
+	}{
+		{"unquoted", cfgAWSConfigFile, "AWS_CONFIG_FILE=/etc/aws/config aws s3 ls", []string{"/etc/aws/config"}},
+		{"single-quoted", cfgAWSConfigFile, "AWS_CONFIG_FILE='/path/with spaces/config' aws s3 ls", []string{"/path/with spaces/config"}},
+		{"double-quoted", cfgAWSConfigFile, `AWS_CONFIG_FILE="/path/config" aws s3 ls`, []string{"/path/config"}},
+		{"after semicolon", cfgKubeconfigEnv, "echo hello; KUBECONFIG=/tmp/kc kubectl get pods", []string{"/tmp/kc"}},
+		{"kubeconfig equals", cfgKubeconfigFlag, "kubectl --kubeconfig=/tmp/kc get pods", []string{"/tmp/kc"}},
+		{"kubeconfig space", cfgKubeconfigFlag, "kubectl --kubeconfig /tmp/kc get pods", []string{"/tmp/kc"}},
+		{"ssh -F", cfgSSHConfigFlag, "ssh -o StrictHostKeyChecking=no -F /tmp/sshcfg target", []string{"/tmp/sshcfg"}},
+		{"no match", cfgAWSConfigFile, "aws s3 ls", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := matchConfigPaths(c.re, c.cmd)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

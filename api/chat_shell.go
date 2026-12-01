@@ -549,19 +549,29 @@ func CommandTargets(cmd string) []string {
 		seen[t] = true
 		out = append(out, t)
 	}
-	for _, m := range urlTarget.FindAllString(cmd, -1) {
+	extractTargets(cmd, add)
+	for _, t := range configFileTargets(cmd) {
+		add(t)
+	}
+	return out
+}
+
+// extractTargets applies the URL, IPv4 and host:port regexes to s, calling
+// add for each target found. It does not inspect config files.
+func extractTargets(s string, add func(string)) {
+	for _, m := range urlTarget.FindAllString(s, -1) {
 		if u, err := url.Parse(m); err == nil {
 			add(u.Hostname())
 		}
 	}
-	for _, loc := range ipv4Target.FindAllStringSubmatchIndex(cmd, -1) {
-		if end := loc[1]; end < len(cmd) && (cmd[end] == '.' || cmd[end] == '_' || isAlnum(cmd[end])) {
+	for _, loc := range ipv4Target.FindAllStringSubmatchIndex(s, -1) {
+		if end := loc[1]; end < len(s) && (s[end] == '.' || s[end] == '_' || isAlnum(s[end])) {
 			continue
 		}
 		m := make([]string, 4)
 		for i := range m {
 			if loc[2*i] >= 0 {
-				m[i] = cmd[loc[2*i]:loc[2*i+1]]
+				m[i] = s[loc[2*i]:loc[2*i+1]]
 			}
 		}
 		a, err := netip.ParseAddr(m[1])
@@ -590,12 +600,11 @@ func CommandTargets(cmd string) []string {
 			add(a.String())
 		}
 	}
-	for _, m := range hostPortTarget.FindAllStringSubmatch(cmd, -1) {
+	for _, m := range hostPortTarget.FindAllStringSubmatch(s, -1) {
 		if port, err := strconv.Atoi(m[2]); err == nil && port > 0 && port <= 65535 {
 			add(m[1])
 		}
 	}
-	return out
 }
 
 func isAlnum(c byte) bool {
@@ -611,6 +620,130 @@ func lastAddr(p netip.Prefix) netip.Addr {
 		host -= n
 	}
 	return netip.AddrFrom4(b)
+}
+
+var readFile func(string) ([]byte, error) = os.ReadFile
+
+const maxConfigFileSize = 1 << 20
+
+const cfgPathVal = `(?:'([^']*)'|"([^"]*)"|(\S+))`
+
+var (
+	cfgAWSConfigFile  = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])AWS_CONFIG_FILE=` + cfgPathVal)
+	cfgAWSCredsFile   = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])AWS_SHARED_CREDENTIALS_FILE=` + cfgPathVal)
+	cfgAWSConfigFlag  = regexp.MustCompile(`\baws\b[^;|&]*--config\s+` + cfgPathVal)
+	cfgKubeconfigEnv  = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])KUBECONFIG=` + cfgPathVal)
+	cfgKubeconfigFlag = regexp.MustCompile(`--kubeconfig(?:=|\s+)` + cfgPathVal)
+	cfgSSHConfigFlag  = regexp.MustCompile(`\bssh\b[^;|&]*\s-F\s*` + cfgPathVal)
+	cfgSSHConfigEnv   = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])SSH_CONFIG=` + cfgPathVal)
+)
+
+var (
+	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*=\s*(\S+)`)
+	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*=\s*(.+)`)
+	kubeServerRe  = regexp.MustCompile(`(?i)^\s*server:\s*(\S+)`)
+	kubeCommandRe = regexp.MustCompile(`(?i)^\s*command:\s*(.+)`)
+	sshHostnameRe = regexp.MustCompile(`(?i)^\s*hostname\s+(\S+)`)
+	sshProxyCmdRe = regexp.MustCompile(`(?i)^\s*proxycommand\s+(.+)`)
+)
+
+type cfgFilePattern struct {
+	re    *regexp.Regexp
+	parse func([]byte) []string
+}
+
+var cfgFilePatterns = []cfgFilePattern{
+	{cfgAWSConfigFile, parseAWSConfig},
+	{cfgAWSCredsFile, parseAWSConfig},
+	{cfgAWSConfigFlag, parseAWSConfig},
+	{cfgKubeconfigEnv, parseKubeconfig},
+	{cfgKubeconfigFlag, parseKubeconfig},
+	{cfgSSHConfigFlag, parseSSHConfig},
+	{cfgSSHConfigEnv, parseSSHConfig},
+}
+
+// configFileTargets reads config files referenced by cmd and extracts their
+// network targets. It is best-effort: a file that does not exist or cannot be
+// read is silently skipped.
+func configFileTargets(cmd string) []string {
+	var targets []string
+	seen := map[string]bool{}
+	for _, p := range cfgFilePatterns {
+		for _, path := range matchConfigPaths(p.re, cmd) {
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			data, err := readFile(path)
+			if err != nil || len(data) > maxConfigFileSize {
+				continue
+			}
+			targets = append(targets, p.parse(data)...)
+		}
+	}
+	return targets
+}
+
+func matchConfigPaths(re *regexp.Regexp, cmd string) []string {
+	var paths []string
+	for _, m := range re.FindAllStringSubmatch(cmd, -1) {
+		for _, s := range m[1:] {
+			if s != "" {
+				paths = append(paths, s)
+				break
+			}
+		}
+	}
+	return paths
+}
+
+func parseAWSConfig(data []byte) []string {
+	var targets []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if m := awsEndpointRe.FindStringSubmatch(line); m != nil {
+			if u, err := url.Parse(m[1]); err == nil && u.Hostname() != "" {
+				targets = append(targets, u.Hostname())
+			}
+		}
+		if m := awsCredProcRe.FindStringSubmatch(line); m != nil {
+			extractTargets(strings.TrimSpace(m[1]), func(t string) {
+				targets = append(targets, t)
+			})
+		}
+	}
+	return targets
+}
+
+func parseKubeconfig(data []byte) []string {
+	var targets []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if m := kubeServerRe.FindStringSubmatch(line); m != nil {
+			if u, err := url.Parse(strings.TrimSpace(m[1])); err == nil && u.Hostname() != "" {
+				targets = append(targets, u.Hostname())
+			}
+		}
+		if m := kubeCommandRe.FindStringSubmatch(line); m != nil {
+			extractTargets(strings.TrimSpace(m[1]), func(t string) {
+				targets = append(targets, t)
+			})
+		}
+	}
+	return targets
+}
+
+func parseSSHConfig(data []byte) []string {
+	var targets []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if m := sshHostnameRe.FindStringSubmatch(line); m != nil {
+			targets = append(targets, strings.TrimSpace(m[1]))
+		}
+		if m := sshProxyCmdRe.FindStringSubmatch(line); m != nil {
+			extractTargets(strings.TrimSpace(m[1]), func(t string) {
+				targets = append(targets, t)
+			})
+		}
+	}
+	return targets
 }
 
 // SetUserConfig makes conversations load the user-level Claude Code
