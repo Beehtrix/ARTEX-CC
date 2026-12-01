@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-01
+
+### Fixed
+- Config file scope inspection could OOM on device files (`/dev/zero`, `/proc/self/mem`) passed as config paths. `configFileTargets` now verifies the path is a regular file within the size limit before reading.
+
 ## [0.10.0] - 2026-12-01
 
 ### Security
@@ -487,8 +492,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...HEAD
-[0.9.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...v0.9.0
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.0...v0.8.1
