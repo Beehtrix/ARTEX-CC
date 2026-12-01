@@ -393,6 +393,46 @@ func TestShellRiskNucleiTemplates(t *testing.T) {
 	}
 }
 
+func TestShellRiskNucleiEnvAndFileAccess(t *testing.T) {
+	const envReason = "nuclei exposing environment variables to templates (-env-vars)"
+	const fileReason = "nuclei allowing templates to read local files (-allow-local-file-access)"
+	for _, c := range []struct {
+		cmd    string
+		reason string
+		want   bool
+	}{
+		{"nuclei -u http://t.htb -ev", envReason, true},
+		{"nuclei -ev -u http://t.htb", envReason, true},
+		{"nuclei -u http://t.htb -env-vars", envReason, true},
+		{"nuclei -u http://t.htb --env-vars", envReason, true},
+		{"nuclei -u http://t.htb -ev=true", envReason, true},
+		{"nuclei -u http://t.htb -env-vars=true -t cves/", envReason, true},
+		{"nuclei -u http://t.htb -ev=false", envReason, false},
+		{"nuclei -u http://t.htb -env-vars=false", envReason, false},
+		{"nuclei -u http://t.htb -t cves/ -silent", envReason, false},
+		{"nuclei -u http://t.htb -evx", envReason, false},
+		{"curl http://t.htb -ev", envReason, false},
+		{"nuclei -u http://t.htb -lfa", fileReason, true},
+		{"nuclei -lfa -u http://t.htb", fileReason, true},
+		{"nuclei -u http://t.htb -allow-local-file-access", fileReason, true},
+		{"nuclei -u http://t.htb --allow-local-file-access", fileReason, true},
+		{"nuclei -u http://t.htb -lfa=true", fileReason, true},
+		{"nuclei -u http://t.htb -code -lfa -ev", fileReason, true},
+		{"nuclei -u http://t.htb -lfa=false", fileReason, false},
+		{"nuclei -u http://t.htb -allow-local-file-access=false", fileReason, false},
+		{"nuclei -u http://t.htb -t cves/ -silent", fileReason, false},
+		{"curl http://t.htb -lfa", fileReason, false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, c.reason)
+		if got != c.want {
+			t.Errorf("%s: signal %q = %v, want %v", c.cmd, c.reason, got, c.want)
+		}
+	}
+	if got := ShellRisk("nuclei -u http://t.htb -code -ev -lfa").Score; got < 30+20+20 {
+		t.Errorf("combined score = %d, want at least 70", got)
+	}
+}
+
 func TestShellRiskExcludeField(t *testing.T) {
 	r := ShellRisk("git clone https://github.com/user/repo")
 	if r.Score != shellRiskBase {

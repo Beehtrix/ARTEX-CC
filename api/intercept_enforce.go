@@ -106,6 +106,10 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil},
+	{"nuclei exposing environment variables to templates (-env-vars)", 20,
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil},
+	{"nuclei allowing templates to read local files (-allow-local-file-access)", 20,
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.

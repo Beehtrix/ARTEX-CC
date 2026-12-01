@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Every `traffic_clear` call now writes an `artex.alert` record with `security_rule.name` `audit.tamper` to the agent audit stream (#369), carrying the host pattern, the deleted and kept counts and the caller's verified identity. The alert is written even when the deletion fails, with the error attached, and the tool description says so.
 - The Docker image now pins nuclei 3.11.1 (was 3.3.7), which fixes the advisories for releases before 3.8.0 and 3.10.0 where a scanned target or crafted template could reach code execution, local file reads or environment variable disclosure in the agent container (CVE-2026-76819, CVE-2026-76802, CVE-2026-41645 and others).
 - ShellRisk flags nuclei runs that enable code templates (`-code`, 30 pts) or load templates or workflows from a remote URL (`-turl`, `-wurl`, or a URL passed to `-t`/`-w`; 30 pts).
+- ShellRisk flags nuclei runs that expose environment variables to templates (`-ev`, `-env-vars`; 20 pts) or allow templates to read local files (`-lfa`, `-allow-local-file-access`; 20 pts). Both score below `-code` since they disclose data rather than run commands.
 
 ### Fixed
 - The chat usage gate treated `list_sessions` as state-changing and denied it before the first usage reading, because the server adds it and `switch_engagement` outside the registry list. The gate now knows both, with `list_sessions` read-only and `switch_engagement` gated; `/api/tools` is unchanged.
