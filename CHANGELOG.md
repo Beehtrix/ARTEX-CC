@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- The Docker image now pins nuclei 3.11.1 (was 3.3.7), which fixes the advisories for releases before 3.8.0 and 3.10.0 where a scanned target or crafted template could reach code execution, local file reads or environment variable disclosure in the agent container (CVE-2026-76819, CVE-2026-76802, CVE-2026-41645 and others).
+- ShellRisk flags nuclei runs that enable code templates (`-code`, 30 pts) or load templates or workflows from a remote URL (`-turl`, `-wurl`, or a URL passed to `-t`/`-w`; 30 pts).
+
 ### Fixed
 - The chat usage gate treated `list_sessions` as state-changing and denied it before the first usage reading, because the server adds it and `switch_engagement` outside the registry list. The gate now knows both, with `list_sessions` read-only and `switch_engagement` gated; `/api/tools` is unchanged.
 
