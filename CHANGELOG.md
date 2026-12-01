@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
+### Security
+This release hardens the chat shell against tool-chain exploitation techniques demonstrated by the [ArtexPot](https://nebusec.ai/research/artexpot/) honeypot suite, which achieved 33/36 code execution without prompt injection by exploiting normal pentest operations (deserialization, bytecode shadowing, postinstall scripts, rogue config files, and a privilege gap in the evidence tool). The changes below close the gap where ARTEX's defenses operated only at the command-string level.
+
+- **ShellRisk: deserialization and untrusted binaries.** New signals flag Python deserialization (`pickle.load`, `joblib.load`, `torch.load`, `shelve.open`; 30 pts), unsafe `yaml.load` without SafeLoader (30 pts, excluded when `yaml.safe_load` is present), `eval`/`exec` on file data (20 pts), `chmod +x` (20 pts), relative path execution `./` (20 pts), compilation of target-sourced code (`make`, `gcc`, `cmake`, `cargo build`, `go build`; 20 pts, excluded for `make test/check/clean/lint`), and `git-dumper` (20 pts). The `riskSignal` struct now carries an optional `exclude` regex that suppresses the match when a safe variant is present.
+- **ShellRisk: supply chain and rogue services.** New signals flag npm/yarn/pnpm install from a custom `--registry` (30 pts, excluded for `registry.npmjs.org`), `pip install` from a custom `--index-url`/`--extra-index-url` (30 pts, excluded for `pypi.org`), `mysql` and `redis-cli` connections to potentially rogue servers (20 pts), `git clone` from URL (20 pts, excluded for github.com/gitlab.com/bitbucket.org), and document parsing tools with known RCE history (`exiftool`, poppler utilities, ImageMagick `convert`; 20 pts).
+- **Python bytecode shadowing mitigation.** The chat shell now injects `PYTHONDONTWRITEBYTECODE=1` and `PYTHONSAFEPATH=1` into every command's environment. The first prevents `.pyc` file creation; the second (Python 3.11+) removes the current and script directories from `sys.path` at startup. ShellRisk signals flag `PYTHONPATH=` overrides, `sys.path.insert`/`append`, and `sitecustomize.py`/`usercustomize.py` references.
+- **Config file scope inspection.** `CommandTargets` now reads config files referenced in the command string (AWS configs, kubeconfig, SSH configs) and extracts their network targets, so the scope gate catches indirect access to out-of-scope hosts through config file redirection. Seven regex patterns detect config file references, with parsers for AWS endpoints and credential processes, kubeconfig servers and exec commands, and SSH hostnames and proxy commands. Files over 1 MiB or unreadable are skipped.
+- **`capture_command_output` privilege drop.** The evidence tool's `capture_command_output` previously ran `sh -c <command>` as the MCP server user, bypassing per-conversation uid isolation. When the server can drop privileges (root on Linux, as in Docker), the child process now runs as the base executor uid/gid. Every captured command is also scored by ShellRisk and the risk report is included in the tool response.
+
 ### Added
 - `docker-compose.yml` maps `host.docker.internal` to the Docker host, so agents can reach a lab running on the host on Linux too; the name still has to be in the engagement scope. A new opt-in `docker-compose.selinux.yml` overlay relabels the `~/.claude` bind mount for SELinux hosts, with the shared `:z` label so Claude Code on the host keeps access. See [Docker](https://artex-cc.com/docs/getting-started/#docker).
 - `lease_status` lets an agent check, before it starts work, who holds a claim and how long it has left, so it can pick other work instead of colliding. Pass `intent_ids`, a `host`, or both: it returns each matching intent's holder label, `claim_expires_at`, `seconds_remaining`, whether the claim is live and whether the caller holds it, and for a host the running intents anchored to an asset there and the unrestored target changes recorded on it. It is read-only and never waits for a claim to lapse.
@@ -477,6 +488,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - GitHub Actions CI with PostgreSQL service container
 
 [Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...v0.9.0
+[0.10.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.7.2...v0.8.0
