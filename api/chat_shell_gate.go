@@ -375,16 +375,21 @@ func inlineCommand(prog string, args []string) (string, bool) {
 // when remote, as host:path, unless firstOnly, as for sftp, whose bare
 // destination is a host. With bundled, short options combine getopt style,
 // as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config option and
-// -F an ssh_config file, whose hosts are read too.
+// -F an ssh_config file, whose hosts are read too. With sshConfig, the tool
+// connects over ssh, which reads the default user and system config unless
+// -F is given. programFlags take a local program the tool runs in place of
+// ssh, which is read like a script.
 type hostTool struct {
-	hostFlags   []string
-	valueFlags  []string
-	shellFlags  []string
-	positional  bool
-	firstOnly   bool
-	remotePaths bool
-	bundled     bool
-	sshOptions  bool
+	hostFlags    []string
+	valueFlags   []string
+	shellFlags   []string
+	programFlags []string
+	positional   bool
+	firstOnly    bool
+	remotePaths  bool
+	bundled      bool
+	sshOptions   bool
+	sshConfig    bool
 }
 
 var (
@@ -393,10 +398,10 @@ var (
 	mtrTool   = hostTool{positional: true, bundled: true, valueFlags: []string{"-F", "-I", "-a", "-f", "-m", "-U", "-P", "-L", "-s", "-B", "-i", "-G", "-Q", "-Z", "-M", "-c", "-o", "-y"}}
 	ncTool    = hostTool{positional: true, bundled: true, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
 	// scp's and sftp's options are OpenSSH 9.9's.
-	scpTool  = hostTool{positional: true, remotePaths: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, valueFlags: []string{"-c", "-F", "-i", "-l", "-o", "-P", "-S", "-X"}}
-	sftpTool = hostTool{positional: true, firstOnly: true, remotePaths: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, valueFlags: []string{"-B", "-b", "-c", "-F", "-i", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}}
+	scpTool  = hostTool{positional: true, remotePaths: true, bundled: true, sshOptions: true, sshConfig: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, programFlags: []string{"-S"}, valueFlags: []string{"-c", "-F", "-i", "-l", "-o", "-P", "-S", "-X"}}
+	sftpTool = hostTool{positional: true, firstOnly: true, remotePaths: true, bundled: true, sshOptions: true, sshConfig: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, programFlags: []string{"-S"}, valueFlags: []string{"-B", "-b", "-c", "-F", "-i", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}}
 	// rsync's options are rsync 3.x's, with the aliases its manual lists.
-	rsyncTool = hostTool{positional: true, remotePaths: true, bundled: true, shellFlags: []string{"-e", "--rsh"}, valueFlags: []string{
+	rsyncTool = hostTool{positional: true, remotePaths: true, bundled: true, sshConfig: true, shellFlags: []string{"-e", "--rsh"}, valueFlags: []string{
 		"-B", "-f", "-T", "-M", "-@",
 		"--info", "--debug", "--stderr", "--backup-dir", "--suffix", "--confine-root", "--chmod", "--checksum-choice", "--cc",
 		"--block-size", "--rsync-path", "--max-delete", "--max-size", "--min-size", "--max-alloc", "--partial-dir",
@@ -426,7 +431,7 @@ var hostTools = map[string]hostTool{
 	"nc":         ncTool,
 	"ncat":       ncTool,
 	"netcat":     ncTool,
-	"ssh":        {positional: true, firstOnly: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"}},
+	"ssh":        {positional: true, firstOnly: true, bundled: true, sshOptions: true, sshConfig: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"}},
 	"scp":        scpTool,
 	"sftp":       sftpTool,
 	"rsync":      rsyncTool,
@@ -445,18 +450,25 @@ var hostTools = map[string]hostTool{
 var labTLDs = []string{"test", "example", "invalid", "localhost", "local", "localdomain", "internal", "intranet", "lan", "corp", "home", "private", "htb", "thm"}
 
 var (
-	hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
-	sshToken = regexp.MustCompile(`%.`)
+	hostName   = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
+	hostLabels = regexp.MustCompile(`(?i)^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?)*$`)
+	sshToken   = regexp.MustCompile(`%.`)
 )
+
+// sshSystemConfig is the system-wide config ssh reads after the user's.
+var sshSystemConfig = "/etc/ssh/ssh_config"
 
 // maxSSHConfigFiles bounds how many ssh config files one command's check
 // opens and how many Include patterns it expands, maxSSHIncludeDepth how
-// deep Include lines are followed, and maxHostScanNesting how deep it reads
-// command lines inside command lines, such as a ProxyCommand in rsync -e.
+// deep Include lines are followed, maxHostScanNesting how deep it reads
+// command lines inside command lines, such as a ProxyCommand in rsync -e,
+// and maxCanonicalDomains how many distinct CanonicalDomains it takes, the
+// most ssh accepts on one line.
 const (
-	maxSSHConfigFiles  = 8
-	maxSSHIncludeDepth = 4
-	maxHostScanNesting = 8
+	maxSSHConfigFiles   = 8
+	maxSSHIncludeDepth  = 4
+	maxHostScanNesting  = 8
+	maxCanonicalDomains = 32
 )
 
 // rshEnv are the variables whose value rsync runs as a command line to reach
@@ -467,16 +479,23 @@ var rshEnv = []string{"RSYNC_RSH=", "RSYNC_CONNECT_PROG="}
 // given, calling add for each, and reads the ssh config files they load with
 // read, which reads a file for the gate, at most maxSSHConfigFiles of them.
 // A relative path is below ws.Cwd. limited is set when it leaves out config
-// or a command line past one of its bounds.
+// or a command line past one of its bounds. system is set while it reads
+// the system config, defaults once it has read the default configs, and
+// canonicalize, domains and dests collect what canonicalHosts needs.
 type hostScan struct {
-	ws       Workspace
-	add      func(string)
-	read     func(path string) ([]byte, bool)
-	files    int
-	includes int
-	nesting  int
-	seen     map[string]bool
-	limited  bool
+	ws           Workspace
+	add          func(string)
+	read         func(path string) ([]byte, bool)
+	files        int
+	includes     int
+	nesting      int
+	seen         map[string]bool
+	limited      bool
+	system       bool
+	defaults     bool
+	canonicalize bool
+	domains      []string
+	dests        []string
 }
 
 // command calls add for the hosts the network tools in cmd name.
@@ -506,6 +525,7 @@ func (s *hostScan) command(cmd string) {
 		if !ok {
 			continue
 		}
+		defaults, connects := tool.sshConfig, false
 		for i := 0; i < len(args); i++ {
 			a := args[i]
 			if strings.HasPrefix(a, "-") {
@@ -519,6 +539,9 @@ func (s *hostScan) command(cmd string) {
 				if !ssh && !host && !shell && !slices.Contains(tool.valueFlags, flag) {
 					continue
 				}
+				if ssh && flag == "-F" {
+					defaults = false
+				}
 				if !hasVal {
 					if i+1 == len(args) {
 						continue
@@ -531,6 +554,10 @@ func (s *hostScan) command(cmd string) {
 					s.sshOption(val, 0)
 				case ssh && val != "none":
 					s.cmdConfig(val)
+				case host && tool.sshConfig:
+					for _, h := range strings.Split(val, ",") {
+						s.dest(h)
+					}
 				case host:
 					for _, h := range strings.Split(val, ",") {
 						hostWord(h, s.add)
@@ -550,10 +577,92 @@ func (s *hostScan) command(cmd string) {
 					continue
 				}
 			}
-			hostWord(strings.TrimPrefix(a, "@"), s.add)
+			if tool.sshConfig {
+				connects = true
+				s.dest(strings.TrimPrefix(a, "@"))
+			} else {
+				hostWord(strings.TrimPrefix(a, "@"), s.add)
+			}
 			if tool.firstOnly {
 				break
 			}
+		}
+		if defaults && connects {
+			s.defaultConfigs()
+		}
+	}
+}
+
+// dest calls add for an ssh destination or HostName, which ssh
+// canonicalizes too, as hostWord does, and keeps its
+// name, minus a user@ prefix and a :port suffix, for canonicalHosts: up to
+// one more than maxScopeTargets distinct names, since that many with a
+// valid CanonicalDomains entry already name more targets than the gate
+// checks.
+func (s *hostScan) dest(w string) {
+	hostWord(w, s.add)
+	if strings.Contains(w, "://") || strings.Contains(w, "[") {
+		return
+	}
+	if i := strings.LastIndexByte(w, '@'); i >= 0 {
+		w = w[i+1:]
+	}
+	w, _, _ = strings.Cut(w, ":")
+	w = strings.ToLower(w)
+	if _, err := netip.ParseAddr(w); err == nil || !hostLabels.MatchString(w) || slices.Contains(s.dests, w) || len(s.dests) > maxScopeTargets {
+		return
+	}
+	s.dests = append(s.dests, w)
+}
+
+// defaultConfigs reads, once per scan, the configs ssh loads when no -F is
+// given: the user config, ~/.ssh/config, then the system config. ssh takes ~
+// from the passwd entry, the workspace for an executor account, else the
+// server user's home, while HOME is the directory the command starts in,
+// so below Cwd and Root are both read. A default that does not exist does
+// not count against the read caps, so it denies no ordinary command; each
+// costs one lstat of a fixed path.
+func (s *hostScan) defaultConfigs() {
+	if s.defaults {
+		return
+	}
+	s.defaults = true
+	var homes []string
+	if !s.ws.Drop {
+		if h, err := os.UserHomeDir(); err == nil {
+			homes = append(homes, h)
+		}
+	}
+	for _, h := range append(homes, s.ws.Cwd, s.ws.Root) {
+		if h == "" {
+			continue
+		}
+		if p := filepath.Join(h, ".ssh", "config"); exists(p) {
+			s.config(p, 0)
+		}
+	}
+	if exists(sshSystemConfig) {
+		s.system = true
+		s.config(sshSystemConfig, 0)
+		s.system = false
+	}
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// canonicalHosts calls add for the names ssh canonicalizes a destination
+// to, <host>.<domain> for each CanonicalDomains entry, when an option or
+// config file the scan read sets CanonicalizeHostname yes or always.
+func (s *hostScan) canonicalHosts() {
+	if !s.canonicalize {
+		return
+	}
+	for _, h := range s.dests {
+		for _, d := range s.domains {
+			hostWord(h+"."+d, s.add)
 		}
 	}
 }
@@ -610,10 +719,26 @@ func (s *hostScan) sshOption(opt string, depth int) {
 	val := sshToken.ReplaceAllString(raw, "x")
 	switch strings.ToLower(opt[:i]) {
 	case "hostname":
-		hostWord(strings.Trim(val, `"'`), s.add)
+		s.dest(strings.Trim(val, `"'`))
 	case "proxyjump":
 		for _, h := range strings.Split(strings.Trim(val, `"'`), ",") {
-			hostWord(strings.TrimSpace(h), s.add)
+			s.dest(strings.TrimSpace(h))
+		}
+	case "canonicalizehostname":
+		if v := strings.ToLower(strings.Trim(raw, `"'`)); v == "yes" || v == "always" {
+			s.canonicalize = true
+		}
+	case "canonicaldomains":
+		for _, d := range strings.Fields(strings.Trim(raw, `"'`)) {
+			d = strings.ToLower(strings.Trim(d, "."))
+			if slices.Contains(s.domains, d) {
+				continue
+			}
+			if len(s.domains) == maxCanonicalDomains {
+				s.limited = true
+				return
+			}
+			s.domains = append(s.domains, d)
 		}
 	case "proxycommand", "localcommand", "knownhostscommand":
 		s.command(val)
@@ -642,14 +767,24 @@ func (s *hostScan) sshOption(opt string, depth int) {
 // ssh does in a user config, which -F and -o are, a relative pattern is
 // below ~/.ssh, where ~ is the home directory ssh looks up: the workspace,
 // the executor account's home, under Drop, else the server user's, and
-// ~user/ is that account's home. Only the last path element may hold a
-// wildcard, so expanding one is a single directory read.
+// ~user/ is that account's home. In the system config and the files it
+// includes, a relative pattern is beside it, and ssh refuses a ~ one. Only
+// the last path element may hold a wildcard, so expanding one is a single
+// directory read.
 func (s *hostScan) include(pattern string, depth int) {
 	if s.files >= maxSSHConfigFiles || s.includes >= maxSSHConfigFiles {
 		s.limited = true
 		return
 	}
 	s.includes++
+	if s.system {
+		if strings.HasPrefix(pattern, "~") {
+			return
+		}
+		if !filepath.IsAbs(pattern) {
+			pattern = filepath.Join(filepath.Dir(sshSystemConfig), pattern)
+		}
+	}
 	home := s.ws.Root
 	if !s.ws.Drop {
 		home, _ = os.UserHomeDir()
@@ -1011,10 +1146,14 @@ func scriptArgs(prog string, args []string) []string {
 		in, ok = pythonInterpreter, true
 	}
 	if !ok {
+		var files []string
 		if strings.Contains(prog, "/") {
-			return []string{prog}
+			files = append(files, prog)
 		}
-		return nil
+		if tool := hostTools[name]; tool.programFlags != nil {
+			files = append(files, tool.programs(args)...)
+		}
+		return files
 	}
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -1055,6 +1194,34 @@ func scriptArgs(prog string, args []string) []string {
 		}
 	}
 	return files
+}
+
+// programs lists the local programs args give the tool's programFlags, such
+// as scp -S prog, by path: a bare name is looked up in PATH, as for a
+// command.
+func (t hostTool) programs(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		flag, val, hasVal := shortFlag(a, t.hostFlags, t.valueFlags, t.shellFlags)
+		if !slices.Contains(t.hostFlags, flag) && !slices.Contains(t.valueFlags, flag) && !slices.Contains(t.shellFlags, flag) {
+			continue
+		}
+		if !hasVal && i+1 < len(args) {
+			i++
+			val = args[i]
+		}
+		if slices.Contains(t.programFlags, flag) && strings.Contains(val, "/") {
+			out = append(out, val)
+		}
+	}
+	return out
 }
 
 func scriptText(data []byte) string {

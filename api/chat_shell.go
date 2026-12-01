@@ -586,6 +586,7 @@ func (c *shellCommand) findTargets() []string {
 		extractTargets(s.text, add)
 		hosts.command(s.text)
 	}
+	hosts.canonicalHosts()
 	c.hostsLimited = c.hostsLimited || hosts.limited
 	return out
 }
