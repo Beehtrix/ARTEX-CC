@@ -189,13 +189,15 @@ func simpleCommand(words []string) (string, []string) {
 // must not be read as one. Without positional, only hostFlags name hosts;
 // with firstOnly, only the first positional argument does, as for ssh, where
 // the rest is the remote command. With bundled, short options combine getopt
-// style, as in -vp 22 or -p22.
+// style, as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config
+// option, whose hosts are read too.
 type hostTool struct {
 	hostFlags  []string
 	valueFlags []string
 	positional bool
 	firstOnly  bool
 	bundled    bool
+	sshOptions bool
 }
 
 var (
@@ -221,7 +223,7 @@ var hostTools = map[string]hostTool{
 	"nc":         ncTool,
 	"ncat":       ncTool,
 	"netcat":     ncTool,
-	"ssh":        {positional: true, firstOnly: true, bundled: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"}},
+	"ssh":        {positional: true, firstOnly: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"}},
 	"ping":       pingTool,
 	"ping6":      pingTool,
 	"traceroute": traceTool,
@@ -236,7 +238,10 @@ var hostTools = map[string]hostTool{
 // networks use for hosts.
 var labTLDs = []string{"test", "example", "invalid", "localhost", "local", "localdomain", "internal", "intranet", "lan", "corp", "home", "private", "htb", "thm"}
 
-var hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
+var (
+	hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
+	sshToken = regexp.MustCompile(`%.`)
+)
 
 // hostWordTargets calls add for the bare host names the network tools in
 // cmd are given as arguments.
@@ -255,6 +260,12 @@ func hostWordTargets(cmd string, add func(string)) {
 					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags)
 				}
 				switch {
+				case tool.sshOptions && flag == "-o":
+					if !hasVal && i+1 < len(args) {
+						i++
+						val = args[i]
+					}
+					sshOption(val, add)
 				case slices.Contains(tool.hostFlags, flag):
 					if !hasVal && i+1 < len(args) {
 						i++
@@ -278,6 +289,30 @@ func hostWordTargets(cmd string, add func(string)) {
 				break
 			}
 		}
+	}
+}
+
+// sshOption calls add for the hosts an ssh_config option, given as
+// "Key value" or "Key=value", connects to: HostName, each ProxyJump hop, and
+// the host words of the ProxyCommand and LocalCommand commands, where the
+// %h and %p tokens name no host. A token is read as a label, so
+// %h.evil.com still names a host below evil.com.
+func sshOption(opt string, add func(string)) {
+	opt = strings.TrimSpace(sshToken.ReplaceAllString(opt, "x"))
+	i := strings.IndexAny(opt, "= \t")
+	if i < 0 {
+		return
+	}
+	val := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(opt[i:]), "="))
+	switch strings.ToLower(opt[:i]) {
+	case "hostname":
+		hostWord(strings.Trim(val, `"'`), add)
+	case "proxyjump":
+		for _, h := range strings.Split(strings.Trim(val, `"'`), ",") {
+			hostWord(strings.TrimSpace(h), add)
+		}
+	case "proxycommand", "localcommand":
+		hostWordTargets(val, add)
 	}
 }
 
@@ -385,40 +420,78 @@ func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 // interpreter describes how a script interpreter takes its script: a short
 // option with a letter in inline, or a long option in inlineLong, means the
 // code is on the command line or a module runs, so no script file follows;
-// valueFlags take a value that is not the script, attached or as the next
-// argument; attached letters take the rest of their word, if any, and never
-// the next argument. Short options combine getopt style, so in -I/lib or
-// -Wignore the value's letters are not options.
+// valueFlags take a value that is not the script, attached, after = or as
+// the next argument, and of those, preload take a file the interpreter runs
+// before the script; attached letters take the rest of their word, if any,
+// and never the next argument. Short options combine getopt style, so in
+// -I/lib or -Wignore the value's letters are not options.
 type interpreter struct {
 	inline     string
 	inlineLong []string
 	valueFlags []string
+	preload    []string
 	attached   string
 }
 
 // shortOptions reads a bundle of short options, such as -lne or -I/lib: it
-// reports whether one of them takes inline code, and whether the last one
-// takes the next argument as its value.
-func (in interpreter) shortOptions(a string) (inline, next bool) {
+// reports whether one of them takes inline code, or else the one that takes
+// a value, with the rest of the word as that value.
+func (in interpreter) shortOptions(a string) (inline bool, flag, val string) {
 	for j := 1; j < len(a); j++ {
 		c := a[j]
 		switch {
 		case a[0] == '-' && strings.IndexByte(in.inline, c) >= 0:
-			return true, false
+			return true, "", ""
 		case slices.Contains(in.valueFlags, a[:1]+string(c)):
-			return false, j+1 == len(a)
+			return false, a[:1] + string(c), a[j+1:]
 		case strings.IndexByte(in.attached, c) >= 0:
-			return false, false
+			return false, "", ""
 		}
 	}
-	return false, false
+	return false, "", ""
 }
 
 var (
-	shellInterpreter  = interpreter{inline: "c", valueFlags: []string{"-o", "-O", "+o", "+O"}}
-	pythonInterpreter = interpreter{inline: "cm", valueFlags: []string{"-W", "-X", "-Q"}}
-	nodeInterpreter   = interpreter{inline: "ep", inlineLong: []string{"--eval", "--print"}, valueFlags: []string{"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}}
-	pythonName        = regexp.MustCompile(`^(python|pypy)[0-9.]*$`)
+	shellInterpreter = interpreter{
+		inline:     "c",
+		valueFlags: []string{"-o", "-O", "+o", "+O", "--rcfile", "--init-file"},
+		preload:    []string{"--rcfile", "--init-file"},
+	}
+	pythonInterpreter = interpreter{inline: "cm", valueFlags: []string{"-W", "-X", "-Q", "--check-hash-based-pycs"}}
+	nodeInterpreter   = interpreter{
+		inline:     "ep",
+		inlineLong: []string{"--eval", "--print", "--run"},
+		valueFlags: []string{
+			"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+			"--allow-fs-read", "--allow-fs-write", "--build-snapshot-config", "--cpu-prof-dir",
+			"--cpu-prof-interval", "--cpu-prof-name", "--diagnostic-dir", "--disable-proto", "--disable-warning",
+			"--dns-result-order", "--env-file", "--env-file-if-exists", "--experimental-config-file",
+			"--experimental-default-type", "--experimental-sea-config", "--experimental-test-isolation",
+			"--heap-prof-dir", "--heap-prof-interval", "--heap-prof-name", "--heapsnapshot-near-heap-limit",
+			"--heapsnapshot-signal", "--icu-data-dir", "--input-type", "--debug-port", "--inspect-port",
+			"--inspect-publish-uid", "--localstorage-file", "--max-http-header-size",
+			"--max-old-space-size-percentage", "--network-family-autoselection-attempt-timeout",
+			"--openssl-config", "--redirect-warnings", "--report-directory", "--report-dir", "--report-filename",
+			"--report-signal", "--secure-heap", "--secure-heap-min", "--snapshot-blob", "--test-concurrency",
+			"--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+			"--test-coverage-include", "--test-coverage-lines", "--test-name-pattern", "--test-reporter",
+			"--test-reporter-destination", "--test-shard", "--test-skip-pattern", "--test-timeout", "--title",
+			"--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
+			"--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size",
+			"--watch-kill-signal", "--watch-path",
+		},
+		preload: []string{"-r", "--require", "--import", "--loader", "--experimental-loader"},
+	}
+	rubyInterpreter = interpreter{
+		inline: "e",
+		valueFlags: []string{
+			"-I", "-r", "-C", "-E", "--encoding", "--external-encoding", "--internal-encoding", "--dump",
+			"--enable", "--disable", "--parser", "--backtrace-limit", "--crash-report",
+		},
+		preload:  []string{"-r"},
+		attached: "iFKWx",
+	}
+	pythonName = regexp.MustCompile(`^(python|pypy)[0-9.]*$`)
 )
 
 var interpreters = map[string]interpreter{
@@ -431,7 +504,7 @@ var interpreters = map[string]interpreter{
 	"source": {},
 	".":      {},
 	"perl":   {inline: "eE", valueFlags: []string{"-I", "-M", "-m"}, attached: "iCdDFVx"},
-	"ruby":   {inline: "e", valueFlags: []string{"-I", "-r", "-C", "-E"}, attached: "iFKWx"},
+	"ruby":   rubyInterpreter,
 	"node":   nodeInterpreter,
 	"nodejs": nodeInterpreter,
 	"php":    {inline: "rR", valueFlags: []string{"-c", "-d", "-z"}},
@@ -446,9 +519,9 @@ type gateScript struct {
 }
 
 // executedScripts reads the scripts cmd runs, by path (./x.sh, tools/scan)
-// or through an interpreter (bash x.sh, python3 x.py, source env.sh), with
-// comment lines left out. Only text files below the workspace's Root are
-// read.
+// or through an interpreter (bash x.sh, python3 x.py, source env.sh), and
+// the files an interpreter preloads (node -r a.js), with comment lines left
+// out. Only text files below the workspace's Root are read.
 func executedScripts(cmd string, ws Workspace) []gateScript {
 	if ws.Root == "" {
 		return nil
@@ -456,29 +529,28 @@ func executedScripts(cmd string, ws Workspace) []gateScript {
 	var out []gateScript
 	seen := map[string]bool{}
 	for _, seg := range shellSegments(cmd) {
-		if len(out) == maxGateScripts {
-			break
+		for _, script := range scriptArgs(simpleCommand(seg)) {
+			if len(out) == maxGateScripts {
+				return out
+			}
+			path := ws.path(script)
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			data, ok := readGateFile(path, ws, true)
+			if !ok || slices.Contains(data, 0) {
+				continue
+			}
+			out = append(out, gateScript{name: script, text: scriptText(data)})
 		}
-		script := scriptArg(simpleCommand(seg))
-		if script == "" {
-			continue
-		}
-		path := ws.path(script)
-		if seen[path] {
-			continue
-		}
-		seen[path] = true
-		data, ok := readGateFile(path, ws, true)
-		if !ok || slices.Contains(data, 0) {
-			continue
-		}
-		out = append(out, gateScript{name: script, text: scriptText(data)})
 	}
 	return out
 }
 
-// scriptArg is the script file that prog, run with args, executes, or empty.
-func scriptArg(prog string, args []string) string {
+// scriptArgs lists the files that prog, run with args, executes: the files
+// its interpreter options preload, then the script.
+func scriptArgs(prog string, args []string) []string {
 	name := filepath.Base(prog)
 	in, ok := interpreters[name]
 	if !ok && pythonName.MatchString(name) {
@@ -486,39 +558,49 @@ func scriptArg(prog string, args []string) string {
 	}
 	if !ok {
 		if strings.Contains(prog, "/") {
-			return prog
+			return []string{prog}
 		}
-		return ""
+		return nil
 	}
+	var files []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		long, _, _ := strings.Cut(a, "=")
+		flag, val, hasVal := strings.Cut(a, "=")
 		switch {
 		// A shell takes - as --; other interpreters then read stdin, and
 		// the next argument is read too, to be safe.
 		case a == "--", a == "-":
 			if i+1 < len(args) {
-				return args[i+1]
+				files = append(files, args[i+1])
 			}
-			return ""
-		case slices.Contains(in.inlineLong, long):
-			return ""
-		case slices.Contains(in.valueFlags, a):
-			i++
+			return files
+		case slices.Contains(in.inlineLong, flag):
+			return files
+		case slices.Contains(in.valueFlags, flag):
 		case strings.HasPrefix(a, "--"):
+			continue
 		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
-			inline, next := in.shortOptions(a)
+			var inline bool
+			inline, flag, val = in.shortOptions(a)
 			if inline {
-				return ""
+				return files
 			}
-			if next {
-				i++
+			if flag == "" {
+				continue
 			}
+			hasVal = val != ""
 		default:
-			return a
+			return append(files, a)
+		}
+		if !hasVal && i+1 < len(args) {
+			i++
+			val = args[i]
+		}
+		if slices.Contains(in.preload, flag) && val != "" {
+			files = append(files, val)
 		}
 	}
-	return ""
+	return files
 }
 
 func scriptText(data []byte) string {
