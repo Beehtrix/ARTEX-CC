@@ -51,6 +51,7 @@ type Store interface {
 	Edges(ctx context.Context, explorationID int64, limit int) ([]Edge, error)
 	ListChanges(ctx context.Context, explorationID, taskID int64, after ChangeCursor, limit int) ([]Change, error)
 	ListClaims(ctx context.Context, explorationID int64, owner string) ([]HeldClaim, error)
+	IntentLeases(ctx context.Context, explorationID int64, intentIDs []int64, host string) ([]ClaimLease, error)
 	Root(ctx context.Context, explorationID int64) (description, goal string, err error)
 	AddConstraint(ctx context.Context, explorationID int64, kind, text, origin string) (int64, error)
 	ListConstraints(ctx context.Context, explorationID int64) ([]Constraint, error)

@@ -15,6 +15,7 @@ func RegisterAll(reg *Registry, store Store, taskID, explorationID int64) {
 	RegisterWrapupTools(reg, store, explorationID)
 	RegisterChangeTools(reg, store, taskID, explorationID)
 	RegisterTargetChangeTools(reg, store, explorationID)
+	RegisterLeaseTools(reg, store, explorationID)
 	RegisterExportTools(reg, store, taskID, explorationID)
 	RegisterIngestTools(reg, store, taskID, explorationID)
 }

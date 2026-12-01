@@ -442,3 +442,65 @@ func TestReleaseHolderClaims(t *testing.T) {
 		t.Errorf("released intent not taken over at once: %+v, %v", claim, err)
 	}
 }
+
+func TestIntentLeases(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "intent-leases")
+	_, otherExp := testEngagement(t, s, "intent-leases-other")
+	run := fmt.Sprintf("r%d", time.Now().UnixNano())
+	host := "lease." + run + ".example.test"
+	web := insertAsset(t, s, "url", "https://"+strings.ToUpper(host)+"/admin")
+	elsewhere := insertAsset(t, s, "domain", "elsewhere."+run+".example.test")
+
+	live := addIntent(t, s, expID, "live on host", web)
+	lapsed := addIntent(t, s, expID, "lapsed on host", web)
+	open := addIntent(t, s, expID, "open on host", web)
+	away := addIntent(t, s, expID, "running elsewhere", elsewhere)
+	foreign := addIntent(t, s, otherExp, "other engagement", web)
+	for _, id := range []int64{live, lapsed, away, foreign} {
+		if _, err := s.ClaimIntent(ctx, id, "sess-a", 30*time.Minute); err != nil {
+			t.Fatalf("ClaimIntent: %v", err)
+		}
+	}
+	lapseClaim(t, s, lapsed, time.Minute)
+
+	leases, err := s.IntentLeases(ctx, expID, nil, host+".")
+	if err != nil {
+		t.Fatalf("IntentLeases: %v", err)
+	}
+	var ids []int64
+	for _, l := range leases {
+		ids = append(ids, l.IntentID)
+	}
+	if !slices.Equal(ids, []int64{live, lapsed}) {
+		t.Fatalf("host leases = %v, want running intents %d and %d", ids, live, lapsed)
+	}
+	l := leases[0]
+	if l.Owner != "sess-a" || l.State != "running" || l.Summary != "live on host" || !l.OnHost ||
+		l.ExpiresAt == nil || l.Remaining < 29*time.Minute || l.Remaining > 30*time.Minute {
+		t.Errorf("live lease = %+v", l)
+	}
+	if leases[1].Remaining >= 0 {
+		t.Errorf("lapsed lease remaining = %v, want negative", leases[1].Remaining)
+	}
+
+	leases, err = s.IntentLeases(ctx, expID, []int64{open, away, foreign}, "")
+	if err != nil {
+		t.Fatalf("IntentLeases: %v", err)
+	}
+	ids = ids[:0]
+	for _, l := range leases {
+		ids = append(ids, l.IntentID)
+		if l.OnHost {
+			t.Errorf("intent %d on host without a host", l.IntentID)
+		}
+	}
+	if !slices.Equal(ids, []int64{open, away}) {
+		t.Errorf("leases by id = %v, want %d and %d from this engagement", ids, open, away)
+	}
+	if leases[0].ExpiresAt != nil || leases[0].Owner != "" {
+		t.Errorf("open intent lease = %+v", leases[0])
+	}
+}

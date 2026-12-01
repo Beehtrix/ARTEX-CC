@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -375,4 +376,46 @@ func (s *Store) ListClaims(ctx context.Context, explorationID int64, owner strin
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// IntentLeases returns the engagement's intents among intentIDs, in any
+// state, and its running intents anchored to an asset at host. Remaining is
+// measured on the database clock.
+func (s *Store) IntentLeases(ctx context.Context, explorationID int64, intentIDs []int64, host string) ([]tools.ClaimLease, error) {
+	if intentIDs == nil {
+		intentIDs = []int64{}
+	}
+	rows, err := s.QueryContext(ctx, `WITH on_host AS (
+			SELECT DISTINCT an.node_id
+			FROM exploration_anchors an
+			JOIN assets a ON a.id = an.asset_id
+			WHERE $3 <> '' AND `+assetHostMatches("$3")+`
+		)
+		SELECT n.id, n.state, COALESCE(n.payload->>'summary', ''), COALESCE(n.owner, ''), n.claim_expires_at,
+			COALESCE(EXTRACT(EPOCH FROM n.claim_expires_at - now()), 0)::float8,
+			n.id IN (SELECT node_id FROM on_host)
+		FROM exploration_nodes n
+		WHERE n.exploration_id = $1 AND n.kind = 'intent'
+		  AND (n.id = ANY($2) OR (n.state = 'running' AND n.id IN (SELECT node_id FROM on_host)))
+		ORDER BY n.id`, explorationID, intentIDs, normalizeHost(host))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []tools.ClaimLease{}
+	for rows.Next() {
+		var l tools.ClaimLease
+		var expires sql.NullTime
+		var secs float64
+		if err := rows.Scan(&l.IntentID, &l.State, &l.Summary, &l.Owner, &expires, &secs, &l.OnHost); err != nil {
+			return nil, err
+		}
+		if expires.Valid {
+			t := expires.Time.UTC()
+			l.ExpiresAt = &t
+		}
+		l.Remaining = time.Duration(secs * float64(time.Second))
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }
