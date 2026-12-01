@@ -31,16 +31,28 @@ FROM alpine:3.21
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/SREsAreHumanToo/ARTEX-CC"
 # Claude Code's Bash tool needs bash; chat agents run their commands with it.
+# Bump with --build-arg or here, to a version from
+# `npm view @anthropic-ai/claude-code version`.
+ARG CLAUDE_CODE_VERSION=2.1.333
 RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 \
-    && npm install -g @anthropic-ai/claude-code@latest \
+    && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 # --------------------------------------------------------- pentest tools ---
 # nmap, ldapsearch, smbclient, rpcclient, curl, wget, john, netcat, socat,
 # ssh, dig, impacket, bloodhound-python, evil-winrm, nuclei, ffuf.
 # Set --build-arg PENTEST_TOOLS=0 to skip this layer.
+# Python packages install from docker/requirements.txt, a hashed lock; to
+# change them, edit docker/requirements.in and run `make docker-requirements`.
+# To bump nuclei or ffuf, set the version and copy the linux_amd64 and
+# linux_arm64 SHA-256 from that release's *_checksums.txt.
 ARG PENTEST_TOOLS=1
 ARG NUCLEI_VERSION=3.3.7
+ARG NUCLEI_SHA256_AMD64=725ef892fcffd1b03ad4f0874942fc4b623c0419b6b6c6c91fe4a5a65671f77c
+ARG NUCLEI_SHA256_ARM64=a07744736613c73fa2c3aef63e176941e3de95fa76feb4870551a1c444ce7704
 ARG FFUF_VERSION=2.1.0
+ARG FFUF_SHA256_AMD64=fc2c82736c14dcbea4daf3d3cf3878c1c4773008ba45c2bc0fceba7d17b40bb5
+ARG FFUF_SHA256_ARM64=6ae920d09d5202762fca21967a460c6fb88135bdfa806bee4d3d2c430dcedeea
+COPY docker/requirements.txt /tmp/requirements.txt
 RUN set -eux; \
     if [ "${PENTEST_TOOLS}" != "1" ]; then exit 0; fi; \
     apk add --no-cache --virtual .pentest-build-deps \
@@ -52,7 +64,7 @@ RUN set -eux; \
         unzip \
         libcap-utils \
     && apk add --no-cache \
-        python3 py3-pip py3-cryptography \
+        python3 py3-pip \
         ruby \
         nmap nmap-scripts \
         openldap-clients \
@@ -64,18 +76,22 @@ RUN set -eux; \
         bind-tools \
         libffi krb5-libs \
     && pip install --break-system-packages --no-cache-dir \
-        impacket \
-        bloodhound \
+        --require-hashes -r /tmp/requirements.txt \
     && gem install --no-document evil-winrm \
-    && ARCH="$(apk --print-arch)" \
-    && case "$ARCH" in x86_64) DLARCH=amd64;; aarch64) DLARCH=arm64;; *) DLARCH="$ARCH";; esac \
+    && case "$(apk --print-arch)" in \
+         x86_64) NUCLEI_SHA256="$NUCLEI_SHA256_AMD64" FFUF_SHA256="$FFUF_SHA256_AMD64" DLARCH=amd64;; \
+         aarch64) NUCLEI_SHA256="$NUCLEI_SHA256_ARM64" FFUF_SHA256="$FFUF_SHA256_ARM64" DLARCH=arm64;; \
+         *) echo "no pinned nuclei/ffuf checksums for $(apk --print-arch)" >&2; exit 1;; \
+       esac \
     && wget -qO /tmp/nuclei.zip \
          "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${DLARCH}.zip" \
+    && wget -qO /tmp/ffuf.tar.gz \
+         "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${DLARCH}.tar.gz" \
+    && printf '%s  %s\n' "$NUCLEI_SHA256" /tmp/nuclei.zip "$FFUF_SHA256" /tmp/ffuf.tar.gz \
+       | sha256sum -c - \
     && unzip -oq /tmp/nuclei.zip nuclei -d /usr/local/bin \
     && chmod +x /usr/local/bin/nuclei \
-    && wget -qO- \
-         "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/ffuf_${FFUF_VERSION}_linux_${DLARCH}.tar.gz" \
-       | tar -xzf - -C /usr/local/bin ffuf \
+    && tar -xzf /tmp/ffuf.tar.gz -C /usr/local/bin ffuf \
     && chmod +x /usr/local/bin/ffuf \
     && setcap cap_net_raw+eip /usr/bin/nmap \
     && apk del .pentest-build-deps \
