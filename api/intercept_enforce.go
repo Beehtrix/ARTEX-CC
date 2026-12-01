@@ -298,6 +298,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	}
 	if call.ToolName == "Bash" {
 		sc := newShellCommand(call.command(), runner.commandWorkspace(call.Conversation, call.Cwd))
+		if sc.tooManyReads {
+			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads)), nil
+		}
 		targets := sc.targets()
 		if len(targets) > maxScopeTargets {
 			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets)), nil

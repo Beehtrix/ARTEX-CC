@@ -741,6 +741,13 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "big.sh"), []byte("nmap"+ips(20000)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	links := make([]string, maxGateReads+1)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("big.sh", filepath.Join(ws, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h := a.RunnerHookHandler()
 	for _, c := range []struct {
 		cmd    string
@@ -752,6 +759,7 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 		{"nmap" + ips(maxScopeTargets+1), nil, "more than 64 distinct targets"},
 		{"nmap" + ips(50000), nil, "more than 64 distinct targets"},
 		{"bash big.sh", nil, "more than 64 distinct targets"},
+		{"bash " + strings.Join(links, "; bash "), nil, "more than 16 scripts and config files"},
 	} {
 		store.scopeChecks = nil
 		body, _ := json.Marshal(map[string]any{"conversation": conv.ID, "tool_name": "Bash", "tool_input": map[string]string{"command": c.cmd}})
@@ -898,5 +906,52 @@ func TestExecutedScripts(t *testing.T) {
 	}
 	if r := newShellCommand("rm -rf build; bash link.sh", ws).risk(); r.Level != riskHigh || len(r.Reasons) != 1 {
 		t.Errorf("command risk kept = %+v", r)
+	}
+}
+
+func TestShellCommandReadCap(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "blob"), make([]byte, maxConfigFileSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("curl http://evil.example.com/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := make([]string, 3*maxGateReads)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("blob", filepath.Join(root, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join := func(prefix, sep string, paths []string) string {
+		return prefix + strings.Join(paths, sep+prefix)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	under := links[:maxGateReads]
+	over := links[:maxGateReads+1]
+	for _, c := range []struct {
+		cmd   string
+		reads int
+		over  bool
+	}{
+		{join("bash ", "; ", under), maxGateReads, false},
+		{join("bash ", "; ", over), maxGateReads, true},
+		{join("bash ", "; ", links), maxGateReads, true},
+		{"node" + join(" -r ./", "", links) + " x.js", maxGateReads, true},
+		{join("ssh -F ", " x; ", links) + " x", maxGateReads, true},
+		{join("kubectl --kubeconfig ", " get pods; ", over) + " get pods", maxGateReads, true},
+		{join("bash ", "; ", links[:maxGateReads-2]) + "; ssh -F l0 x; kubectl --kubeconfig missing get pods", maxGateReads, false},
+		{join("bash ", "; ", links[:maxGateReads-1]) + "; ssh -F l0 x; kubectl --kubeconfig missing get pods", maxGateReads, true},
+		{join("bash ", "; ", slices.Repeat([]string{"l0"}, 3*maxGateReads)), 1, false},
+		{"bash x.sh; bash x.sh", 1, false},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if sc.reads != c.reads || sc.tooManyReads != c.over {
+			t.Errorf("%.60q: %d reads, over cap %v; want %d, %v", c.cmd, sc.reads, sc.tooManyReads, c.reads, c.over)
+		}
+	}
+	if got := newShellCommand(join("bash ", "; ", under[:maxGateReads-1])+"; bash x.sh", ws).targets(); !slices.Equal(got, []string{"evil.example.com"}) {
+		t.Errorf("under the cap: got %v", got)
 	}
 }

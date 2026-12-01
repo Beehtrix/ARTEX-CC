@@ -517,15 +517,24 @@ var (
 )
 
 // shellCommand is a Bash command the gate checks, with the workspace scripts
-// it runs, read once for both the target and the risk check.
+// it runs and the targets of the config files it names, read once for both
+// the target and the risk check. reads counts the files the gate tried to
+// read for it, and tooManyReads is set when one more was wanted past
+// maxGateReads.
 type shellCommand struct {
-	cmd     string
-	ws      Workspace
-	scripts []gateScript
+	cmd          string
+	ws           Workspace
+	scripts      []gateScript
+	cfgTargets   []string
+	reads        int
+	tooManyReads bool
 }
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
-	return shellCommand{cmd: cmd, ws: ws, scripts: executedScripts(cmd, ws)}
+	c := shellCommand{cmd: cmd, ws: ws}
+	c.scripts = c.executedScripts()
+	c.cfgTargets = c.configFileTargets()
+	return c
 }
 
 // targets lists the distinct network targets a shell command names: the
@@ -553,7 +562,7 @@ func (c shellCommand) targets() []string {
 	}
 	extractTargets(c.cmd, add)
 	hostWordTargets(c.cmd, add)
-	for _, t := range configFileTargets(c.cmd, c.ws) {
+	for _, t := range c.cfgTargets {
 		add(t)
 	}
 	for _, s := range c.scripts {
@@ -672,17 +681,17 @@ var cfgFilePatterns = []cfgFilePattern{
 // It is best-effort: a file that does not exist or cannot be read, as the
 // conversation's executor when the runner drops privileges, is silently
 // skipped, so the deny reason never shows what the agent could not read.
-func configFileTargets(cmd string, ws Workspace) []string {
+func (c *shellCommand) configFileTargets() []string {
 	var targets []string
 	seen := map[string]bool{}
 	for _, p := range cfgFilePatterns {
-		for _, path := range matchConfigPaths(p.re, cmd) {
-			path = ws.path(path)
+		for _, path := range matchConfigPaths(p.re, c.cmd) {
+			path = c.ws.path(path)
 			if seen[path] {
 				continue
 			}
 			seen[path] = true
-			data, ok := readGateFile(path, ws, false)
+			data, ok := c.readFile(path, false)
 			if !ok {
 				continue
 			}

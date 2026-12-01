@@ -417,6 +417,18 @@ func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 	return data, true
 }
 
+// readFile reads path with readGateFile, counting the attempt whatever its
+// outcome; past maxGateReads it reads nothing and sets tooManyReads, which
+// blocks the command.
+func (c *shellCommand) readFile(path string, confine bool) ([]byte, bool) {
+	if c.reads == maxGateReads {
+		c.tooManyReads = true
+		return nil, false
+	}
+	c.reads++
+	return readGateFile(path, c.ws, confine)
+}
+
 // interpreter describes how a script interpreter takes its script: a short
 // option with a letter in inline, or a long option in inlineLong, means the
 // code is on the command line or a module runs, so no script file follows;
@@ -510,8 +522,10 @@ var interpreters = map[string]interpreter{
 	"php":    {inline: "rR", valueFlags: []string{"-c", "-d", "-z"}},
 }
 
-// maxGateScripts bounds how many scripts one command's check reads.
-const maxGateScripts = 8
+// maxGateReads bounds how many files, scripts and config files alike, one
+// command's check tries to read: at most 16 MiB, and with executor ids 16
+// short-lived threads, per hook call, well above what a real command names.
+const maxGateReads = 16
 
 type gateScript struct {
 	name string
@@ -522,23 +536,20 @@ type gateScript struct {
 // or through an interpreter (bash x.sh, python3 x.py, source env.sh), and
 // the files an interpreter preloads (node -r a.js), with comment lines left
 // out. Only text files below the workspace's Root are read.
-func executedScripts(cmd string, ws Workspace) []gateScript {
-	if ws.Root == "" {
+func (c *shellCommand) executedScripts() []gateScript {
+	if c.ws.Root == "" {
 		return nil
 	}
 	var out []gateScript
 	seen := map[string]bool{}
-	for _, seg := range shellSegments(cmd) {
+	for _, seg := range shellSegments(c.cmd) {
 		for _, script := range scriptArgs(simpleCommand(seg)) {
-			if len(out) == maxGateScripts {
-				return out
-			}
-			path := ws.path(script)
+			path := c.ws.path(script)
 			if seen[path] {
 				continue
 			}
 			seen[path] = true
-			data, ok := readGateFile(path, ws, true)
+			data, ok := c.readFile(path, true)
 			if !ok || slices.Contains(data, 0) {
 				continue
 			}
