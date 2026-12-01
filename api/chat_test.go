@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +25,22 @@ import (
 func newTestChatStore(t *testing.T) *ChatStore {
 	t.Helper()
 	return NewChatStore(NewFileStore(t.TempDir()))
+}
+
+// bindTestRunner binds r and, at cleanup, stops its processes and waits for
+// their exit handling, which writes to the store after a test's last check.
+// Binding comes after the store exists, so this runs before its TempDir goes.
+func bindTestRunner(t *testing.T, r *Runner, store *ChatStore, hub *Hub) {
+	t.Helper()
+	r.Bind(store, hub)
+	t.Cleanup(func() {
+		r.mu.Lock()
+		ids := slices.Collect(maps.Keys(r.processes))
+		r.mu.Unlock()
+		for _, id := range ids {
+			r.stopProcess(id)
+		}
+	})
 }
 
 func TestChatStoreLifecycle(t *testing.T) {
@@ -443,7 +461,7 @@ func TestRunnerStreamsFixture(t *testing.T) {
 
 	store := newTestChatStore(t)
 	r := NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 1)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	conv, _ := store.Create(CreateConversationRequest{})
 
 	if err := r.Start(context.Background(), conv.ID, "sonnet", "", "be brief"); err != nil {
@@ -487,7 +505,7 @@ func TestRunnerEmitsErrorOnNonZeroExit(t *testing.T) {
 	bin := writeFakeClaude(t, "echo boom >&2\nexit 3\n")
 	store := newTestChatStore(t)
 	r := NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 0)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	conv, _ := store.Create(CreateConversationRequest{})
 
 	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
@@ -599,7 +617,7 @@ func TestRunnerStopAll(t *testing.T) {
 	bin := writeFakeClaude(t, "read line\nsleep 60\n")
 	s := newTestChatStore(t)
 	r := NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 5)
-	r.Bind(s, NewHub())
+	bindTestRunner(t, r, s, NewHub())
 
 	ids := make([]string, 3)
 	for i := range ids {
@@ -856,7 +874,7 @@ done
 		}
 		r := NewRunner(bin, base, dataDir, 2)
 		r.SetIdentitySigner(signer)
-		r.Bind(store, NewHub())
+		bindTestRunner(t, r, store, NewHub())
 		return r
 	}
 	start := func(r *Runner, id string) string {

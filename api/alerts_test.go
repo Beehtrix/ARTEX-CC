@@ -184,7 +184,7 @@ func TestRunnerAlertsWhenItReleasesClaims(t *testing.T) {
 	defer unsub()
 	r := NewRunner(writeFakeClaude(t, "exit 0\n"), base, dataDir, 2)
 	r.SetIdentitySigner(signer)
-	r.Bind(newTestChatStore(t), hub)
+	bindTestRunner(t, r, newTestChatStore(t), hub)
 	r.SetClaimReleaser(func(context.Context, string) (int64, error) { return 3, nil })
 	var published []Alert
 	r.SetAlertPublisher(func(al Alert) { published = append(published, al) })

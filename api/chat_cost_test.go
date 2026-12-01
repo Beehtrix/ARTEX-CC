@@ -13,7 +13,7 @@ func TestRunnerRecordsTurnCostPerProcess(t *testing.T) {
 	bin := writeFakeClaude(t, "read line\n"+result("1.0")+"\n"+result("1.5")+"\nread line\n")
 	store := newTestChatStore(t)
 	r := NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 1)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	conv, _ := store.Create(CreateConversationRequest{})
 	turns := func() []float64 {
 		evs, _ := store.Events(conv.ID, 0)

@@ -56,7 +56,7 @@ func newWrapupHarness(t *testing.T) *wrapupHarness {
 	bin := writeFakeClaude(t, "while read -r line; do printf '%s\\n' \"$line\" >> '"+h.received+"'; done\n")
 	h.r = NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 4)
 	h.r.now = h.clock.Now
-	h.r.Bind(h.chat, NewHub())
+	bindTestRunner(t, h.r, h.chat, NewHub())
 	h.r.SetSettings(func() LLMSettings {
 		s := defaultLLMSettings()
 		h.mu.Lock()

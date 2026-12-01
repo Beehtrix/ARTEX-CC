@@ -26,7 +26,7 @@ func TestRunnerReleasesClaimsWhenClaudeExits(t *testing.T) {
 	store := newTestChatStore(t)
 	r := NewRunner(writeFakeClaude(t, "exit 1\n"), base, dataDir, 2)
 	r.SetIdentitySigner(signer)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	var mu sync.Mutex
 	var released []string
 	r.SetClaimReleaser(func(_ context.Context, holder string) (int64, error) {
@@ -80,7 +80,7 @@ done
 	store := newTestChatStore(t)
 	r := NewRunner(bin, base, dataDir, 2)
 	r.SetIdentitySigner(signer)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 
 	read := func(name string) string {
 		t.Helper()

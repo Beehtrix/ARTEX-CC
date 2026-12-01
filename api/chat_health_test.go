@@ -46,7 +46,7 @@ func newHealthRunner(t *testing.T, script string) (*Runner, *ChatStore, *release
 	store := newTestChatStore(t)
 	r := NewRunner(writeFakeClaude(t, script), base, dataDir, 2)
 	r.SetIdentitySigner(signer)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	rec := &releaseRecorder{}
 	r.SetClaimReleaser(rec.release)
 	t.Cleanup(func() { r.StopAll(context.Background()) })
@@ -154,7 +154,7 @@ func TestRunnerReleasesClaimsAfterRepeatedErrorResults(t *testing.T) {
 func TestObserveRefusalClearsOnCleanResult(t *testing.T) {
 	store := newTestChatStore(t)
 	r := NewRunner("claude", "", t.TempDir(), 1)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	conv, _ := store.Create(CreateConversationRequest{})
 
 	refusal := `{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","stop_details":{"type":"refusal","category":"cyber"},"stop_reason":"refusal","content":[{"type":"text","text":"API Error: safeguards flagged this message."}]},"session_id":"s","error":"invalid_request","is_api_error_message":true}`
@@ -266,7 +266,7 @@ func TestParseRefusalWithoutCategory(t *testing.T) {
 func TestAssistantModelCatchesFallback(t *testing.T) {
 	store := newTestChatStore(t)
 	r := NewRunner("claude", "", t.TempDir(), 1)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	conv, _ := store.Create(CreateConversationRequest{})
 	if _, err := store.Update(conv.ID, func(c *Conversation) { c.Health = &ChatHealth{RequestedModel: "opus"} }); err != nil {
 		t.Fatal(err)
@@ -286,7 +286,7 @@ func TestAssistantModelCatchesFallback(t *testing.T) {
 func TestCleanResultDropsRejectedRateLimit(t *testing.T) {
 	store := newTestChatStore(t)
 	r := NewRunner("claude", "", t.TempDir(), 1)
-	r.Bind(store, NewHub())
+	bindTestRunner(t, r, store, NewHub())
 	conv, _ := store.Create(CreateConversationRequest{})
 	for _, line := range []string{
 		`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102462800,"rateLimitType":"five_hour"}}`,
