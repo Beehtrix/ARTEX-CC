@@ -57,8 +57,11 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`(^|[\s;&|(])(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`)},
 	{"reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
 		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`)},
-	{"possible exfiltration (curl upload, scp, remote rsync, nc, socat)", 40,
-		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-d|--data[\w-]*|-F|--form|-T|--upload-file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`)},
+	// curl takes a short flag's value attached (-dfoo, -d@file, -Tshell.php), and
+	// only -d, -F and -T among its short flags send a body, so the letter after
+	// the dash decides. Case matters: -D dumps headers and -f fails on errors.
+	{"possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)", 40,
+		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`)},
 	{"exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
 		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`)},
 	{"pipes a download into a shell", 30,

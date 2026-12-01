@@ -60,7 +60,10 @@ func TestResolveShell(t *testing.T) {
 	if cfg, _, _ := ResolveShell(env("ARTEX_EXEC_UID", "2000", "ARTEX_EXEC_GID", "3000"), 0); cfg.UID != 2000 || cfg.GID != 3000 {
 		t.Errorf("ids = %+v", cfg)
 	}
-	for _, bad := range [][]string{{"ARTEX_CHAT_SHELL", "maybe"}, {"ARTEX_EXEC_UID", "0"}, {"ARTEX_EXEC_GID", "x"}} {
+	if cfg, _, _ := ResolveShell(env("ARTEX_EXEC_ACCOUNTS", "1"), 0); !cfg.Accounts {
+		t.Errorf("ARTEX_EXEC_ACCOUNTS=1 = %+v", cfg)
+	}
+	for _, bad := range [][]string{{"ARTEX_CHAT_SHELL", "maybe"}, {"ARTEX_EXEC_UID", "0"}, {"ARTEX_EXEC_GID", "x"}, {"ARTEX_EXEC_UID", "2147480000"}, {"ARTEX_EXEC_ACCOUNTS", "yes"}} {
 		if _, _, err := ResolveShell(env(bad...), 0); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
@@ -140,7 +143,7 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 
 func TestRunnerWithoutShellAllowsOnlyArtexTools(t *testing.T) {
 	r := NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
-	if r.shellArgs() != nil || r.shellEnv() != nil || r.shellHooks("x") != nil {
+	if r.shellArgs() != nil || r.shellEnv("x") != nil || r.shellHooks("x") != nil {
 		t.Error("a runner without SetShell adds shell arguments")
 	}
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithRunner(r))
