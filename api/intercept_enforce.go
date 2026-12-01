@@ -301,6 +301,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 		if sc.tooManyReads {
 			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads)), nil
 		}
+		if sc.hostsLimited {
+			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern), or nests command lines more than %d deep. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting)), nil
+		}
 		targets := sc.targets()
 		if len(targets) > maxScopeTargets {
 			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets)), nil

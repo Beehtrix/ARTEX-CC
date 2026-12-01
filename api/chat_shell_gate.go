@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -186,18 +187,24 @@ func simpleCommand(words []string) (string, []string) {
 
 // hostTool describes a network tool whose arguments name hosts: hostFlags
 // take a host, valueFlags take something else (a port, a file, a count) that
-// must not be read as one. Without positional, only hostFlags name hosts;
-// with firstOnly, only the first positional argument does, as for ssh, where
-// the rest is the remote command. With bundled, short options combine getopt
-// style, as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config
-// option, whose hosts are read too.
+// must not be read as one, and shellFlags take a command line, such as
+// rsync's remote shell, whose hosts are read. Without positional, only flags
+// name hosts; with firstOnly, only the first positional argument does, as
+// for ssh, where the rest is the remote command. With remotePaths,
+// positional arguments are scp and rsync operands, which name a host only
+// when remote, as host:path, unless firstOnly, as for sftp, whose bare
+// destination is a host. With bundled, short options combine getopt style,
+// as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config option and
+// -F an ssh_config file, whose hosts are read too.
 type hostTool struct {
-	hostFlags  []string
-	valueFlags []string
-	positional bool
-	firstOnly  bool
-	bundled    bool
-	sshOptions bool
+	hostFlags   []string
+	valueFlags  []string
+	shellFlags  []string
+	positional  bool
+	firstOnly   bool
+	remotePaths bool
+	bundled     bool
+	sshOptions  bool
 }
 
 var (
@@ -205,6 +212,22 @@ var (
 	traceTool = hostTool{positional: true, bundled: true, valueFlags: []string{"-f", "-m", "-p", "-q", "-w", "-s", "-i", "-z", "-N", "-t", "-g", "-c", "-l", "-P", "-o"}}
 	mtrTool   = hostTool{positional: true, bundled: true, valueFlags: []string{"-F", "-I", "-a", "-f", "-m", "-U", "-P", "-L", "-s", "-B", "-i", "-G", "-Q", "-Z", "-M", "-c", "-o", "-y"}}
 	ncTool    = hostTool{positional: true, bundled: true, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
+	// scp's and sftp's options are OpenSSH 9.9's.
+	scpTool  = hostTool{positional: true, remotePaths: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, valueFlags: []string{"-c", "-F", "-i", "-l", "-o", "-P", "-S", "-X"}}
+	sftpTool = hostTool{positional: true, firstOnly: true, remotePaths: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, valueFlags: []string{"-B", "-b", "-c", "-F", "-i", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}}
+	// rsync's options are rsync 3.x's, with the aliases its manual lists.
+	rsyncTool = hostTool{positional: true, remotePaths: true, bundled: true, shellFlags: []string{"-e", "--rsh"}, valueFlags: []string{
+		"-B", "-f", "-T", "-M", "-@",
+		"--info", "--debug", "--stderr", "--backup-dir", "--suffix", "--confine-root", "--chmod", "--checksum-choice", "--cc",
+		"--block-size", "--rsync-path", "--max-delete", "--max-size", "--min-size", "--max-alloc", "--partial-dir",
+		"--usermap", "--groupmap", "--chown", "--timeout", "--contimeout", "--modify-window", "--temp-dir",
+		"--compare-dest", "--copy-dest", "--link-dest", "--compress-choice", "--zc", "--compress-level", "--zl",
+		"--compress-threads", "--zt", "--skip-compress", "--filter", "--exclude", "--exclude-from", "--include",
+		"--include-from", "--files-from", "--copy-as", "--address", "--port", "--sockopts", "--outbuf",
+		"--remote-option", "--out-format", "--log-format", "--log-file", "--log-file-format", "--password-file",
+		"--early-input", "--bwlimit", "--stop-after", "--time-limit", "--stop-at", "--write-batch",
+		"--only-write-batch", "--read-batch", "--protocol", "--iconv", "--checksum-seed",
+	}}
 )
 
 var hostTools = map[string]hostTool{
@@ -224,6 +247,9 @@ var hostTools = map[string]hostTool{
 	"ncat":       ncTool,
 	"netcat":     ncTool,
 	"ssh":        {positional: true, firstOnly: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"}},
+	"scp":        scpTool,
+	"sftp":       sftpTool,
+	"rsync":      rsyncTool,
 	"ping":       pingTool,
 	"ping6":      pingTool,
 	"traceroute": traceTool,
@@ -243,10 +269,55 @@ var (
 	sshToken = regexp.MustCompile(`%.`)
 )
 
-// hostWordTargets calls add for the bare host names the network tools in
-// cmd are given as arguments.
-func hostWordTargets(cmd string, add func(string)) {
+// maxSSHConfigFiles bounds how many ssh config files one command's check
+// opens and how many Include patterns it expands, maxSSHIncludeDepth how
+// deep Include lines are followed, and maxHostScanNesting how deep it reads
+// command lines inside command lines, such as a ProxyCommand in rsync -e.
+const (
+	maxSSHConfigFiles  = 8
+	maxSSHIncludeDepth = 4
+	maxHostScanNesting = 8
+)
+
+// rshEnv are the variables whose value rsync runs as a command line to reach
+// the remote host.
+var rshEnv = []string{"RSYNC_RSH=", "RSYNC_CONNECT_PROG="}
+
+// hostScan finds the bare host names the network tools in commands are
+// given, calling add for each, and reads the ssh config files they load with
+// read, which reads a file for the gate, at most maxSSHConfigFiles of them.
+// A relative path is below ws.Cwd. limited is set when it leaves out config
+// or a command line past one of its bounds.
+type hostScan struct {
+	ws       Workspace
+	add      func(string)
+	read     func(path string) ([]byte, bool)
+	files    int
+	includes int
+	nesting  int
+	seen     map[string]bool
+	limited  bool
+}
+
+// command calls add for the hosts the network tools in cmd name.
+func (s *hostScan) command(cmd string) {
+	if s.nesting == maxHostScanNesting {
+		s.limited = true
+		return
+	}
+	s.nesting++
+	defer func() { s.nesting-- }()
 	for _, seg := range shellSegments(cmd) {
+		for _, w := range seg {
+			if v, ok := strings.CutPrefix(w, "SSH_CONFIG="); ok {
+				s.cmdConfig(v)
+			}
+			for _, env := range rshEnv {
+				if v, ok := strings.CutPrefix(w, env); ok {
+					s.command(v)
+				}
+			}
+		}
 		prog, args := simpleCommand(seg)
 		tool, ok := hostTools[filepath.Base(prog)]
 		if !ok {
@@ -257,34 +328,46 @@ func hostWordTargets(cmd string, add func(string)) {
 			if strings.HasPrefix(a, "-") {
 				flag, val, hasVal := strings.Cut(a, "=")
 				if tool.bundled && !strings.HasPrefix(a, "--") {
-					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags)
+					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags)
+				}
+				ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
+				host := slices.Contains(tool.hostFlags, flag)
+				shell := slices.Contains(tool.shellFlags, flag)
+				if !ssh && !host && !shell && !slices.Contains(tool.valueFlags, flag) {
+					continue
+				}
+				if !hasVal {
+					if i+1 == len(args) {
+						continue
+					}
+					i++
+					val = args[i]
 				}
 				switch {
-				case tool.sshOptions && flag == "-o":
-					if !hasVal && i+1 < len(args) {
-						i++
-						val = args[i]
+				case ssh && flag == "-o":
+					s.sshOption(val, 0)
+				case ssh && val != "none":
+					s.cmdConfig(val)
+				case host:
+					for _, h := range strings.Split(val, ",") {
+						hostWord(h, s.add)
 					}
-					sshOption(val, add)
-				case slices.Contains(tool.hostFlags, flag):
-					if !hasVal && i+1 < len(args) {
-						i++
-						val, hasVal = args[i], true
-					}
-					if hasVal {
-						for _, h := range strings.Split(val, ",") {
-							hostWord(h, add)
-						}
-					}
-				case !hasVal && slices.Contains(tool.valueFlags, flag):
-					i++
+				case shell:
+					s.command(val)
 				}
 				continue
 			}
 			if !tool.positional || strings.HasPrefix(a, "+") {
 				continue
 			}
-			hostWord(strings.TrimPrefix(a, "@"), add)
+			if tool.remotePaths {
+				if h, ok := remoteHost(a); ok {
+					a = h
+				} else if !tool.firstOnly {
+					continue
+				}
+			}
+			hostWord(strings.TrimPrefix(a, "@"), s.add)
 			if tool.firstOnly {
 				break
 			}
@@ -292,28 +375,174 @@ func hostWordTargets(cmd string, add func(string)) {
 	}
 }
 
+// cmdConfig reads the ssh config file a command names, as the shell expands
+// its path: a relative path or a leading ~+/ is below Cwd, a leading ~/ is
+// below the command's HOME, the directory it starts in, so both Cwd and
+// Root are read, and ~user/ is below that account's home.
+func (s *hostScan) cmdConfig(p string) {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		s.config(s.ws.path(rest), 0)
+		if s.ws.Root != "" {
+			s.config(filepath.Join(s.ws.Root, rest), 0)
+		}
+		return
+	}
+	if rest, ok := strings.CutPrefix(p, "~+/"); ok {
+		p = rest
+	}
+	s.config(s.ws.path(userHome(p)), 0)
+}
+
+// userHome expands a leading ~user/ to that account's home directory, as
+// the shell and ssh do.
+func userHome(p string) string {
+	if !strings.HasPrefix(p, "~") {
+		return p
+	}
+	name, rest, _ := strings.Cut(p[1:], "/")
+	if name == "" || name == "+" || name == "-" {
+		return p
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		return p
+	}
+	return filepath.Join(u.HomeDir, rest)
+}
+
 // sshOption calls add for the hosts an ssh_config option, given as
 // "Key value" or "Key=value", connects to: HostName, each ProxyJump hop, and
-// the host words of the ProxyCommand and LocalCommand commands, where the
-// %h and %p tokens name no host. A token is read as a label, so
-// %h.evil.com still names a host below evil.com.
-func sshOption(opt string, add func(string)) {
-	opt = strings.TrimSpace(sshToken.ReplaceAllString(opt, "x"))
+// the host words of the commands ProxyCommand, LocalCommand,
+// KnownHostsCommand and Match exec run, where the %h and %p tokens name no
+// host. A token is read as a label, so %h.evil.com still names a host below
+// evil.com. Include reads the files it names, at depth, the levels of
+// Include that led to the option.
+func (s *hostScan) sshOption(opt string, depth int) {
+	opt = strings.TrimSpace(opt)
 	i := strings.IndexAny(opt, "= \t")
 	if i < 0 {
 		return
 	}
-	val := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(opt[i:]), "="))
+	raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(opt[i:]), "="))
+	val := sshToken.ReplaceAllString(raw, "x")
 	switch strings.ToLower(opt[:i]) {
 	case "hostname":
-		hostWord(strings.Trim(val, `"'`), add)
+		hostWord(strings.Trim(val, `"'`), s.add)
 	case "proxyjump":
 		for _, h := range strings.Split(strings.Trim(val, `"'`), ",") {
-			hostWord(strings.TrimSpace(h), add)
+			hostWord(strings.TrimSpace(h), s.add)
 		}
-	case "proxycommand", "localcommand":
-		hostWordTargets(val, add)
+	case "proxycommand", "localcommand", "knownhostscommand":
+		s.command(val)
+	case "match":
+		for _, seg := range shellSegments(val) {
+			for j := 0; j+1 < len(seg); j++ {
+				if strings.EqualFold(strings.TrimPrefix(seg[j], "!"), "exec") {
+					s.command(seg[j+1])
+				}
+			}
+		}
+	case "include":
+		if depth >= maxSSHIncludeDepth {
+			s.limited = true
+			return
+		}
+		for _, seg := range shellSegments(raw) {
+			for _, pattern := range seg {
+				s.include(pattern, depth+1)
+			}
+		}
 	}
+}
+
+// include reads the files an Include pattern matches, in lexical order. As
+// ssh does in a user config, which -F and -o are, a relative pattern is
+// below ~/.ssh, where ~ is the home directory ssh looks up: the workspace,
+// the executor account's home, under Drop, else the server user's, and
+// ~user/ is that account's home. Only the last path element may hold a
+// wildcard, so expanding one is a single directory read.
+func (s *hostScan) include(pattern string, depth int) {
+	if s.files >= maxSSHConfigFiles || s.includes >= maxSSHConfigFiles {
+		s.limited = true
+		return
+	}
+	s.includes++
+	home := s.ws.Root
+	if !s.ws.Drop {
+		home, _ = os.UserHomeDir()
+	}
+	pattern = userHome(pattern)
+	if !filepath.IsAbs(pattern) {
+		if home == "" {
+			return
+		}
+		if rest, ok := strings.CutPrefix(pattern, "~/"); ok {
+			pattern = filepath.Join(home, rest)
+		} else {
+			pattern = filepath.Join(home, ".ssh", pattern)
+		}
+	}
+	if strings.ContainsAny(filepath.Dir(pattern), `*?[\`) {
+		s.limited = true
+		return
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		s.config(m, depth)
+	}
+}
+
+// config reads an ssh config file, calling add for the targets its lines
+// name, as on a command line, and for the hosts its options connect to.
+func (s *hostScan) config(path string, depth int) {
+	if s.seen[path] {
+		return
+	}
+	if s.files >= maxSSHConfigFiles {
+		s.limited = true
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[path] = true
+	s.files++
+	data, ok := s.read(path)
+	if !ok {
+		return
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		extractTargets(line, s.add)
+		s.sshOption(line, depth)
+	}
+}
+
+// remoteHost is the [user@]host part of an scp or rsync operand, such as
+// user@host:path, [v6]:path or host::module, and false for a local path:
+// as scp and rsync read it, an operand is remote when a colon comes before
+// any slash.
+func remoteHost(w string) (string, bool) {
+	bracket := strings.HasPrefix(w, "[")
+	for i := 0; i < len(w); i++ {
+		switch {
+		case w[i] == '@' && strings.HasPrefix(w[i+1:], "["):
+			bracket = true
+		case w[i] == ']' && bracket && strings.HasPrefix(w[i+1:], ":"):
+			return w[:i+1], true
+		case w[i] == ':' && !bracket:
+			return w[:i], i > 0
+		case w[i] == '/':
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // shortFlag splits a bundle of short options, such as -vp or -p2222, at the
@@ -339,6 +568,9 @@ func hostWord(w string, add func(string)) {
 	}
 	if i := strings.LastIndexByte(w, '@'); i >= 0 {
 		w = w[i+1:]
+	}
+	if v6, _, ok := strings.Cut(w, "]"); ok && strings.HasPrefix(v6, "[") {
+		w = v6[1:]
 	}
 	if a, err := netip.ParseAddr(strings.Trim(w, "[]")); err == nil {
 		add(a.String())
