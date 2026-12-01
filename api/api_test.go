@@ -52,6 +52,7 @@ type mockStore struct {
 	wrapupErr         error
 	signals           []tools.WrapupSignal
 	wrapupMu          sync.Mutex
+	scopeChecks       [][]string
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -167,6 +168,10 @@ func (m *mockStore) ListScopeRules(context.Context, int64) ([]tools.ScopeRule, e
 }
 func (m *mockStore) IsInScope(context.Context, int64, string) (bool, string, string, error) {
 	return false, "", "", nil
+}
+func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]tools.ScopeCheck, error) {
+	m.scopeChecks = append(m.scopeChecks, targets)
+	return make([]tools.ScopeCheck, len(targets)), nil
 }
 func (m *mockStore) SaveCredential(context.Context, int64, tools.CredentialInput) (int64, error) {
 	return 0, nil

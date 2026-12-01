@@ -508,3 +508,62 @@ func TestIsInScopeIgnoresStoredTooBroadRules(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckScopeLoadsRulesOnce(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	mock.ExpectQuery("FROM task_scope WHERE task_id").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}).
+			AddRow("subdomain", "example.com", "").
+			AddRow("cidr", "", "10.0.0.0/24").
+			AddRow("subdomain", "*.com", ""))
+	mock.ExpectQuery("FROM company_scope").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}))
+	mock.ExpectQuery("SELECT c.name FROM companies").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}))
+
+	skipped := tools.ScopeCheck{Reason: "target does not match any scope rule; skipped too-broad rules: *.com"}
+	domain := tools.ScopeCheck{InScope: true, Reason: "domain matches scope rule", Rule: "example.com"}
+	cases := []struct {
+		target string
+		want   tools.ScopeCheck
+	}{
+		{"sub.example.com", domain},
+		{"10.0.0.5", tools.ScopeCheck{InScope: true, Reason: "IP matches CIDR rule", Rule: "10.0.0.0/24"}},
+		{"other.org", skipped},
+		{"", tools.ScopeCheck{Reason: "could not parse target"}},
+		{"10.0.1.1", skipped},
+		{"https://www.example.com/x", domain},
+	}
+	var targets []string
+	for _, c := range cases {
+		targets = append(targets, c.target)
+	}
+	got, err := s.CheckScope(context.Background(), 1, targets)
+	if err != nil {
+		t.Fatalf("CheckScope: %v", err)
+	}
+	for i, c := range cases {
+		if got[i] != c.want {
+			t.Errorf("CheckScope(%q) = %+v, want %+v", c.target, got[i], c.want)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckScopeUnparsableTargetsQueryNothing(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	got, err := s.CheckScope(context.Background(), 1, []string{"", "  "})
+	if err != nil || len(got) != 2 || got[0].InScope || got[1].InScope {
+		t.Errorf("CheckScope = %+v, %v", got, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}

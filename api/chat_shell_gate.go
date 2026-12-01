@@ -188,18 +188,21 @@ func simpleCommand(words []string) (string, []string) {
 // take a host, valueFlags take something else (a port, a file, a count) that
 // must not be read as one. Without positional, only hostFlags name hosts;
 // with firstOnly, only the first positional argument does, as for ssh, where
-// the rest is the remote command.
+// the rest is the remote command. With bundled, short options combine getopt
+// style, as in -vp 22 or -p22.
 type hostTool struct {
 	hostFlags  []string
 	valueFlags []string
 	positional bool
 	firstOnly  bool
+	bundled    bool
 }
 
 var (
-	pingTool  = hostTool{positional: true, valueFlags: []string{"-c", "-i", "-I", "-s", "-t", "-W", "-w", "-l", "-p", "-Q", "-M", "-m"}}
-	traceTool = hostTool{positional: true, valueFlags: []string{"-f", "-m", "-p", "-q", "-w", "-s", "-i", "-z", "-N", "-t", "-g", "-c", "-l", "-P", "-o"}}
-	ncTool    = hostTool{positional: true, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
+	pingTool  = hostTool{positional: true, bundled: true, valueFlags: []string{"-c", "-i", "-I", "-s", "-t", "-W", "-w", "-l", "-p", "-Q", "-M", "-m"}}
+	traceTool = hostTool{positional: true, bundled: true, valueFlags: []string{"-f", "-m", "-p", "-q", "-w", "-s", "-i", "-z", "-N", "-t", "-g", "-c", "-l", "-P", "-o"}}
+	mtrTool   = hostTool{positional: true, bundled: true, valueFlags: []string{"-F", "-I", "-a", "-f", "-m", "-U", "-P", "-L", "-s", "-B", "-i", "-G", "-Q", "-Z", "-M", "-c", "-o", "-y"}}
+	ncTool    = hostTool{positional: true, bundled: true, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
 )
 
 var hostTools = map[string]hostTool{
@@ -213,18 +216,18 @@ var hostTools = map[string]hostTool{
 		"--version-intensity", "--dns-servers", "--spoof-mac", "--mtu", "--proxies",
 	}},
 	"dig":        {positional: true, hostFlags: []string{"-q"}, valueFlags: []string{"-b", "-c", "-f", "-k", "-p", "-t", "-x", "-y"}},
-	"host":       {positional: true, valueFlags: []string{"-c", "-N", "-R", "-t", "-W", "-m"}},
+	"host":       {positional: true, bundled: true, valueFlags: []string{"-c", "-N", "-R", "-t", "-W", "-m"}},
 	"nslookup":   {positional: true},
 	"nc":         ncTool,
 	"ncat":       ncTool,
 	"netcat":     ncTool,
-	"ssh":        {positional: true, firstOnly: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"}},
+	"ssh":        {positional: true, firstOnly: true, bundled: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"}},
 	"ping":       pingTool,
 	"ping6":      pingTool,
 	"traceroute": traceTool,
 	"tracepath":  traceTool,
-	"mtr":        traceTool,
-	"whois":      {positional: true, hostFlags: []string{"-h"}, valueFlags: []string{"-p", "-s", "-T", "-i", "-g"}},
+	"mtr":        mtrTool,
+	"whois":      {positional: true, bundled: true, hostFlags: []string{"-h"}, valueFlags: []string{"-p", "-s", "-T", "-i", "-g"}},
 	"nuclei":     {hostFlags: []string{"-u", "-target", "--target"}},
 	"ffuf":       {hostFlags: []string{"-u"}},
 }
@@ -248,6 +251,9 @@ func hostWordTargets(cmd string, add func(string)) {
 			a := args[i]
 			if strings.HasPrefix(a, "-") {
 				flag, val, hasVal := strings.Cut(a, "=")
+				if tool.bundled && !strings.HasPrefix(a, "--") {
+					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags)
+				}
 				switch {
 				case slices.Contains(tool.hostFlags, flag):
 					if !hasVal && i+1 < len(args) {
@@ -273,6 +279,21 @@ func hostWordTargets(cmd string, add func(string)) {
 			}
 		}
 	}
+}
+
+// shortFlag splits a bundle of short options, such as -vp or -p2222, at the
+// first one in flags: that option, and the rest of the word as its value.
+// Without one, it returns a whole and no value.
+func shortFlag(a string, flags ...[]string) (string, string, bool) {
+	for j := 1; j < len(a); j++ {
+		f := a[:1] + a[j:j+1]
+		for _, fs := range flags {
+			if slices.Contains(fs, f) {
+				return f, a[j+1:], j+1 < len(a)
+			}
+		}
+	}
+	return a, "", false
 }
 
 // hostWord adds w, minus a user@ prefix and a :port suffix, when it is an IP
@@ -364,11 +385,33 @@ func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 // interpreter describes how a script interpreter takes its script: a short
 // option with a letter in inline, or a long option in inlineLong, means the
 // code is on the command line or a module runs, so no script file follows;
-// valueFlags take a value that is not the script.
+// valueFlags take a value that is not the script, attached or as the next
+// argument; attached letters take the rest of their word, if any, and never
+// the next argument. Short options combine getopt style, so in -I/lib or
+// -Wignore the value's letters are not options.
 type interpreter struct {
 	inline     string
 	inlineLong []string
 	valueFlags []string
+	attached   string
+}
+
+// shortOptions reads a bundle of short options, such as -lne or -I/lib: it
+// reports whether one of them takes inline code, and whether the last one
+// takes the next argument as its value.
+func (in interpreter) shortOptions(a string) (inline, next bool) {
+	for j := 1; j < len(a); j++ {
+		c := a[j]
+		switch {
+		case a[0] == '-' && strings.IndexByte(in.inline, c) >= 0:
+			return true, false
+		case slices.Contains(in.valueFlags, a[:1]+string(c)):
+			return false, j+1 == len(a)
+		case strings.IndexByte(in.attached, c) >= 0:
+			return false, false
+		}
+	}
+	return false, false
 }
 
 var (
@@ -387,8 +430,8 @@ var interpreters = map[string]interpreter{
 	"ash":    shellInterpreter,
 	"source": {},
 	".":      {},
-	"perl":   {inline: "eE", valueFlags: []string{"-I", "-M", "-m"}},
-	"ruby":   {inline: "e", valueFlags: []string{"-I", "-r", "-C", "-E"}},
+	"perl":   {inline: "eE", valueFlags: []string{"-I", "-M", "-m"}, attached: "iCdDFVx"},
+	"ruby":   {inline: "e", valueFlags: []string{"-I", "-r", "-C", "-E"}, attached: "iFKWx"},
 	"node":   nodeInterpreter,
 	"nodejs": nodeInterpreter,
 	"php":    {inline: "rR", valueFlags: []string{"-c", "-d", "-z"}},
@@ -449,18 +492,28 @@ func scriptArg(prog string, args []string) string {
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		long, _, _ := strings.Cut(a, "=")
 		switch {
-		case a == "--":
+		// A shell takes - as --; other interpreters then read stdin, and
+		// the next argument is read too, to be safe.
+		case a == "--", a == "-":
 			if i+1 < len(args) {
 				return args[i+1]
 			}
 			return ""
-		case slices.Contains(in.inlineLong, a),
-			in.inline != "" && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], in.inline):
+		case slices.Contains(in.inlineLong, long):
 			return ""
 		case slices.Contains(in.valueFlags, a):
 			i++
-		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+"):
+		case strings.HasPrefix(a, "--"):
+		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
+			inline, next := in.shortOptions(a)
+			if inline {
+				return ""
+			}
+			if next {
+				i++
+			}
 		default:
 			return a
 		}
@@ -480,11 +533,11 @@ func scriptText(data []byte) string {
 	return b.String()
 }
 
-// CommandRisk scores cmd with ShellRisk, and the workspace scripts it runs
+// risk scores the command with ShellRisk, and the workspace scripts it runs
 // too, keeping the highest score and naming each script's reasons after it.
-func CommandRisk(cmd string, ws Workspace) RiskReport {
-	r := ShellRisk(cmd)
-	for _, s := range executedScripts(cmd, ws) {
+func (c shellCommand) risk() RiskReport {
+	r := ShellRisk(c.cmd)
+	for _, s := range c.scripts {
 		sr := ShellRisk(s.text)
 		if sr.Score > r.Score {
 			r.Score, r.Level = sr.Score, sr.Level

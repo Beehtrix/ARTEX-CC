@@ -194,6 +194,13 @@ func (m *mockStore) ListScopeRules(_ context.Context, _ int64) ([]ScopeRule, err
 func (m *mockStore) IsInScope(_ context.Context, _ int64, _ string) (bool, string, string, error) {
 	return true, "mock: always in scope", "", nil
 }
+func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]ScopeCheck, error) {
+	out := make([]ScopeCheck, len(targets))
+	for i := range out {
+		out[i] = ScopeCheck{InScope: true, Reason: "mock: always in scope"}
+	}
+	return out, nil
+}
 
 func (m *mockStore) UpdateNodeFields(_ context.Context, _ int64, _ string, _ map[string]any) error {
 	return nil

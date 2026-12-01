@@ -548,20 +548,33 @@ var (
 	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]):(\d{1,5})\b`)
 )
 
-// CommandTargets lists the network targets a shell command names: the host
-// of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
+// shellCommand is a Bash command the gate checks, with the workspace scripts
+// it runs, read once for both the target and the risk check.
+type shellCommand struct {
+	cmd     string
+	ws      Workspace
+	scripts []gateScript
+}
+
+func newShellCommand(cmd string, ws Workspace) shellCommand {
+	return shellCommand{cmd: cmd, ws: ws, scripts: executedScripts(cmd, ws)}
+}
+
+// targets lists the distinct network targets a shell command names: the
+// host of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
 // ranges (10.0.0.1-50), the host of host:port, and the bare host names given
 // to network tools such as nmap, dig and ssh, in the command and in the
 // workspace scripts it runs. A bare word elsewhere is not read as a target,
 // since a file name such as x.py is a valid one. This sees only what the
 // command and its scripts declare; a program can still connect to a host it
-// was not given.
-func CommandTargets(cmd string, ws Workspace) []string {
+// was not given. It stops collecting past maxScopeTargets, so a longer list
+// means more than the gate checks.
+func (c shellCommand) targets() []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
 		t = strings.ToLower(strings.TrimSuffix(t, "."))
-		if t == "" || seen[t] {
+		if t == "" || seen[t] || len(out) > maxScopeTargets {
 			return
 		}
 		if a, err := netip.ParseAddr(t); err == nil && a.IsUnspecified() {
@@ -570,12 +583,12 @@ func CommandTargets(cmd string, ws Workspace) []string {
 		seen[t] = true
 		out = append(out, t)
 	}
-	extractTargets(cmd, add)
-	hostWordTargets(cmd, add)
-	for _, t := range configFileTargets(cmd, ws) {
+	extractTargets(c.cmd, add)
+	hostWordTargets(c.cmd, add)
+	for _, t := range configFileTargets(c.cmd, c.ws) {
 		add(t)
 	}
-	for _, s := range executedScripts(cmd, ws) {
+	for _, s := range c.scripts {
 		extractTargets(s.text, add)
 		hostWordTargets(s.text, add)
 	}

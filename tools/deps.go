@@ -61,6 +61,7 @@ type Store interface {
 	ListTaskScope(ctx context.Context, taskID int64) ([]int64, error)
 	ListScopeRules(ctx context.Context, taskID int64) ([]ScopeRule, error)
 	IsInScope(ctx context.Context, taskID int64, target string) (bool, string, string, error)
+	CheckScope(ctx context.Context, taskID int64, targets []string) ([]ScopeCheck, error)
 	ListScopeEntries(ctx context.Context, taskID int64) ([]ScopeEntry, error)
 	ApproveScopeEntry(ctx context.Context, taskID int64, table string, id int64) error
 	DeleteScopeEntry(ctx context.Context, taskID int64, table string, id int64) error
@@ -205,6 +206,13 @@ type ScopeRule struct {
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// ScopeCheck is IsInScope's answer for one target.
+type ScopeCheck struct {
+	InScope bool
+	Reason  string
+	Rule    string
 }
 
 // ScopeEntry is one row of a task's scope or of the scope of a company the

@@ -447,56 +447,86 @@ func nilIfEmpty(s string) any {
 }
 
 func (s *Store) IsInScope(ctx context.Context, taskID int64, target string) (bool, string, string, error) {
-	host := extractScopeTarget(target)
-	if host == "" {
-		return false, "could not parse target", "", nil
+	res, err := s.CheckScope(ctx, taskID, []string{target})
+	if err != nil {
+		return false, "", "", err
 	}
+	return res[0].InScope, res[0].Reason, res[0].Rule, nil
+}
 
-	ip := net.ParseIP(host)
-
+// CheckScope answers IsInScope for each target, loading the task's rules
+// once for all of them.
+func (s *Store) CheckScope(ctx context.Context, taskID int64, targets []string) ([]tools.ScopeCheck, error) {
+	hosts := make([]string, len(targets))
+	parsed := false
+	for i, t := range targets {
+		hosts[i] = extractScopeTarget(t)
+		parsed = parsed || hosts[i] != ""
+	}
 	var rules []scopeCheckRule
-	if taskID > 0 {
+	if taskID > 0 && parsed {
 		taskRules, err := s.loadTaskScopeRules(ctx, taskID)
 		if err != nil {
-			return false, "", "", err
+			return nil, err
 		}
 		rules = append(rules, taskRules...)
 
 		companyRules, err := s.loadCompanyScopeRules(ctx, taskID)
 		if err != nil {
-			return false, "", "", err
+			return nil, err
 		}
 		rules = append(rules, companyRules...)
 	}
 
+	var unscoped []string
+	unscopedLoaded := false
+	out := make([]tools.ScopeCheck, len(targets))
+	for i, host := range hosts {
+		if host == "" {
+			out[i] = tools.ScopeCheck{Reason: "could not parse target"}
+			continue
+		}
+		if c, ok := matchScopeRules(host, rules); ok {
+			out[i] = c
+			continue
+		}
+		if taskID > 0 && !unscopedLoaded {
+			var err error
+			if unscoped, err = s.companiesWithoutHostScope(ctx, taskID); err != nil {
+				return nil, err
+			}
+			unscopedLoaded = true
+		}
+		out[i] = unmatchedScope(rules, unscoped)
+	}
+	return out, nil
+}
+
+func matchScopeRules(host string, rules []scopeCheckRule) (tools.ScopeCheck, bool) {
+	ip := net.ParseIP(host)
 	for _, r := range rules {
 		if ip != nil && r.net != nil {
 			if r.net.Contains(ip) {
-				return true, "IP matches CIDR rule", r.raw, nil
+				return tools.ScopeCheck{InScope: true, Reason: "IP matches CIDR rule", Rule: r.raw}, true
 			}
 			continue
 		}
-		if ip == nil && r.domain != "" {
-			if matchesDomain(host, r.domain) {
-				return true, "domain matches scope rule", r.raw, nil
-			}
+		if ip == nil && r.domain != "" && matchesDomain(host, r.domain) {
+			return tools.ScopeCheck{InScope: true, Reason: "domain matches scope rule", Rule: r.raw}, true
 		}
 	}
+	return tools.ScopeCheck{}, false
+}
 
-	if taskID > 0 {
-		unscoped, err := s.companiesWithoutHostScope(ctx, taskID)
-		if err != nil {
-			return false, "", "", err
-		}
-		if len(unscoped) > 0 {
-			return false, fmt.Sprintf("target does not match any scope rule; company %s has no domain/IP/CIDR scope, add it with add_company_scope", strings.Join(unscoped, ", ")), "", nil
-		}
+// unmatchedScope is the answer for a target no rule matches, given the
+// task's companies without an enforceable rule.
+func unmatchedScope(rules []scopeCheckRule, unscoped []string) tools.ScopeCheck {
+	if len(unscoped) > 0 {
+		return tools.ScopeCheck{Reason: fmt.Sprintf("target does not match any scope rule; company %s has no domain/IP/CIDR scope, add it with add_company_scope", strings.Join(unscoped, ", "))}
 	}
-
 	if len(rules) == 0 {
-		return true, "no scope rules defined (permissive default)", "", nil
+		return tools.ScopeCheck{InScope: true, Reason: "no scope rules defined (permissive default)"}
 	}
-
 	var skipped []string
 	for _, r := range rules {
 		if r.tooBroad {
@@ -504,9 +534,9 @@ func (s *Store) IsInScope(ctx context.Context, taskID int64, target string) (boo
 		}
 	}
 	if len(skipped) > 0 {
-		return false, "target does not match any scope rule; skipped too-broad rules: " + strings.Join(skipped, ", "), "", nil
+		return tools.ScopeCheck{Reason: "target does not match any scope rule; skipped too-broad rules: " + strings.Join(skipped, ", ")}
 	}
-	return false, "target does not match any scope rule", "", nil
+	return tools.ScopeCheck{Reason: "target does not match any scope rule"}
 }
 
 // tooBroadTaskScopeIDs returns the task's enforced scope entries that fail the
