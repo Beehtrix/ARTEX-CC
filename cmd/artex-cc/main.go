@@ -237,7 +237,7 @@ func webAPIOptions(dataDir string, authFlag bool, listen string, hosts []string,
 	if authReason != "" {
 		slog.Info("web UI password login required", "reason", authReason)
 	}
-	opts := []api.Option{api.WithDataDir(dataDir), api.WithAuthRequired(authReason != ""), api.WithAllowedHosts(hosts), api.WithToolList(toolList)}
+	opts := []api.Option{api.WithDataDir(dataDir), api.WithAuthRequired(authReason != ""), api.WithAllowedHosts(hosts), api.WithToolList(toolList), api.WithGateTools(mcpserver.SessionTools())}
 	if claudeBin != "" {
 		opts = append(opts, api.WithClaudeBin(claudeBin))
 	}

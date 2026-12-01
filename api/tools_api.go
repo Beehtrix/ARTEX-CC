@@ -30,6 +30,17 @@ func WithToolList(list []tools.Tool) Option {
 	}
 }
 
+// WithGateTools tells the usage gate about tools the server adds itself, which
+// the registry list behind /api/tools does not carry. They stay out of /api/tools.
+func WithGateTools(list []tools.Tool) Option {
+	return func(a *API) {
+		a.gateTools = make(map[string]bool, len(list))
+		for _, t := range list {
+			a.gateTools[t.Name] = t.ReadOnly
+		}
+	}
+}
+
 func (a *API) registerToolsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tools", a.handleListTools)
 }

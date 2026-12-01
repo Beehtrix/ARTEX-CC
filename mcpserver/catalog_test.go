@@ -46,3 +46,16 @@ func TestCatalogEntries(t *testing.T) {
 		t.Errorf("%d tools require the proxy, want 13", proxy)
 	}
 }
+
+func TestSessionToolsReadOnlyFlags(t *testing.T) {
+	got := map[string]bool{}
+	for _, tool := range SessionTools() {
+		got[tool.Name] = tool.ReadOnly
+	}
+	if ro, ok := got["list_sessions"]; !ok || !ro {
+		t.Errorf("list_sessions read-only = %v, present = %v", ro, ok)
+	}
+	if ro, ok := got["switch_engagement"]; !ok || ro {
+		t.Errorf("switch_engagement read-only = %v, present = %v", ro, ok)
+	}
+}

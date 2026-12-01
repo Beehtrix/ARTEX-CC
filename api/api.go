@@ -26,7 +26,8 @@ type API struct {
 	chat      *ChatStore
 	runner    ChatRunner
 
-	toolList []ToolInfo
+	toolList  []ToolInfo
+	gateTools map[string]bool
 
 	wrapupChanged   func()
 	approvals       approvalWaiters

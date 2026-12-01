@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- The chat usage gate treated `list_sessions` as state-changing and denied it before the first usage reading, because the server adds it and `switch_engagement` outside the registry list. The gate now knows both, with `list_sessions` read-only and `switch_engagement` gated; `/api/tools` is unchanged.
+
 ## [0.10.1] - 2026-12-01
 
 ### Fixed

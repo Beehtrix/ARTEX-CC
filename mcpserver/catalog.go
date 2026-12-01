@@ -16,6 +16,12 @@ type CatalogEntry struct {
 	RequiresProxy bool            `json:"requiresProxy"`
 }
 
+// SessionTools returns the tools the server adds on top of the registry.
+func SessionTools() []tools.Tool {
+	s := &Server{}
+	return []tools.Tool{s.listSessionsTool(), s.switchEngagementTool()}
+}
+
 // Catalog returns every built-in tool regardless of serve flags, in
 // registration order. Tools are constructed against nil dependencies and
 // are never run, so no database, proxy, or evidence store is needed.
@@ -23,8 +29,7 @@ func Catalog() []CatalogEntry {
 	reg := tools.NewRegistry()
 	tools.RegisterAll(reg, nil, 0, 0)
 	tools.RegisterEvidenceTools(reg, nil, nil, 0, tools.ExecConfig{}, nil)
-	s := &Server{}
-	all := append(reg.Tools(), s.listSessionsTool(), s.switchEngagementTool())
+	all := append(reg.Tools(), SessionTools()...)
 
 	proxyReg := tools.NewRegistry()
 	tools.RegisterTrafficTools(proxyReg, nil, nil, 0, 0)

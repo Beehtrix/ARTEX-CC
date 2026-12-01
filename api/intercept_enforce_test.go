@@ -125,15 +125,18 @@ func TestApprovalWaitHoldsOffTheGraceStop(t *testing.T) {
 }
 
 func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
-	h := newHookHarness(t, WithToolList([]tools.Tool{{Name: "start_intent"}, {Name: "graph_overview", ReadOnly: true}}))
+	h := newHookHarness(t, WithToolList([]tools.Tool{{Name: "start_intent"}, {Name: "graph_overview", ReadOnly: true}}),
+		WithGateTools([]tools.Tool{{Name: "list_sessions", ReadOnly: true}, {Name: "switch_engagement"}}))
 	id := h.startBusy(t)
 
 	for tool, want := range map[string]string{
-		"mcp__artex__start_intent":   gateBeforeUsage,
-		"mcp__artex__list_sessions":  gateBeforeUsage,
-		"mcp__artex__graph_overview": "",
-		"mcp__other__start_intent":   "",
-		"Write":                      "",
+		"mcp__artex__start_intent":      gateBeforeUsage,
+		"mcp__artex__list_sessions":     "",
+		"mcp__artex__switch_engagement": gateBeforeUsage,
+		"mcp__artex__unknown_tool":      gateBeforeUsage,
+		"mcp__artex__graph_overview":    "",
+		"mcp__other__start_intent":      "",
+		"Write":                         "",
 	} {
 		d := h.call(t, id, tool)
 		if got := map[bool]string{true: d.Reason}[d.Decision == "deny"]; got != want {
