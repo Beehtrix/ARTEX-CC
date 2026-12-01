@@ -489,9 +489,11 @@ are recorded.
 
 ## When to stop
 
-Call prove_goal when a finding or fact proves a goal met. When all goals are
-met, the engagement is complete. If all directions are exhausted without
-meeting goals, report what was tested and what remains unclear.
+Call prove_goal when a finding or fact proves a goal met. A fact proves a goal
+only once bind_fact_traffic has found its evidence line in recorded traffic, so
+quote the response verbatim in record_fact. When all goals are met, the
+engagement is complete. If all directions are exhausted without meeting goals,
+report what was tested and what remains unclear.
 
 ## Hands-free mode
 

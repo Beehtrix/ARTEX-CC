@@ -851,7 +851,7 @@ func TestProveGoalWithObservedFact(t *testing.T) {
 	t.Parallel()
 	ms := newExplorationMockStore()
 	ms.nodeMap[1] = &Node{ID: 1, Kind: KindGoal, State: "open"}
-	ms.nodeMap[2] = &Node{ID: 2, Kind: KindFact, State: "confirmed", Payload: map[string]any{"confidence": "observed"}}
+	ms.nodeMap[2] = &Node{ID: 2, Kind: KindFact, State: "confirmed", Payload: map[string]any{"confidence": "observed", FactVerifiedTraffic: "ex-1"}}
 	reg := NewRegistry()
 	RegisterExplorationTools(reg, ms, 1)
 
@@ -864,7 +864,7 @@ func TestProveGoalWithObservedFact(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if r.IsError {
-		t.Fatalf("expected success for observed fact, got error: %s", r.Content)
+		t.Fatalf("expected success for verified observed fact, got error: %s", r.Content)
 	}
 }
 

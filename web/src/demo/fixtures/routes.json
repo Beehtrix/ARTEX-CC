@@ -1584,7 +1584,7 @@
   },
   {
    "name": "record_fact",
-   "description": "Write an exploration fact/conclusion into the exploration graph, linked to the intent that produced it (intent_id). Passing intent_id for an intent you hold also renews your claim on it (pass owner too if you claimed with one). Call this IMMEDIATELY when you learn something, do not wait until the end. Facts written here are visible to the coordinator and other subagents via graph_overview and list_facts.\nUsed to record both positive conclusions (fingerprinting/enumeration) and negative conclusions ('port closed'/'parameter not injectable').\nMultiple observations from one exploration must be consolidated into ONE fact, not split into many.\nfacts is the preferred parameter: facts:[{...}] with one item per mutually distinct conclusion.\nevidence = one line of key evidence supporting this conclusion.\nconfidence = observed (seen directly) | inferred (inferred from phenomena).\nsource = target_response | tool_output | third_party_intel | operator_input | inference (default).",
+   "description": "Write an exploration fact/conclusion into the exploration graph, linked to the intent that produced it (intent_id). Passing intent_id for an intent you hold also renews your claim on it (pass owner too if you claimed with one). Call this IMMEDIATELY when you learn something, do not wait until the end. Facts written here are visible to the coordinator and other subagents via graph_overview and list_facts.\nUsed to record both positive conclusions (fingerprinting/enumeration) and negative conclusions ('port closed'/'parameter not injectable').\nMultiple observations from one exploration must be consolidated into ONE fact, not split into many.\nfacts is the preferred parameter: facts:[{...}] with one item per mutually distinct conclusion.\nevidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic.\nconfidence = observed (seen directly) | inferred (inferred from phenomena).\nsource = target_response | tool_output | third_party_intel | operator_input | inference (default).",
    "read_only": false,
    "category": "graph",
    "schema": {
@@ -1817,7 +1817,7 @@
   },
   {
    "name": "prove_goal",
-   "description": "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. A fact counts as evidence only when its confidence is observed. When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
+   "description": "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic, or operator_input whose summary an operator hint from the web UI contains. A finding needs neither. When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
    "read_only": false,
    "category": "engagement",
    "schema": {
@@ -3086,6 +3086,29 @@
     "required": [
      "finding_id",
      "snapshot_id"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "bind_fact_traffic",
+   "description": "Verify a fact against captured traffic so it can prove a goal. The server reads the exchange and checks that the fact's evidence line appears in its request or response (case and whitespace ignored; decoded body; at least 12 characters). On a match the fact is marked verified; prove_goal accepts a fact only when it is verified this way, or when it is operator_input whose summary an operator hint contains. Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id.",
+   "read_only": false,
+   "category": "traffic",
+   "schema": {
+    "properties": {
+     "fact_id": {
+      "description": "fact node id",
+      "type": "integer"
+     },
+     "traffic_id": {
+      "description": "exchange id from traffic_search/traffic_get whose request or response contains the fact's evidence",
+      "type": "string"
+     }
+    },
+    "required": [
+     "fact_id",
+     "traffic_id"
     ],
     "type": "object"
    }
