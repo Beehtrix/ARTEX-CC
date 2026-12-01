@@ -167,6 +167,221 @@ func TestCommandTargetsSSHFamily(t *testing.T) {
 	}
 }
 
+func TestShellSegmentsQuoting(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want [][]string
+	}{
+		{`a "b c" 'd e'`, [][]string{{"a", "b c", "d e"}}},
+		{`a "x\"y\\z\$w\q"`, [][]string{{"a", `x"y\z$w\q`}}},
+		{`a "x\'y"`, [][]string{{"a", `x\'y`}}},
+		{`a $'b\x20c\td\145é\'\\\q'`, [][]string{{"a", "b c\tdeé'\\\\q"}}},
+		{`a $'\cA\E\101'`, [][]string{{"a", "\x01\x1bA"}}},
+		{`a $'\xZZ'`, [][]string{{"a", `\xZZ`}}},
+		{`a $"b c"`, [][]string{{"a", "b c"}}},
+		{`a "$'b'"`, [][]string{{"a", "$'b'"}}},
+		{`a "" b`, [][]string{{"a", "", "b"}}},
+		{`echo "x $(nmap a.htb) y"`, [][]string{{"nmap", "a.htb"}, {"echo", "x  y"}}},
+		{"echo \"`dig a.htb`\"", [][]string{{"dig", "a.htb"}, {"echo", ""}}},
+		{`echo "$(echo "$(nmap a.htb)")"`, [][]string{{"nmap", "a.htb"}, {"echo", ""}, {"echo", ""}}},
+		{`echo "$( (nmap a.htb) )"; dig b.htb`, [][]string{{"nmap", "a.htb"}, {"echo", ""}, {"dig", "b.htb"}}},
+		{`echo "$(echo ")")"; dig b.htb`, [][]string{{"echo", ")"}, {"echo", ""}, {"dig", "b.htb"}}},
+		{`nmap -p "$(cat ports)" a.htb`, [][]string{{"cat", "ports"}, {"nmap", "-p", "", "a.htb"}}},
+		{"nmap $(cat t) `cat u` a.htb", [][]string{{"cat", "t"}, {"cat", "u"}, {"nmap", "a.htb"}}},
+		{`nmap a$(echo b)c "$(echo`, [][]string{{"echo", "b"}, {"echo"}, {"nmap", "ac", ""}}},
+	} {
+		if got := shellSegments(c.cmd); !slices.EqualFunc(got, c.want, slices.Equal) {
+			t.Errorf("%s: got %q, want %q", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestInlineCommand(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want string
+		ok   bool
+	}{
+		{"sh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"/bin/bash -xc 'nmap a.htb' name arg", "nmap a.htb", true},
+		{"bash -lc 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -ec 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -e -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -c -e 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -o pipefail -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -co pipefail 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -O extglob +o history -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash --norc --rcfile rc -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -c -- 'nmap a.htb'", "nmap a.htb", true},
+		{"dash -c 'nmap a.htb'", "nmap a.htb", true},
+		{"zsh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"ash -c 'nmap a.htb'", "nmap a.htb", true},
+		{"ksh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"sudo -u kali sh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"env -i FOO=1 timeout 5 bash -c 'nmap a.htb'", "nmap a.htb", true},
+		{"xargs -0 -I {} sh -c 'nmap {}'", "nmap {}", true},
+		{"xargs -0I {} sh -c 'nmap {}'", "nmap {}", true},
+		{"xargs -I{} --max-args 1 sh -c 'nmap {}'", "nmap {}", true},
+		{"eval 'nmap a.htb'", "nmap a.htb", true},
+		{"eval nmap a.htb", "nmap a.htb", true},
+		{"bash x.sh -c 'nmap a.htb'", "", false},
+		{"bash +c 'nmap a.htb'", "", false},
+		{"bash -c", "", false},
+		{"bash", "", false},
+		{"eval", "", false},
+		{"echo sh -c 'nmap a.htb'", "", false},
+		{"python3 -c 'nmap a.htb'", "", false},
+	} {
+		got, ok := inlineCommand(simpleCommand(shellSegments(c.cmd)[0]))
+		if got != c.want || ok != c.ok {
+			t.Errorf("%q: got %q, %v; want %q, %v", c.cmd, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestCommandTargetsNested(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pc.conf"), []byte("Host *\n  ProxyCommand sh -c 'nc conf.evil.com 22'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Cwd: dir}
+	evil := []string{"evil.com"}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"bash -c 'ssh -o HostName=evil.com x.htb'", []string{"evil.com", "x.htb"}},
+		{`sh -c "nmap evil.com"`, evil},
+		{"bash -xc 'nmap evil.com'", evil},
+		{"bash -lc 'dig evil.com'", evil},
+		{"bash -o pipefail -c 'nmap evil.com'", evil},
+		{"bash -c -- 'nmap evil.com'", evil},
+		{"/usr/bin/zsh -c 'nmap evil.com'", evil},
+		{"sudo -u kali sh -c 'ssh -J evil.com x.htb'", []string{"evil.com", "x.htb"}},
+		{"timeout 30 dash -c 'ping -c1 evil.com'", evil},
+		{"nohup ksh -c 'nmap evil.com' &", evil},
+		{"cd /tmp && ash -c 'nmap evil.com'; echo done", evil},
+		{`bash -c "sh -c 'nmap evil.com'"`, evil},
+		{`bash -c 'sh -c "nmap evil.com"'`, evil},
+		{`bash -c "sh -c \"nmap evil.com\""`, evil},
+		{`sh -c "echo \'; nmap evil.com; echo \'"`, evil},
+		{`sh -c 'echo "'"; nmap evil.com; "'"'`, nil},
+		{`sh -c nmap\ evil.com`, evil},
+		{`sh -c 'nmap '"evil.com"`, evil},
+		{`sh -c $'nmap\x20evil.com'`, evil},
+		{`sh -c $'nmap\tevil.com'`, evil},
+		{`sh -c $'nmap \145vil.com'`, evil},
+		{`sh -c $'nmap evil.com'`, evil},
+		{`sh -c $'curl http\x3a//evil.com/'`, evil},
+		{`nmap -p "$(cat ports)" evil.com`, evil},
+		{"ssh -i \"`ls *.key`\" x@evil.com", evil},
+		{`bash -c "nmap $(true) evil.com"`, evil},
+		{`sh -c $"nmap evil.com"`, evil},
+		{`nmap $'evil.com'`, evil},
+		{`echo "$(nmap evil.com)"`, evil},
+		{"x=\"`dig evil.com`\"", evil},
+		{"eval 'nmap evil.com'", evil},
+		{"eval nmap evil.com", evil},
+		{`eval "sh -c 'ssh -J evil.com x.htb'"`, []string{"evil.com", "x.htb"}},
+		{"find . -name '*.txt' | xargs -0 -I{} sh -c 'nmap evil.com {}'", evil},
+		{"xargs -n1 nmap evil.com < hosts", evil},
+		{`ssh -o 'ProxyCommand sh -c "nc evil.com 22"' x.htb`, []string{"evil.com", "x.htb"}},
+		{`ssh -o ProxyCommand="bash -c 'nc evil.com 22'" x.htb`, []string{"evil.com", "x.htb"}},
+		{`ssh -o 'LocalCommand sh -c "nmap evil.com"' x.htb`, []string{"evil.com", "x.htb"}},
+		{`scp -o 'ProxyCommand sh -c "nc evil.com 22"' f x.htb:`, []string{"evil.com", "x.htb"}},
+		{`rsync -e "sh -c 'nc evil.com 22'" f x.htb:/tmp`, []string{"evil.com", "x.htb"}},
+		{`RSYNC_RSH="sh -c 'nc evil.com 22'" rsync f x.htb:`, []string{"evil.com", "x.htb"}},
+		{"sh -c 'ssh -F pc.conf x.htb'", []string{"conf.evil.com", "x.htb"}},
+		{"bash -c 'echo hi' nmap evil.com", nil},
+		{"bash -c 'echo nmap evil.com'", nil},
+		{"echo sh -c 'nmap evil.com'", nil},
+		{"python3 -c 'nmap evil.com'", nil},
+		{"sh -c 'cat notes.io'", nil},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.cmd, got, c.want)
+		}
+		if sc.hostsLimited {
+			t.Errorf("%s: limited", c.cmd)
+		}
+	}
+}
+
+func TestNestedCommandDepthIsCapped(t *testing.T) {
+	nest := func(cmd string, n int, wrap func(string) string) string {
+		for range n {
+			cmd = wrap(cmd)
+		}
+		return cmd
+	}
+	shC := func(s string) string { return "sh -c " + shellQuote(s) }
+	for _, c := range []struct {
+		name    string
+		cmd     string
+		limited bool
+	}{
+		{"sh -c under", nest("nmap evil.com", maxHostScanNesting-1, shC), false},
+		{"sh -c over", nest("nmap evil.com", maxHostScanNesting, shC), true},
+		{"eval over", nest("nmap evil.com", maxHostScanNesting, func(s string) string { return "eval " + shellQuote(s) }), true},
+		{"mixed over", nest("nmap evil.com", maxHostScanNesting/2, func(s string) string {
+			return "bash -xc " + shellQuote("ssh -o "+shellQuote("ProxyCommand "+s)+" x.htb")
+		}), true},
+		{"wide", strings.Repeat("sh -c 'sh -c true'; ", 100), false},
+	} {
+		sc := newShellCommand(c.cmd, Workspace{})
+		if sc.hostsLimited != c.limited {
+			t.Errorf("%s: limited %v, want %v", c.name, sc.hostsLimited, c.limited)
+		}
+		if !c.limited && strings.Contains(c.cmd, "evil.com") && !slices.Contains(sc.targets(), "evil.com") {
+			t.Errorf("%s: got %v", c.name, sc.targets())
+		}
+	}
+}
+
+func TestNestedCommandScriptsAndRisk(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("nmap internal.example\nrm -rf /tmp/work\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	for _, cmd := range []string{"bash -c 'bash x.sh'", `sh -c "./x.sh"`, "sudo sh -c 'cd . && source x.sh'", "eval ./x.sh", "xargs -0 sh -c 'bash x.sh'"} {
+		sc := newShellCommand(cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, []string{"internal.example"}) {
+			t.Errorf("%s: got %v", cmd, got)
+		}
+		if r := sc.risk(); r.Level != riskHigh || !slices.ContainsFunc(r.Reasons, func(s string) bool { return strings.HasSuffix(s, "x.sh: "+shellRiskSignals[0].reason) }) {
+			t.Errorf("%s: risk %+v", cmd, r)
+		}
+	}
+	if r := newShellCommand(`sh -c $'curl\x20-d @x http://a.htb'`, Workspace{}).risk(); !slices.ContainsFunc(r.Reasons, func(s string) bool { return strings.HasPrefix(s, "possible exfiltration") }) {
+		t.Errorf("decoded -c string not scored: %+v", r)
+	}
+	if r := newShellCommand(`sh -c './run'`, Workspace{}).risk(); !slices.Contains(r.Reasons, "executes a relative path (./)") {
+		t.Errorf("-c string not scored: %+v", r)
+	}
+	if r := newShellCommand(`rm -rf x; sh -c 'rm -rf y'`, Workspace{}).risk(); len(r.Reasons) != 1 {
+		t.Errorf("reason counted twice: %+v", r)
+	}
+	for _, cmd := range []string{`make; bash -c $'make\x20test'`, `python3 -c 'yaml.load(f)'; eval $'#\x53afeLoader'`} {
+		if r := newShellCommand(cmd, Workspace{}).risk(); r.Score <= shellRiskBase {
+			t.Errorf("%s: nested string excluded the outer signal: %+v", cmd, r)
+		}
+	}
+
+	links := make([]string, maxGateReads+1)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("x.sh", filepath.Join(root, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sc := newShellCommand("sh -c "+shellQuote("bash "+strings.Join(links, "; bash ")), ws)
+	if sc.reads != maxGateReads || !sc.tooManyReads {
+		t.Errorf("%d reads, over cap %v", sc.reads, sc.tooManyReads)
+	}
+}
+
 func TestRemoteHost(t *testing.T) {
 	for _, c := range []struct {
 		w      string
@@ -963,6 +1178,10 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	nested := "nmap db.corp"
+	for range maxHostScanNesting {
+		nested = "sh -c " + shellQuote(nested)
+	}
 	h := a.RunnerHookHandler()
 	for _, c := range []struct {
 		cmd    string
@@ -970,6 +1189,8 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 		reason string
 	}{
 		{"nmap 10.0.0.1 10.0.0.1 db.corp; ping -c1 10.0.0.1", [][]string{{"10.0.0.1", "db.corp"}}, "db.corp"},
+		{"bash -xc 'nmap db.corp'", [][]string{{"db.corp"}}, "db.corp"},
+		{nested, nil, "nests command lines more than 8 deep"},
 		{"nmap" + ips(maxScopeTargets), [][]string{nil}, "10.0.0.63"},
 		{"nmap" + ips(maxScopeTargets+1), nil, "more than 64 distinct targets"},
 		{"nmap" + ips(50000), nil, "more than 64 distinct targets"},

@@ -516,15 +516,17 @@ var (
 	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]):(\d{1,5})\b`)
 )
 
-// shellCommand is a Bash command the gate checks, with the workspace scripts
-// it runs, the targets of the config files it names and all the targets it
-// names, found once for both the target and the risk check. reads counts
-// the files the gate tried to read for it, and tooManyReads is set when one
-// more was wanted past maxGateReads; hostsLimited is set when its ssh config
-// or nested command lines go past what the host scan follows.
+// shellCommand is a Bash command the gate checks, with the command lines
+// nested in it, the workspace scripts it runs, the targets of the config
+// files it names and all the targets it names, found once for both the
+// target and the risk check. reads counts the files the gate tried to read
+// for it, and tooManyReads is set when one more was wanted past
+// maxGateReads; hostsLimited is set when its ssh config or nested command
+// lines go past what the gate follows.
 type shellCommand struct {
 	cmd          string
 	ws           Workspace
+	lines        []string
 	scripts      []gateScript
 	cfgTargets   []string
 	found        []string
@@ -535,6 +537,7 @@ type shellCommand struct {
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
 	c := shellCommand{cmd: cmd, ws: ws}
+	c.lines = c.commandLines()
 	c.scripts = c.executedScripts()
 	c.cfgTargets = c.configFileTargets()
 	c.found = c.findTargets()
@@ -572,7 +575,9 @@ func (c *shellCommand) findTargets() []string {
 	hosts := hostScan{ws: c.ws, add: add, read: func(path string) ([]byte, bool) {
 		return c.readFile(path, false)
 	}}
-	extractTargets(c.cmd, add)
+	for _, l := range c.lines {
+		extractTargets(l, add)
+	}
 	hosts.command(c.cmd)
 	for _, t := range c.cfgTargets {
 		add(t)
@@ -581,7 +586,7 @@ func (c *shellCommand) findTargets() []string {
 		extractTargets(s.text, add)
 		hosts.command(s.text)
 	}
-	c.hostsLimited = hosts.limited
+	c.hostsLimited = c.hostsLimited || hosts.limited
 	return out
 }
 
@@ -683,8 +688,9 @@ var cfgFilePatterns = []cfgFilePattern{
 	{cfgKubeconfigFlag, parseKubeconfig},
 }
 
-// configFileTargets reads config files referenced by cmd, a relative path
-// resolved against the workspace's Cwd, and extracts their network targets.
+// configFileTargets reads config files referenced by cmd and the command
+// lines nested in it, a relative path resolved against the workspace's Cwd,
+// and extracts their network targets.
 // It is best-effort: a file that does not exist or cannot be read, as the
 // conversation's executor when the runner drops privileges, is silently
 // skipped, so the deny reason never shows what the agent could not read.
@@ -692,17 +698,19 @@ func (c *shellCommand) configFileTargets() []string {
 	var targets []string
 	seen := map[string]bool{}
 	for _, p := range cfgFilePatterns {
-		for _, path := range matchConfigPaths(p.re, c.cmd) {
-			path = c.ws.path(path)
-			if seen[path] {
-				continue
+		for _, line := range c.lines {
+			for _, path := range matchConfigPaths(p.re, line) {
+				path = c.ws.path(path)
+				if seen[path] {
+					continue
+				}
+				seen[path] = true
+				data, ok := c.readFile(path, false)
+				if !ok {
+					continue
+				}
+				targets = append(targets, p.parse(data)...)
 			}
-			seen[path] = true
-			data, ok := c.readFile(path, false)
-			if !ok {
-				continue
-			}
-			targets = append(targets, p.parse(data)...)
 		}
 	}
 	return targets

@@ -63,14 +63,32 @@ func within(p, root string) bool {
 }
 
 // shellSegments splits cmd into the words of its simple commands. It
-// understands quotes, backslashes and the separators ; & | ( ) ` $( and
-// newlines, which is enough to find each command's name and arguments; it
-// expands nothing.
+// understands quotes, $'...' escapes, backslashes and the separators ; & |
+// ( ) and newlines, which is enough to find each command's name and
+// arguments; it expands nothing. A $( or ` command substitution is a
+// segment of its own, and the command it sits in goes on after it.
 func shellSegments(cmd string) [][]string {
 	var segs [][]string
 	var words []string
-	var cur strings.Builder
+	cur := &strings.Builder{}
 	inWord := false
+	// open holds the double quotes, substitutions and subshells in a
+	// substitution still open, innermost last: " for a quote, $ for $(, `
+	// for a backtick and ( for a subshell. outer holds the command each
+	// open substitution sits in.
+	var open []byte
+	type frame struct {
+		words  []string
+		cur    *strings.Builder
+		inWord bool
+	}
+	var outer []frame
+	inner := func() byte {
+		if len(open) == 0 {
+			return 0
+		}
+		return open[len(open)-1]
+	}
 	endWord := func() {
 		if inWord {
 			words = append(words, cur.String())
@@ -85,8 +103,44 @@ func shellSegments(cmd string) [][]string {
 			words = nil
 		}
 	}
+	openSub := func(c byte) {
+		outer = append(outer, frame{words, cur, inWord})
+		words, inWord = nil, false
+		cur = &strings.Builder{}
+		open = append(open, c)
+	}
+	closeSub := func() {
+		endSeg()
+		f := outer[len(outer)-1]
+		outer = outer[:len(outer)-1]
+		open = open[:len(open)-1]
+		words, inWord = f.words, f.inWord
+		cur = f.cur
+	}
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
+		if inner() == '"' {
+			switch {
+			case c == '"':
+				open = open[:len(open)-1]
+				inWord = true
+			case c == '\\' && i+1 < len(cmd) && strings.IndexByte("$`\"\\\n", cmd[i+1]) >= 0:
+				i++
+				if cmd[i] != '\n' {
+					cur.WriteByte(cmd[i])
+					inWord = true
+				}
+			case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+				openSub('$')
+				i++
+			case c == '`':
+				openSub('`')
+			default:
+				cur.WriteByte(c)
+				inWord = true
+			}
+			continue
+		}
 		switch {
 		case c == '\'':
 			inWord = true
@@ -96,14 +150,28 @@ func shellSegments(cmd string) [][]string {
 			}
 			cur.WriteString(cmd[i+1 : i+1+j])
 			i += j + 1
-		case c == '"':
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
 			inWord = true
-			for i++; i < len(cmd) && cmd[i] != '"'; i++ {
-				if cmd[i] == '\\' && i+1 < len(cmd) {
-					i++
-				}
-				cur.WriteByte(cmd[i])
+			i = ansiCString(cmd, i+2, cur)
+		case c == '"', c == '$' && i+1 < len(cmd) && cmd[i+1] == '"':
+			inWord = true
+			if c == '$' {
+				i++
 			}
+			open = append(open, '"')
+		case c == ')' && inner() == '$', c == '`' && inner() == '`':
+			closeSub()
+		case c == ')' && inner() == '(':
+			endSeg()
+			open = open[:len(open)-1]
+		case c == '`':
+			openSub('`')
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+			openSub('$')
+			i++
+		case c == '(' && len(open) > 0:
+			endSeg()
+			open = append(open, '(')
 		case c == '\\' && i+1 < len(cmd):
 			i++
 			if cmd[i] != '\n' {
@@ -112,18 +180,81 @@ func shellSegments(cmd string) [][]string {
 			}
 		case c == ' ' || c == '\t' || c == '\r':
 			endWord()
-		case strings.IndexByte(";&|()`\n", c) >= 0:
+		case strings.IndexByte(";&|()\n", c) >= 0:
 			endSeg()
-		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
-			endSeg()
-			i++
 		default:
 			cur.WriteByte(c)
 			inWord = true
 		}
 	}
+	for len(outer) > 0 {
+		for inner() != '$' && inner() != '`' {
+			open = open[:len(open)-1]
+		}
+		closeSub()
+	}
 	endSeg()
 	return segs
+}
+
+// ansiCString writes the text of a $'...' string whose body starts at
+// cmd[i] to b, with its backslash escapes decoded as bash does, and returns
+// the index of its closing quote.
+func ansiCString(cmd string, i int, b *strings.Builder) int {
+	for ; i < len(cmd) && cmd[i] != '\''; i++ {
+		if cmd[i] != '\\' || i+1 == len(cmd) {
+			b.WriteByte(cmd[i])
+			continue
+		}
+		i++
+		c := cmd[i]
+		if j := strings.IndexByte(`abefnrtvE`, c); j >= 0 {
+			b.WriteByte("\a\b\x1b\f\n\r\t\v\x1b"[j])
+			continue
+		}
+		base, digits, set := 16, 0, "0123456789abcdefABCDEF"
+		switch c {
+		case 'x':
+			digits = 2
+		case 'u':
+			digits = 4
+		case 'U':
+			digits = 8
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			base, digits, set = 8, 3, "01234567"
+			i--
+		case 'c':
+			if i+1 < len(cmd) {
+				i++
+				b.WriteByte(cmd[i] & 0x1f)
+			}
+			continue
+		case '\\', '\'', '"', '?':
+			b.WriteByte(c)
+			continue
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(c)
+			continue
+		}
+		j := i + 1
+		for j < len(cmd) && j-i <= digits && strings.IndexByte(set, cmd[j]) >= 0 {
+			j++
+		}
+		if j == i+1 {
+			b.WriteByte('\\')
+			b.WriteByte(c)
+			continue
+		}
+		v, _ := strconv.ParseUint(cmd[i+1:j], base, 32)
+		if c == 'u' || c == 'U' {
+			b.WriteRune(rune(v))
+		} else {
+			b.WriteByte(byte(v))
+		}
+		i = j - 1
+	}
+	return i
 }
 
 var (
@@ -133,10 +264,11 @@ var (
 
 // commandWrappers run the command after their own options, as do the shell
 // reserved words that can start a segment; wrapperValues are those options
-// that take a value.
+// that take a value, and xargsValues xargs's, which combine getopt style.
 var (
-	commandWrappers = []string{"sudo", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "proxychains", "proxychains4", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
+	commandWrappers = []string{"sudo", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "proxychains", "proxychains4", "xargs", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
 	wrapperValues   = []string{"-u", "-g", "-n", "-f", "-s", "-k", "-C", "-h", "-p", "-U", "-D"}
+	xargsValues     = []string{"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}
 )
 
 // simpleCommand is the program a segment runs, as written, and its
@@ -167,10 +299,20 @@ func simpleCommand(words []string) (string, []string) {
 			return prog, ws[1:]
 		}
 		ws = ws[1:]
+		values := wrapperValues
+		if name == "xargs" {
+			values = xargsValues
+		}
 	opts:
 		for len(ws) > 0 {
+			flag := ws[0]
+			if name == "xargs" && !strings.HasPrefix(flag, "--") {
+				if f, _, attached := shortFlag(flag, values); !attached {
+					flag = f
+				}
+			}
 			switch {
-			case slices.Contains(wrapperValues, ws[0]) && len(ws) > 1:
+			case slices.Contains(values, flag) && len(ws) > 1:
 				ws = ws[2:]
 			case strings.HasPrefix(ws[0], "-") || assignWord.MatchString(ws[0]):
 				ws = ws[1:]
@@ -183,6 +325,44 @@ func simpleCommand(words []string) (string, []string) {
 		}
 	}
 	return "", nil
+}
+
+// shells take a command line as the argument to -c.
+var shells = []string{"bash", "sh", "dash", "zsh", "ash", "ksh"}
+
+// inlineCommand is the command line prog, run with args, takes as an
+// argument and runs: a shell's -c string, or the words eval joins.
+func inlineCommand(prog string, args []string) (string, bool) {
+	name := filepath.Base(prog)
+	if name == "eval" {
+		return strings.Join(args, " "), len(args) > 0
+	}
+	if !slices.Contains(shells, name) {
+		return "", false
+	}
+	inline := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--", a == "-":
+			if inline && i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", false
+		case a == "--rcfile", a == "--init-file":
+			i++
+		case strings.HasPrefix(a, "--"):
+		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
+			inline = inline || a[0] == '-' && strings.IndexByte(a, 'c') > 0
+			// As in bash, each o or O in a bundle takes the next argument.
+			i += strings.Count(a, "o") + strings.Count(a, "O")
+		case inline:
+			return a, true
+		default:
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // hostTool describes a network tool whose arguments name hosts: hostFlags
@@ -319,6 +499,9 @@ func (s *hostScan) command(cmd string) {
 			}
 		}
 		prog, args := simpleCommand(seg)
+		if inner, ok := inlineCommand(prog, args); ok {
+			s.command(inner)
+		}
 		tool, ok := hostTools[filepath.Base(prog)]
 		if !ok {
 			continue
@@ -764,31 +947,59 @@ type gateScript struct {
 	text string
 }
 
-// executedScripts reads the scripts cmd runs, by path (./x.sh, tools/scan)
-// or through an interpreter (bash x.sh, python3 x.py, source env.sh), and
-// the files an interpreter preloads (node -r a.js), with comment lines left
-// out. Only text files below the workspace's Root are read.
+// executedScripts reads the scripts cmd and the command lines nested in it
+// run, by path (./x.sh, tools/scan) or through an interpreter (bash x.sh,
+// python3 x.py, source env.sh), and the files an interpreter preloads
+// (node -r a.js), with comment lines left out. Only text files below the
+// workspace's Root are read.
 func (c *shellCommand) executedScripts() []gateScript {
 	if c.ws.Root == "" {
 		return nil
 	}
 	var out []gateScript
 	seen := map[string]bool{}
-	for _, seg := range shellSegments(c.cmd) {
-		for _, script := range scriptArgs(simpleCommand(seg)) {
-			path := c.ws.path(script)
-			if seen[path] {
-				continue
+	for _, line := range c.lines {
+		for _, seg := range shellSegments(line) {
+			for _, script := range scriptArgs(simpleCommand(seg)) {
+				path := c.ws.path(script)
+				if seen[path] {
+					continue
+				}
+				seen[path] = true
+				data, ok := c.readFile(path, true)
+				if !ok || slices.Contains(data, 0) {
+					continue
+				}
+				out = append(out, gateScript{name: script, text: scriptText(data)})
 			}
-			seen[path] = true
-			data, ok := c.readFile(path, true)
-			if !ok || slices.Contains(data, 0) {
-				continue
-			}
-			out = append(out, gateScript{name: script, text: scriptText(data)})
 		}
 	}
 	return out
+}
+
+// commandLines lists cmd and the command lines nested in it, such as a
+// shell's -c string, at most maxHostScanNesting deep, as hostScan reads
+// them; past that it sets hostsLimited.
+func (c *shellCommand) commandLines() []string {
+	lines := []string{c.cmd}
+	next := lines
+	for depth := 1; len(next) > 0; depth++ {
+		var inner []string
+		for _, line := range next {
+			for _, seg := range shellSegments(line) {
+				if l, ok := inlineCommand(simpleCommand(seg)); ok {
+					inner = append(inner, l)
+				}
+			}
+		}
+		if depth == maxHostScanNesting && len(inner) > 0 {
+			c.hostsLimited = true
+			break
+		}
+		lines = append(lines, inner...)
+		next = inner
+	}
+	return lines
 }
 
 // scriptArgs lists the files that prog, run with args, executes: the files
@@ -858,10 +1069,11 @@ func scriptText(data []byte) string {
 	return b.String()
 }
 
-// risk scores the command with ShellRisk, and the workspace scripts it runs
-// too, keeping the highest score and naming each script's reasons after it.
+// risk scores the command, with the command lines nested in it, with
+// ShellRisk, and the workspace scripts it runs too, keeping the highest score
+// and naming each script's reasons after it.
 func (c shellCommand) risk() RiskReport {
-	r := ShellRisk(c.cmd)
+	r := ShellRisk(c.lines...)
 	for _, s := range c.scripts {
 		sr := ShellRisk(s.text)
 		if sr.Score > r.Score {

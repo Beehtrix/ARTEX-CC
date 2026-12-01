@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -112,11 +113,14 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil},
 }
 
-// ShellRisk scores a shell command against shellRiskSignals.
-func ShellRisk(cmd string) RiskReport {
+// ShellRisk scores shell commands against shellRiskSignals, counting each
+// signal once when any one command matches it and is not excluded.
+func ShellRisk(cmds ...string) RiskReport {
 	r := RiskReport{Score: shellRiskBase}
 	for _, s := range shellRiskSignals {
-		if s.re.MatchString(cmd) && (s.exclude == nil || !s.exclude.MatchString(cmd)) {
+		if slices.ContainsFunc(cmds, func(cmd string) bool {
+			return s.re.MatchString(cmd) && (s.exclude == nil || !s.exclude.MatchString(cmd))
+		}) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)
 		}
