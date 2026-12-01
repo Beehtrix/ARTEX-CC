@@ -23,6 +23,20 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 	reg.Register(makeTrafficPatterns(t))
 	reg.Register(makeTrafficClear(t, store, explorationID))
 	reg.Register(makeBindFindingTraffic(store, t.Exists))
+	reg.Register(makeBindFactTraffic(store, func(id string) (string, error) { return exchangeText(t, id) }))
+}
+
+// exchangeText is an exchange's request and response as bind_fact_traffic
+// searches them, with the response body decoded from its Content-Encoding.
+func exchangeText(t *traffic.Traffic, id string) (string, error) {
+	req, resp, err := t.Get(id)
+	if err != nil {
+		return "", err
+	}
+	if head, dec, ok := t.DecodedResponse(id); ok {
+		resp = head + "\n" + string(dec)
+	}
+	return req + "\n" + resp, nil
 }
 
 func makeTrafficPatterns(t *traffic.Traffic) Tool {
