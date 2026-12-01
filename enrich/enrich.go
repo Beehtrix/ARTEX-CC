@@ -134,8 +134,10 @@ func EnrichIP(ctx context.Context, ip string) (*Result, error) {
 	return r, nil
 }
 
-// EnrichService probes an HTTP(S) service for technology fingerprints and TLS details.
-func EnrichService(ctx context.Context, host string, port int, scheme string) (*Result, error) {
+// EnrichService probes an HTTP(S) service for technology fingerprints and TLS
+// details. A redirect is followed only to a host inScope accepts; nil accepts
+// every host.
+func EnrichService(ctx context.Context, host string, port int, scheme string, inScope func(host string) (bool, string)) (*Result, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil, fmt.Errorf("host is required")
@@ -155,7 +157,7 @@ func EnrichService(ctx context.Context, host string, port int, scheme string) (*
 	r := &Result{}
 	parent := fmt.Sprintf("%s:%d", host, port)
 
-	probeHTTP(ctx, host, port, scheme, parent, r)
+	probeHTTP(ctx, host, port, scheme, parent, inScope, r)
 
 	if scheme == "https" {
 		probeTLS(ctx, host, port, parent, r)
@@ -166,7 +168,7 @@ func EnrichService(ctx context.Context, host string, port int, scheme string) (*
 
 var titleRE = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
 
-func probeHTTP(ctx context.Context, host string, port int, scheme, parent string, r *Result) {
+func probeHTTP(ctx context.Context, host string, port int, scheme, parent string, inScope func(string) (bool, string), r *Result) {
 	addr := fmt.Sprintf("%s:%d", host, port)
 	url := fmt.Sprintf("%s://%s", scheme, addr)
 	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
@@ -180,12 +182,19 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 		}).DialContext,
 		TLSHandshakeTimeout: 5 * time.Second,
 	}
+	var blocked string
 	client := &http.Client{
 		Transport: egress.Dynamic("enrich", transport),
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return http.ErrUseLastResponse
+			}
+			if inScope != nil {
+				if ok, reason := inScope(req.URL.Hostname()); !ok {
+					blocked = fmt.Sprintf("redirect to %s not followed: out of scope (%s)", req.URL, reason)
+					return http.ErrUseLastResponse
+				}
 			}
 			return nil
 		},
@@ -208,6 +217,9 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 
 	if resp.Request.URL.String() != url {
 		r.Facts = append(r.Facts, Fact{Parent: parent, Text: fmt.Sprintf("redirect -> %s", resp.Request.URL), Source: "http"})
+	}
+	if blocked != "" {
+		r.Facts = append(r.Facts, Fact{Parent: parent, Text: blocked, Source: "http"})
 	}
 
 	fingerprint(resp.Header, parent, r)

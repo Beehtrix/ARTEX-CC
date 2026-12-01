@@ -1,0 +1,10 @@
+# Opt-in overlay for SELinux hosts (Fedora, RHEL):
+#   docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
+# The named volumes are labeled by Docker already; only the bind mount needs
+# relabeling. It uses the shared :z label, not the private :Z, because :Z
+# would label your real ~/.claude for this one container and lock out the
+# host's Claude Code.
+services:
+  artex:
+    volumes:
+      - ${HOME}/.claude:/root/.claude:z
