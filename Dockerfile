@@ -88,9 +88,11 @@ COPY LICENSE NOTICE /app/
 RUN chmod +x /app/artex-cc /app/docker-entrypoint.sh \
     && ln -s /app/artex-cc /usr/local/bin/artex-cc
 # Where the startup banner and web-info say to connect; compose overrides
-# these when it publishes other host ports.
+# these when it publishes other host ports. ARTEX_EXEC_ACCOUNTS gives each
+# chat conversation's executor uid a passwd entry, which ssh needs.
 ENV ARTEX_PUBLIC_URL=http://localhost:9400 \
     ARTEX_PUBLIC_PROXY=localhost:8788 \
+    ARTEX_EXEC_ACCOUNTS=1 \
     NMAP_PRIVILEGED=1
 VOLUME ["/app/data"]
 EXPOSE 9400 8788

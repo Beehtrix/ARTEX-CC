@@ -61,6 +61,9 @@ func cmdExecShell(args []string) {
 		if os.Getuid() != uid || os.Geteuid() != uid {
 			execShellFail(126, fmt.Errorf("still uid %d", os.Geteuid()))
 		}
+		// Each conversation has its own uid, so what one writes to a shared
+		// place such as /tmp stays out of the others' reach.
+		syscall.Umask(0o077)
 	}
 	execShellFail(126, syscall.Exec(shell, []string{"bash", "-c", args[0]}, env)) //nolint:gosec // the command is the agent's Bash call
 }
