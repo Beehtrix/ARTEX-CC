@@ -77,6 +77,16 @@ docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 
 Do not change it to `:Z`: that labels the directory private to one container, and Claude Code on the host then loses access to its own config. The named volumes need no relabeling.
 
+## `serve` refuses to start: `ARTEX_EXEC_EGRESS=... installing the firewall failed`
+
+`ARTEX_EXEC_EGRESS` is set, so `serve` must install the [executor egress](/docs/web-ui/#executor-egress) firewall, and the container lacks `CAP_NET_ADMIN`, usually because it was started with the plain `docker-compose.yml`. Start it with the overlay that grants the capability:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d
+```
+
+Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict executors` instead names another missing requirement, such as `--proxy` or running `serve` as root.
+
 ## Agents cannot reach a lab on the Docker host
 
 From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.

@@ -31,10 +31,11 @@ FROM alpine:3.21
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/SREsAreHumanToo/ARTEX-CC"
 # Claude Code's Bash tool needs bash; chat agents run their commands with it.
+# iptables installs the executor firewall ARTEX_EXEC_EGRESS asks for.
 # Bump with --build-arg or here, to a version from
 # `npm view @anthropic-ai/claude-code version`.
 ARG CLAUDE_CODE_VERSION=2.1.333
-RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 \
+RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tables \
     && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 # --------------------------------------------------------- pentest tools ---

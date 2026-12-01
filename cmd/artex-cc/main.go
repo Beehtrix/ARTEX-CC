@@ -13,12 +13,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -710,6 +712,17 @@ func cmdServe(args []string) {
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 	}
+	proxyListen := ""
+	if t != nil {
+		proxyListen = t.Addr()
+	}
+	removeEgress, err := setupExecEgress(ctx, execCfg, proxyListen, func(ctx context.Context) ([]tools.ScopeRule, error) {
+		return s.ListScopeRules(ctx, engCfg.TaskID)
+	})
+	if err != nil {
+		slog.Error("restricting executors' egress failed", "err", err)
+		os.Exit(1)
+	}
 	changeOrigin := store.NewChangeOrigin()
 	srvOpts = append(srvOpts, mcpserver.WithNotifier(func(name string, args json.RawMessage) {
 		if restAPI != nil {
@@ -809,6 +822,9 @@ func cmdServe(args []string) {
 		}
 	}
 
+	if removeEgress != nil {
+		removeEgress()
+	}
 	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
 	if proxyFailed.Load() {
 		os.Exit(1)
@@ -1122,13 +1138,14 @@ func cmdVersion(args []string) {
 }
 
 // evidenceExecConfig builds the privilege-drop config for
-// capture_command_output from the same env vars the chat shell reads.
-// When the server runs as root on Linux, the command drops to the base
-// executor uid (offset 0, which no conversation ever gets), so it cannot
-// reach the data directory or another conversation's workspace.
+// capture_command_output from the executor id env vars the chat shell
+// reads. When the server runs as root on Linux, whether or not chat agents
+// have a shell, the command drops to the base executor uid (offset 0, which
+// no conversation ever gets), so it cannot reach the data directory or
+// another conversation's workspace.
 func evidenceExecConfig() tools.ExecConfig {
 	cfg, _, err := api.ResolveShell(os.Getenv, os.Geteuid())
-	if err != nil || !cfg.Drop {
+	if err != nil || runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return tools.ExecConfig{}
 	}
 	return tools.ExecConfig{Drop: true, UID: cfg.UID, GID: cfg.GID}
@@ -1157,6 +1174,89 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 	}
 	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "uids_from", cfg.UID, "gids_from", cfg.GID)
 	return runner.SetShell(cfg)
+}
+
+// execEgressRefresh is how often scope mode re-reads the scope and
+// re-resolves its domain names.
+const execEgressRefresh = 30 * time.Second
+
+// setupExecEgress restricts the outbound traffic of the executor uids,
+// chat agents' Bash commands and capture_command_output, per
+// ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
+// is none. proxyListen is where the recording proxy listens, empty when it
+// is off. Where the restriction was asked for but cannot apply, it fails
+// rather than let executors out unrestricted.
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
+	mode, err := api.ResolveEgress(os.Getenv)
+	if err != nil || mode == api.EgressOff {
+		return nil, err
+	}
+	if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: %s; set it to off to run them unrestricted", mode, reason)
+	}
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
+	if err != nil {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
+	}
+	resolv, _ := os.ReadFile("/etc/resolv.conf")
+	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)
+	scopeEgress := func() ([]netip.Prefix, error) {
+		rules, err := scope(ctx)
+		if err != nil {
+			return nil, err
+		}
+		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return api.ScopeEgress(lctx, rules, lookup), nil
+	}
+	var allow []netip.Prefix
+	if mode == api.EgressScope {
+		if allow, err = scopeEgress(); err != nil {
+			slog.Warn("reading the scope for executor egress failed; only the proxy is reachable until the next refresh", "err", err)
+		}
+	}
+	if err := fw.Install(allow); err != nil {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.egress.yml grants: %w", mode, err)
+	}
+	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "uids", fw.UIDRange(), "direct_prefixes", len(allow))
+	var mu sync.Mutex
+	removed := false
+	if mode == api.EgressScope {
+		go func() {
+			tick := time.NewTicker(execEgressRefresh)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+				allow, err := scopeEgress()
+				if err != nil {
+					slog.Warn("reading the scope for executor egress failed; keeping the current rules", "err", err)
+					continue
+				}
+				mu.Lock()
+				if removed {
+					mu.Unlock()
+					return
+				}
+				if err := fw.Update(allow); err != nil {
+					slog.Warn("updating executor egress rules failed; keeping the current rules", "err", err)
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		removed = true
+		fw.Remove()
+	}, nil
 }
 
 // durationEnv reads a duration such as 5m from name, def when unset.

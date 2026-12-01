@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"syscall"
 
@@ -16,7 +17,7 @@ import (
 // exec-shell [--drop UID GID] [--env FILE] COMMAND runs COMMAND with bash,
 // keeping only the allowlisted environment plus FILE's variables, with HOME
 // set to the working directory, and with --drop as UID and GID without
-// supplementary groups.
+// supplementary groups and with only CAP_NET_RAW left in the bounding set.
 func cmdExecShell(args []string) {
 	uid, gid, drop, envFile := 0, 0, false, ""
 	for len(args) > 1 {
@@ -51,6 +52,10 @@ func cmdExecShell(args []string) {
 		env = append(env, "HOME="+wd)
 	}
 	if drop {
+		runtime.LockOSThread()
+		if err := tools.LimitExecCaps(); err != nil {
+			execShellFail(126, err)
+		}
 		if err := syscall.Setgroups(nil); err != nil {
 			execShellFail(126, err)
 		}

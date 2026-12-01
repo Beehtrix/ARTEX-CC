@@ -1,0 +1,13 @@
+# Opt-in overlay that confines chat agents' shell commands to the recording
+# proxy and the approved scope:
+#   docker compose -f docker-compose.yml -f docker-compose.egress.yml up
+# ARTEX_EXEC_EGRESS=proxy confines them to the proxy alone. serve installs
+# an iptables chain in the container's own network namespace, which needs
+# NET_ADMIN; Docker does not grant it by default, and serve refuses to start
+# when the mode is set but the chain cannot be installed.
+services:
+  artex:
+    environment:
+      ARTEX_EXEC_EGRESS: ${ARTEX_EXEC_EGRESS:-scope}
+    cap_add:
+      - NET_ADMIN
