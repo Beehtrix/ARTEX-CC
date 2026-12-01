@@ -11,7 +11,10 @@ const redactedPassword = "***"
 
 var (
 	urlPasswordParam = regexp.MustCompile(`([?&](?:ssl)?password=)[^&#]*`)
-	kvPassword       = regexp.MustCompile(`(?i)(\b(?:ssl)?password\s*=\s*)('(?:\\.|[^'\\])*'|\S+)`)
+	// A backslash escapes the next character in both quoted and unquoted
+	// values, so password=pa\ ss is one value. An unterminated quote runs to
+	// the end: a malformed DSN must not show the rest of its secret.
+	kvPassword = regexp.MustCompile(`(?i)(\b(?:ssl)?password\s*=\s*)('(?:\\.|[^'\\])*(?:'|\\?$)|(?:\\.|\\$|[^\s\\])+)`)
 )
 
 // RedactDSN masks the password and sslpassword in a PostgreSQL connection
