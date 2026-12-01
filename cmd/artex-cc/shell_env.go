@@ -22,6 +22,18 @@ var shellEnvNames = map[string]bool{
 	"CLAUDECODE": true, "CLAUDE_CODE_ENTRYPOINT": true,
 }
 
+// pythonSafeEnv is added to every chat shell command unconditionally.
+// PYTHONDONTWRITEBYTECODE stops the interpreter from writing .pyc files,
+// reducing the surface for bytecode-shadowing attacks where a trojaned .pyc
+// in __pycache__/ is accepted because its header carries the clean .py's
+// hash. PYTHONSAFEPATH (3.11+) removes the current directory and the script
+// directory from sys.path at startup, preventing the simplest form of the
+// attack where stdlib names in an extracted archive shadow real modules.
+var pythonSafeEnv = []string{
+	"PYTHONDONTWRITEBYTECODE=1",
+	"PYTHONSAFEPATH=1",
+}
+
 func shellEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {

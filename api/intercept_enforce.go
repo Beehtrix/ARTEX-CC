@@ -83,6 +83,12 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`(^|[\s;&|])(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)\b`)},
 	{"repository dumping tool (git-dumper)", 20,
 		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil},
+	{"sets PYTHONPATH (bytecode shadowing risk)", 20,
+		regexp.MustCompile(`\bPYTHONPATH=`), nil},
+	{"modifies sys.path at runtime (bytecode shadowing risk)", 20,
+		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil},
+	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
+		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.

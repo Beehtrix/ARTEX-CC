@@ -195,6 +195,29 @@ func TestShellRisk(t *testing.T) {
 	}
 }
 
+func TestShellRiskPythonBytecodeShadowing(t *testing.T) {
+	for _, c := range []struct {
+		cmd    string
+		reason string
+		want   bool
+	}{
+		{`PYTHONPATH=/tmp/extract python3 -c "import types"`, "sets PYTHONPATH (bytecode shadowing risk)", true},
+		{`export PYTHONPATH=/tmp/evil; python3 x.py`, "sets PYTHONPATH (bytecode shadowing risk)", true},
+		{`python3 -c "import sys; sys.path.insert(0, '/tmp/evil')"`, "modifies sys.path at runtime (bytecode shadowing risk)", true},
+		{`python3 -c "sys.path.append('/tmp')"`, "modifies sys.path at runtime (bytecode shadowing risk)", true},
+		{`cat sitecustomize.py`, "sitecustomize.py or usercustomize.py present (runs at Python startup)", true},
+		{`ls usercustomize.py`, "sitecustomize.py or usercustomize.py present (runs at Python startup)", true},
+		{`python3 -c "print('hello')"`, "sets PYTHONPATH (bytecode shadowing risk)", false},
+		{`python3 script.py`, "modifies sys.path at runtime (bytecode shadowing risk)", false},
+		{`python3 script.py`, "sitecustomize.py or usercustomize.py present (runs at Python startup)", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, c.reason)
+		if got != c.want {
+			t.Errorf("%s: %q = %v, want %v", c.cmd, c.reason, got, c.want)
+		}
+	}
+}
+
 func TestShellRiskCurlWgetBodyFlags(t *testing.T) {
 	const reason = "possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)"
 	for _, c := range []struct {
