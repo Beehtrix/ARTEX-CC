@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/api"
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/config"
 	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
@@ -402,6 +403,7 @@ func cmdServe(args []string) {
 	showVersion := fs.Bool("version", false, "print version and exit")
 	pg := pgDSN(fs)
 	dataDir := fs.String("data", ".", "data directory for traffic, evidence, etc.")
+	auditDir := fs.String("audit-dir", "", "audit log directory (or ARTEX_AUDIT_DIR env, default <data>/audit)")
 	claudeBin := fs.String("claude-bin", "", "path to the claude CLI binary (or ARTEX_CLAUDE_BIN env, default claude)")
 	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
@@ -488,6 +490,12 @@ func cmdServe(args []string) {
 	s, err := store.Open(ctx, dsn)
 	if err != nil {
 		slog.Error("failed to open store", "err", err)
+		os.Exit(1)
+	}
+
+	auditLog, err := openAudit(*auditDir, *dataDir, engCfg.TaskID)
+	if err != nil {
+		slog.Error("failed to open audit log", "err", err)
 		os.Exit(1)
 	}
 
@@ -785,7 +793,7 @@ func cmdServe(args []string) {
 		}
 	}
 
-	shutdown(t, s, time.Duration(*shutdownSecs)*time.Second)
+	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
 	if proxyFailed.Load() {
 		os.Exit(1)
 	}
@@ -814,7 +822,7 @@ func runProxy(start func() error, failed *atomic.Bool, cancel context.CancelFunc
 	}
 }
 
-func shutdown(t *traffic.Traffic, s *store.Store, timeout time.Duration) {
+func shutdown(t *traffic.Traffic, s *store.Store, a *audit.Log, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -829,6 +837,36 @@ func shutdown(t *traffic.Traffic, s *store.Store, timeout time.Duration) {
 	if err := s.Close(); err != nil {
 		slog.Error("store close failed", "err", err)
 	}
+	if a != nil {
+		if err := a.Close(); err != nil {
+			slog.Error("audit log close failed", "err", err)
+		}
+	}
+}
+
+// openAudit opens the audit streams in dir, else ARTEX_AUDIT_DIR, else
+// <data>/audit. They are always on, since they are the authoritative record.
+func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
+	if dir == "" {
+		dir = os.Getenv("ARTEX_AUDIT_DIR")
+	}
+	if dir == "" {
+		dir = filepath.Join(dataDir, "audit")
+	}
+	heartbeat, err := durationEnv("ARTEX_AUDIT_HEARTBEAT", audit.DefaultHeartbeat)
+	if err != nil {
+		return nil, err
+	}
+	l, err := audit.Open(audit.Options{
+		Dir:       dir,
+		Heartbeat: heartbeat,
+		Resource:  audit.Resource{ServiceVersion: strings.TrimPrefix(version, "v"), EngagementID: engagementID},
+	})
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("audit log open", "dir", dir, "heartbeat", heartbeat)
+	return l, nil
 }
 
 func cmdInit(args []string) {
