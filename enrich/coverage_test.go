@@ -80,7 +80,7 @@ func TestEnrichIPInvalid(t *testing.T) {
 
 func TestEnrichServiceUnreachable(t *testing.T) {
 	t.Parallel()
-	r, err := EnrichService(context.Background(), "127.0.0.1", 1, "http")
+	r, err := EnrichService(context.Background(), "127.0.0.1", 1, "http", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestEnrichServiceWithGenerator(t *testing.T) {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 
-	r, err := EnrichService(context.Background(), host, port, "http")
+	r, err := EnrichService(context.Background(), host, port, "http", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestEnrichServiceRedirect(t *testing.T) {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 
-	r, err := EnrichService(context.Background(), host, port, "http")
+	r, err := EnrichService(context.Background(), host, port, "http", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestEnrichServiceLargeResponse(t *testing.T) {
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
 
-	r, err := EnrichService(context.Background(), host, port, "http")
+	r, err := EnrichService(context.Background(), host, port, "http", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
