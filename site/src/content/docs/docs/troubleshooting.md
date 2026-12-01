@@ -67,6 +67,20 @@ The setup token only exists until a web UI password is set. If the `data` volume
 
 The compose project is named `artex-cc`, so the container is `artex-cc-artex-1`, not `artex`. Use `docker compose logs artex` from the checkout, or `docker logs artex-cc-artex-1`.
 
+## Permission denied on `/root/.claude` under SELinux
+
+On Fedora, RHEL and other SELinux hosts, the bind-mounted `~/.claude` keeps its host label, so the container is denied access to it and web UI chat cannot start Claude Code. Start with the SELinux overlay, which relabels the mount with the shared `:z` option:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+```
+
+Do not change it to `:Z`: that labels the directory private to one container, and Claude Code on the host then loses access to its own config. The named volumes need no relabeling.
+
+## Agents cannot reach a lab on the Docker host
+
+From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.
+
 ## Docker starts with an empty engagement after upgrading
 
 `docker-compose.yml` now names its project `artex-cc`. Earlier versions took the project name from the checkout's folder, so an existing stack kept its database and data in volumes named after that folder (for example `cc-artex_pgdata` and `cc-artex_data`), and the new `artex-cc_*` volumes start empty. The old volumes are still there: `docker volume ls`. Either keep using them by starting with the old project name:
