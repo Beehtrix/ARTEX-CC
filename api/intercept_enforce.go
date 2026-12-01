@@ -89,6 +89,19 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil},
 	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil},
+	{"npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", 30,
+		regexp.MustCompile(`\b(npm\s+(install|i|ci)|yarn\s+add|pnpm\s+(install|add|i))\b[^;&|]*--registry\b`),
+		regexp.MustCompile(`--registry\s*[= ]?\s*['"]?https?://(registry\.)?npmjs\.org`)},
+	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
+		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil},
+	{"git clone from URL (cloned hooks execute on checkout)", 20,
+		regexp.MustCompile(`\bgit\s+clone\b`),
+		regexp.MustCompile(`\bgit\s+clone\s+[^;&|]*(github\.com|gitlab\.com|bitbucket\.org)`)},
+	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
+		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil},
+	{"pip install from a custom package index (native extensions execute on import)", 30,
+		regexp.MustCompile(`\bpip3?\s+install\b[^;&|]*--(index-url|extra-index-url)\b`),
+		regexp.MustCompile(`--(index-url|extra-index-url)\s*[= ]?\s*['"]?https?://(pypi\.org|files\.pythonhosted\.org)`)},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.
