@@ -241,7 +241,9 @@ func (g *Governor) host(key string) *hostState {
 
 // acquire waits for a host slot, a token of the host's bucket (or the end of
 // its backoff) plus the jitter, then a global slot, taken last so a waiting
-// host holds no global slot. release frees both; it may be called twice.
+// host holds no global slot. A wait cut short by ctx refunds its token so a
+// cancelled request leaves no debt. release frees both slots; it may be called
+// twice.
 func (g *Governor) acquire(ctx context.Context, key string) (release func(), err error) {
 	h := g.host(key)
 	select {
@@ -261,6 +263,7 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 		}
 	}
 	if err != nil {
+		g.refund(h)
 		<-h.slots
 		return nil, err
 	}
