@@ -42,6 +42,9 @@ func TestPreToolUseHook(t *testing.T) {
 		return string(b)
 	}
 
+	if code, msg := run(`{"tool_name":"Bash","tool_input":{"command":"id"},"cwd":"/work/sub"}`, srv.URL); code != 0 || sent["cwd"] != "/work/sub" {
+		t.Errorf("cwd = %d %q, sent %v", code, msg, sent)
+	}
 	if code, msg := run(bash("nmap -sn 10.0.20.0/24"), srv.URL); code != 0 || sent["conversation"] != "conv-1" || sent["tool_name"] != "Bash" {
 		t.Errorf("allowed = %d %q, sent %v", code, msg, sent)
 	}

@@ -32,12 +32,13 @@ func runPreToolUseHook(stdin io.Reader, stderr io.Writer, hookURL, tokenFile, co
 	var ev struct {
 		ToolName  string          `json:"tool_name"`
 		ToolInput json.RawMessage `json:"tool_input"`
+		Cwd       string          `json:"cwd"`
 	}
 	if err := json.NewDecoder(io.LimitReader(stdin, 4<<20)).Decode(&ev); err != nil || ev.ToolName == "" {
 		fmt.Fprintln(stderr, "Blocked: the ARTEX hook could not read this tool call.")
 		return 2
 	}
-	decision, reason, err := askHook(hookURL, tokenFile, conversation, ev.ToolName, ev.ToolInput)
+	decision, reason, err := askHook(hookURL, tokenFile, conversation, ev.ToolName, ev.Cwd, ev.ToolInput)
 	if err != nil {
 		fmt.Fprintf(stderr, "Blocked: ARTEX could not check this %s call (%v). Try again shortly.\n", ev.ToolName, err)
 		return 2
@@ -49,12 +50,12 @@ func runPreToolUseHook(stdin io.Reader, stderr io.Writer, hookURL, tokenFile, co
 	return 0
 }
 
-func askHook(hookURL, tokenFile, conversation, tool string, input json.RawMessage) (string, string, error) {
+func askHook(hookURL, tokenFile, conversation, tool, cwd string, input json.RawMessage) (string, string, error) {
 	token, err := os.ReadFile(tokenFile) //nolint:gosec // the runner names its own token file
 	if err != nil {
 		return "", "", err
 	}
-	body, _ := json.Marshal(map[string]any{"conversation": conversation, "tool_name": tool, "tool_input": input})
+	body, _ := json.Marshal(map[string]any{"conversation": conversation, "tool_name": tool, "tool_input": input, "cwd": cwd})
 	req, err := http.NewRequest(http.MethodPost, hookURL, bytes.NewReader(body))
 	if err != nil {
 		return "", "", err

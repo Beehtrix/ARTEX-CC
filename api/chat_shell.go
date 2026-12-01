@@ -531,11 +531,13 @@ var (
 
 // CommandTargets lists the network targets a shell command names: the host
 // of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
-// ranges (10.0.0.1-50), and the host of host:port. A bare host name is not
-// read as a target, since a file name such as x.py is a valid one. This
-// sees only what the command declares; a program can still connect to a
-// host it was not given.
-func CommandTargets(cmd string) []string {
+// ranges (10.0.0.1-50), the host of host:port, and the bare host names given
+// to network tools such as nmap, dig and ssh, in the command and in the
+// workspace scripts it runs. A bare word elsewhere is not read as a target,
+// since a file name such as x.py is a valid one. This sees only what the
+// command and its scripts declare; a program can still connect to a host it
+// was not given.
+func CommandTargets(cmd string, ws Workspace) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
@@ -550,8 +552,13 @@ func CommandTargets(cmd string) []string {
 		out = append(out, t)
 	}
 	extractTargets(cmd, add)
-	for _, t := range configFileTargets(cmd) {
+	hostWordTargets(cmd, add)
+	for _, t := range configFileTargets(cmd, ws) {
 		add(t)
+	}
+	for _, s := range executedScripts(cmd, ws) {
+		extractTargets(s.text, add)
+		hostWordTargets(s.text, add)
 	}
 	return out
 }
@@ -622,8 +629,6 @@ func lastAddr(p netip.Prefix) netip.Addr {
 	return netip.AddrFrom4(b)
 }
 
-var readFile func(string) ([]byte, error) = os.ReadFile
-
 const maxConfigFileSize = 1 << 20
 
 const cfgPathVal = `(?:'([^']*)'|"([^"]*)"|(\S+))`
@@ -662,24 +667,22 @@ var cfgFilePatterns = []cfgFilePattern{
 	{cfgSSHConfigEnv, parseSSHConfig},
 }
 
-// configFileTargets reads config files referenced by cmd and extracts their
-// network targets. It is best-effort: a file that does not exist or cannot be
-// read is silently skipped.
-func configFileTargets(cmd string) []string {
+// configFileTargets reads config files referenced by cmd, a relative path
+// resolved against the workspace's Cwd, and extracts their network targets.
+// It is best-effort: a file that does not exist or cannot be read is
+// silently skipped.
+func configFileTargets(cmd string, ws Workspace) []string {
 	var targets []string
 	seen := map[string]bool{}
 	for _, p := range cfgFilePatterns {
 		for _, path := range matchConfigPaths(p.re, cmd) {
+			path = ws.path(path)
 			if seen[path] {
 				continue
 			}
 			seen[path] = true
-			fi, err := os.Lstat(path)
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConfigFileSize {
-				continue
-			}
-			data, err := readFile(path)
-			if err != nil || len(data) > maxConfigFileSize {
+			data, ok := readGateFile(path, "")
+			if !ok {
 				continue
 			}
 			targets = append(targets, p.parse(data)...)
