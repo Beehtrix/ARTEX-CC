@@ -36,12 +36,13 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 | `artex.http` | `target` | `http.request.method`, `http.response.status_code`, `artex.exchange_id` | `url.full`, `url.scheme`, `url.template`, `server.address`, `server.port`, `artex.registered_domain`, `http.request.body.size`, `http.response.body.size`, `user_agent.original`, `artex.duration_ns`, `error.type` |
 | `artex.tunnel` | `target` | `server.address`, `artex.tunnel.reason` | `server.port`, `artex.registered_domain`, `artex.duration_ns`, `error.type` |
 | `artex.tool_call` | `agent` | `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name`, `artex.tool.mutating`, `artex.duration_ns` | `gen_ai.tool.call.id`, `artex.tool.args_hmac`, `artex.task_id`, `artex.exploration_id`, `artex.intent_id`, `artex.identity`, `session.id`, `mcp.session.id`, `error.type` |
+| `artex.model_request` | `anthropic` | `gen_ai.provider.name`, `http.request.method`, `server.address`, `artex.exchange_id` | `gen_ai.operation.name` (`chat`), `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`, `artex.time_to_first_token_ns`, `artex.prompt.hmac`, `artex.anthropic.request_id`, `http.response.status_code`, `error.type` |
 | `artex.alert` | any | `security_rule.name`, `security_rule.description`, `security_rule.category`, `artex.alert.severity` | the detector's own fields, see below |
 | `artex.heartbeat` | any | `artex.heartbeat.interval_s`, `.uptime_s`, `.events_total`, `.dropped_total`, `.write_errors_total` | |
 | `artex.audit_config` | any | `artex.audit_config.hash`, `.retention_s`, `.max_bytes` | |
 | `artex.audit_pruned` | any | `artex.audit_pruned.files`, `.bytes` | `artex.audit_pruned.oldest_kept` |
 
-`artex.hook` (agent stream) and `artex.model_request` (anthropic stream) are reserved by v1 and not emitted yet. The schema already types their fields, such as `artex.hook.decision` and `gen_ai.usage.input_tokens`; their required fields are added with the events.
+`artex.hook` (agent stream) is reserved by v1 and not emitted yet. The schema already types its fields, such as `artex.hook.decision`; its required fields are added with the event.
 
 The [audit log](/docs/configuration/#audit-log) section describes what each field holds. Digests (`artex.tool.args_hmac`, `mcp.session.id`) are 128-bit keyed HMAC-SHA256 values in hex.
 

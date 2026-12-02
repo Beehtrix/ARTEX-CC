@@ -320,6 +320,9 @@ type Traffic struct {
 	onExchange atomic.Pointer[func(host string)]
 	// auditor receives the target stream's events (audit.go); nil sends none.
 	auditor atomic.Pointer[auditRef]
+	// anthropic is the Anthropic API stream (anthropic.go); nil keeps the
+	// default hosts out of the target store and writes nothing of them.
+	anthropic atomic.Pointer[anthropicStream]
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map

@@ -37,12 +37,14 @@ func (t *Traffic) SetAudit(e AuditEmitter) {
 	t.auditor.Store(&auditRef{e})
 }
 
-func (t *Traffic) emitAudit(ev audit.Event) {
+func (t *Traffic) emitAudit(ev audit.Event) { t.emitAuditTo(audit.StreamTarget, ev) }
+
+func (t *Traffic) emitAuditTo(stream audit.Stream, ev audit.Event) {
 	ref := t.auditor.Load()
 	if ref == nil {
 		return
 	}
-	if err := ref.e.Emit(audit.StreamTarget, ev); err != nil && !errors.Is(err, audit.ErrClosed) {
+	if err := ref.e.Emit(stream, ev); err != nil && !errors.Is(err, audit.ErrClosed) {
 		slog.Warn("audit emit failed", "event", ev.Name, "err", err)
 	}
 }
@@ -126,9 +128,10 @@ func (t *Traffic) emitStreamStart(id string, rq requestView, rs responseView, ki
 
 // tunnel is a CONNECT being passed through unrecorded, reported when it ends.
 type tunnel struct {
-	host  string
-	port  int
-	start time.Time
+	host      string
+	port      int
+	start     time.Time
+	anthropic bool
 }
 
 // openTunnel notes a passthrough CONNECT; its event is written when the
@@ -137,7 +140,7 @@ func (t *Traffic) openTunnel(f *mproxy.Flow) {
 	if t.auditor.Load() == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
 		return
 	}
-	t.tunnels.Store(f.ConnContext.ClientConn, &tunnel{host: f.Request.URL.Hostname(), port: portOf(f.Request.URL), start: f.StartTime})
+	t.tunnels.Store(f.ConnContext.ClientConn, &tunnel{host: f.Request.URL.Hostname(), port: portOf(f.Request.URL), start: f.StartTime, anthropic: t.anthropicOwns(f)})
 }
 
 func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
@@ -158,7 +161,11 @@ func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
 		body += ", failed"
 		sev = audit.SeverityWarn
 	}
-	t.emitAudit(audit.Event{Severity: sev, Name: audit.EventTunnel, Body: body, Attrs: attrs})
+	stream := audit.StreamTarget
+	if tn.anthropic {
+		stream = audit.StreamAnthropic
+	}
+	t.emitAuditTo(stream, audit.Event{Severity: sev, Name: audit.EventTunnel, Body: body, Attrs: attrs})
 }
 
 func serverAttrs(attrs map[string]any, host string, port int) {

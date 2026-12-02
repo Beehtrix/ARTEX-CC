@@ -1,0 +1,547 @@
+package traffic
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+)
+
+// DefaultAnthropicHosts are the hosts of the anthropic stream before
+// ANTHROPIC_BASE_URL and ARTEX_ANTHROPIC_HOSTS add to them. Claude Code sends
+// its credential to more than api.anthropic.com (OAuth on claude.ai and
+// platform.claude.com, connectors on mcp-proxy.anthropic.com), so the whole
+// domains are covered.
+var DefaultAnthropicHosts = []string{"*.anthropic.com", "claude.ai", "*.claude.ai", "*.claude.com"}
+
+var defaultAnthropicMatcher = newHostMatcher(DefaultAnthropicHosts)
+
+// AnthropicHosts is the anthropic stream's host list from the environment:
+// the defaults, the host of ANTHROPIC_BASE_URL, and the comma-separated
+// entries of ARTEX_ANTHROPIC_HOSTS. An entry is a host, host:port, or *.domain
+// for every subdomain of domain.
+func AnthropicHosts(getenv func(string) string) []string {
+	hosts := append([]string(nil), DefaultAnthropicHosts...)
+	if u, err := url.Parse(strings.TrimSpace(getenv("ANTHROPIC_BASE_URL"))); err == nil && u.Host != "" {
+		hosts = append(hosts, u.Host)
+	}
+	for h := range strings.SplitSeq(getenv("ARTEX_ANTHROPIC_HOSTS"), ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}
+
+type hostMatcher struct {
+	hosts    map[string]bool // host, or host:port
+	suffixes []string        // ".domain"
+}
+
+func newHostMatcher(entries []string) hostMatcher {
+	m := hostMatcher{hosts: map[string]bool{}}
+	for _, e := range entries {
+		e = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), ".")
+		switch {
+		case e == "":
+		case strings.HasPrefix(e, "*."):
+			m.suffixes = append(m.suffixes, e[1:])
+		default:
+			if h, p, err := net.SplitHostPort(e); err == nil {
+				e = net.JoinHostPort(strings.TrimSuffix(h, "."), p)
+			}
+			m.hosts[strings.Trim(e, "[]")] = true
+		}
+	}
+	return m
+}
+
+func (m hostMatcher) match(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return false
+	}
+	if m.hosts[host] || m.hosts[net.JoinHostPort(host, strconv.Itoa(portOf(u)))] {
+		return true
+	}
+	for _, s := range m.suffixes {
+		if strings.HasSuffix(host, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// AnthropicConfig sets up the anthropic stream.
+type AnthropicConfig struct {
+	Hosts []string
+	// Dir is the anthropic store, one JSON lines file per UTC day. It must lie
+	// outside the traffic directory, where traffic_clear and the traffic_*
+	// tools reach. Empty keeps no store; the audit events are still written.
+	Dir string
+	// Key keys artex.prompt.hmac; nil leaves the field out.
+	Key []byte
+	// Bodies keeps request and response bodies in the store. Off, the store
+	// holds metadata and masked headers only.
+	Bodies bool
+}
+
+type anthropicStream struct {
+	match  hostMatcher
+	dir    string
+	key    []byte
+	bodies bool
+	mu     sync.Mutex
+}
+
+// SetAnthropic routes the Anthropic hosts to their own stream. Until it is
+// called the default hosts are still kept out of the target store, but
+// nothing of them is written.
+func (t *Traffic) SetAnthropic(c AnthropicConfig) error {
+	a := &anthropicStream{match: newHostMatcher(c.Hosts), key: c.Key, bodies: c.Bodies}
+	if c.Dir != "" {
+		dir, err := filepath.Abs(c.Dir)
+		if err != nil {
+			return err
+		}
+		if root, err := filepath.Abs(t.dir); err == nil && pathWithin(root, dir) {
+			return fmt.Errorf("anthropic store %s is inside the traffic directory", dir)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+		a.dir = dir
+	}
+	t.anthropic.Store(a)
+	return nil
+}
+
+// anthropicOwns reports whether f belongs to the anthropic stream, which the
+// target store, rewrite rules, hooks and pacing never see.
+func (t *Traffic) anthropicOwns(f *mproxy.Flow) bool {
+	if t == nil || f == nil || f.Request == nil {
+		return false
+	}
+	if a := t.anthropic.Load(); a != nil {
+		return a.match.match(f.Request.URL)
+	}
+	return defaultAnthropicMatcher.match(f.Request.URL)
+}
+
+const maskedValue = "[masked]"
+
+var authSchemes = map[string]bool{"bearer": true, "basic": true, "digest": true, "negotiate": true, "token": true, "aws4-hmac-sha256": true}
+
+// credentialHeader reports whether a header carries a credential, which the
+// anthropic stream masks before anything is written.
+func credentialHeader(name string) bool {
+	n := strings.ToLower(name)
+	for _, s := range []string{"auth", "api-key", "apikey", "secret", "password", "credential", "cookie", "signature"} {
+		if strings.Contains(n, s) {
+			return true
+		}
+	}
+	return strings.HasSuffix(n, "token") || strings.HasSuffix(n, "-key")
+}
+
+// maskHeaders copies h with every credential header value masked. An
+// Authorization scheme such as Bearer is kept, since it tells an API key from
+// an OAuth token without revealing either.
+func maskHeaders(h http.Header) http.Header {
+	out := make(http.Header, len(h))
+	for k, vs := range h {
+		if !credentialHeader(k) {
+			out[k] = append([]string(nil), vs...)
+			continue
+		}
+		masked := make([]string, len(vs))
+		for i, v := range vs {
+			masked[i] = maskedValue
+			if scheme, _, ok := strings.Cut(strings.TrimSpace(v), " "); ok && authSchemes[strings.ToLower(scheme)] {
+				masked[i] = scheme + " " + maskedValue
+			}
+		}
+		out[k] = masked
+	}
+	return out
+}
+
+type anthropicUsage struct {
+	InputTokens              *int64 `json:"input_tokens"`
+	OutputTokens             *int64 `json:"output_tokens"`
+	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+}
+
+// merge takes every count u reports; message_delta counts are cumulative.
+func (u *anthropicUsage) merge(o *anthropicUsage) {
+	if o == nil {
+		return
+	}
+	for _, p := range [][2]**int64{
+		{&u.InputTokens, &o.InputTokens}, {&u.OutputTokens, &o.OutputTokens},
+		{&u.CacheCreationInputTokens, &o.CacheCreationInputTokens}, {&u.CacheReadInputTokens, &o.CacheReadInputTokens},
+	} {
+		if *p[1] != nil {
+			*p[0] = *p[1]
+		}
+	}
+}
+
+type anthropicMessage struct {
+	ID         string          `json:"id"`
+	Model      string          `json:"model"`
+	StopReason string          `json:"stop_reason"`
+	Usage      *anthropicUsage `json:"usage"`
+}
+
+type anthropicError struct {
+	Type string `json:"type"`
+}
+
+// modelResult is what an Anthropic exchange reports, from the response body
+// or its event stream.
+type modelResult struct {
+	id, model, stopReason string
+	usage                 anthropicUsage
+	errorType             string
+	firstToken            time.Time
+}
+
+func (r *modelResult) message(m anthropicMessage) {
+	if m.ID != "" {
+		r.id = m.ID
+	}
+	if m.Model != "" {
+		r.model = m.Model
+	}
+	if m.StopReason != "" {
+		r.stopReason = m.StopReason
+	}
+	r.usage.merge(m.Usage)
+}
+
+func parseMessageBody(body []byte) modelResult {
+	var r modelResult
+	var m struct {
+		anthropicMessage
+		Error *anthropicError `json:"error"`
+	}
+	if json.Unmarshal(body, &m) == nil {
+		r.message(m.anthropicMessage)
+		if m.Error != nil {
+			r.errorType = m.Error.Type
+		}
+	}
+	return r
+}
+
+// sseEvent applies one event of a streamed Messages response.
+func (r *modelResult) sseEvent(event, data string, at time.Time) {
+	var e struct {
+		Type    string           `json:"type"`
+		Message anthropicMessage `json:"message"`
+		Delta   struct {
+			StopReason string `json:"stop_reason"`
+		} `json:"delta"`
+		Usage *anthropicUsage `json:"usage"`
+		Error *anthropicError `json:"error"`
+	}
+	if json.Unmarshal([]byte(data), &e) != nil {
+		return
+	}
+	if e.Type == "" {
+		e.Type = event
+	}
+	switch e.Type {
+	case "message_start":
+		r.message(e.Message)
+	case "content_block_delta":
+		if r.firstToken.IsZero() {
+			r.firstToken = at
+		}
+	case "message_delta":
+		if e.Delta.StopReason != "" {
+			r.stopReason = e.Delta.StopReason
+		}
+		r.usage.merge(e.Usage)
+	case "error":
+		if e.Error != nil {
+			r.errorType = e.Error.Type
+		}
+	}
+}
+
+// anthropicExchange is one exchange of the anthropic stream as it is written.
+type anthropicExchange struct {
+	start      time.Time
+	method     string
+	url        *url.URL
+	reqHeader  http.Header
+	reqBody    []byte
+	status     int
+	respHeader http.Header
+	respBody   []byte
+	respSize   int
+	transport  error
+	result     modelResult
+}
+
+func requestExchange(f *mproxy.Flow) anthropicExchange {
+	return anthropicExchange{start: f.StartTime, method: f.Request.Method, url: f.Request.URL, reqHeader: f.Request.Header, reqBody: f.Request.Body}
+}
+
+// recordAnthropic records an exchange the Response hook saw whole.
+func (t *Traffic) recordAnthropic(f *mproxy.Flow) {
+	x := requestExchange(f)
+	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
+	x.respBody, x.respSize = f.Response.Body, len(f.Response.Body)
+	if dec, ok := decodeBody(x.respHeader, x.respBody, maxIndexBody); ok {
+		x.respBody = dec
+	}
+	x.result = parseMessageBody(x.respBody)
+	t.writeAnthropic(x)
+}
+
+// finishAnthropicSSE records a streamed exchange once its stream ends. The
+// events are the ones go-mitmproxy keeps on the flow; nothing here holds the
+// stream back.
+func (t *Traffic) finishAnthropicSSE(f *mproxy.Flow) {
+	if f.Response == nil {
+		return
+	}
+	x := requestExchange(f)
+	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
+	var events []*mproxy.SSEEvent
+	if f.SSE != nil {
+		if unlock, ok := lockLib(f.SSE); ok {
+			events = append(events, f.SSE.Events...)
+			unlock()
+		}
+	}
+	var raw strings.Builder
+	for _, e := range events {
+		if e == nil {
+			continue
+		}
+		x.respSize += len(e.Raw)
+		x.result.sseEvent(e.Event, e.Data, e.Time)
+		if t.anthropicBodies() {
+			raw.WriteString(e.Raw)
+			raw.WriteString("\n\n")
+		}
+	}
+	x.respBody = []byte(raw.String())
+	t.writeAnthropic(x)
+}
+
+// failAnthropic records an exchange that never got a response.
+func (t *Traffic) failAnthropic(f *mproxy.Flow, err error) {
+	if f.Request == nil {
+		return
+	}
+	x := requestExchange(f)
+	x.transport = err
+	x.respSize = -1
+	t.writeAnthropic(x)
+}
+
+func (t *Traffic) anthropicBodies() bool {
+	a := t.anthropic.Load()
+	return a != nil && a.bodies
+}
+
+func (t *Traffic) writeAnthropic(x anthropicExchange) {
+	a := t.anthropic.Load()
+	if a == nil {
+		return
+	}
+	now := time.Now()
+	id := audit.NewULID(now)
+	ev := a.event(id, x, now)
+	if a.dir != "" {
+		if err := a.store(id, x, ev, now); err != nil {
+			slog.Error("failed to record anthropic exchange", "host", x.url.Hostname(), "err", err)
+		}
+	}
+	t.emitAuditTo(audit.StreamAnthropic, ev)
+}
+
+// event is the artex.model_request of x: metadata only, the prompt as a keyed
+// hash, no header but the user agent.
+func (a *anthropicStream) event(id string, x anthropicExchange, now time.Time) audit.Event {
+	attrs := map[string]any{
+		"artex.exchange_id":      id,
+		"gen_ai.provider.name":   "anthropic",
+		"http.request.method":    x.method,
+		"http.request.body.size": len(x.reqBody),
+		"artex.duration_ns":      now.Sub(x.start).Nanoseconds(),
+	}
+	body := x.method
+	if u := x.url; u != nil {
+		full := redactedURL(u)
+		body += " " + full
+		attrs["url.full"] = full
+		attrs["url.scheme"] = u.Scheme
+		attrs["url.template"] = templatePath(u.EscapedPath())
+		serverAttrs(attrs, u.Hostname(), portOf(u))
+		if x.method == http.MethodPost && strings.HasSuffix(u.Path, "/v1/messages") {
+			attrs["gen_ai.operation.name"] = "chat"
+		}
+	}
+	var req struct {
+		Model    string          `json:"model"`
+		System   json.RawMessage `json:"system"`
+		Messages json.RawMessage `json:"messages"`
+	}
+	if json.Unmarshal(x.reqBody, &req) == nil {
+		if req.Model != "" {
+			attrs["gen_ai.request.model"] = req.Model
+		}
+		if a.key != nil && (len(req.Messages) > 0 || len(req.System) > 0) {
+			prompt := append(append(append([]byte(nil), req.System...), 0), req.Messages...)
+			attrs["artex.prompt.hmac"] = audit.HMAC(a.key, prompt)
+		}
+	}
+	if ua := x.reqHeader.Get("User-Agent"); ua != "" {
+		attrs["user_agent.original"] = ua
+	}
+	var ev audit.Event
+	if tp := x.reqHeader.Get("Traceparent"); tp != "" {
+		ev.TraceID, ev.SpanID, _ = parseTraceparent(tp)
+	}
+	sev := audit.SeverityInfo
+	if x.transport != nil {
+		attrs["error.type"] = connectErrorType(x.transport)
+		body += " failed"
+		sev = audit.SeverityWarn
+	} else {
+		attrs["http.response.status_code"] = x.status
+		attrs["http.response.body.size"] = x.respSize
+		body += " " + strconv.Itoa(x.status)
+		if rid := x.respHeader.Get("Request-Id"); rid != "" {
+			attrs["artex.anthropic.request_id"] = rid
+		}
+	}
+	r := x.result
+	switch {
+	case r.errorType != "":
+		attrs["error.type"] = r.errorType
+		sev = audit.SeverityWarn
+	case x.transport == nil && x.status >= 400:
+		attrs["error.type"] = strconv.Itoa(x.status)
+		sev = audit.SeverityWarn
+	}
+	if r.model != "" {
+		attrs["gen_ai.response.model"] = r.model
+		body += " " + r.model
+	} else if m, ok := attrs["gen_ai.request.model"].(string); ok {
+		body += " " + m
+	}
+	if r.id != "" {
+		attrs["gen_ai.response.id"] = r.id
+	}
+	if r.stopReason != "" {
+		attrs["gen_ai.response.finish_reasons"] = []string{r.stopReason}
+	}
+	if u := r.usage; u.InputTokens != nil || u.CacheReadInputTokens != nil || u.CacheCreationInputTokens != nil {
+		var in int64
+		for _, n := range []*int64{u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens} {
+			if n != nil {
+				in += *n
+			}
+		}
+		attrs["gen_ai.usage.input_tokens"] = in
+	}
+	for k, n := range map[string]*int64{
+		"gen_ai.usage.output_tokens":               r.usage.OutputTokens,
+		"gen_ai.usage.cache_read.input_tokens":     r.usage.CacheReadInputTokens,
+		"gen_ai.usage.cache_creation.input_tokens": r.usage.CacheCreationInputTokens,
+	} {
+		if n != nil {
+			attrs[k] = *n
+		}
+	}
+	if !r.firstToken.IsZero() {
+		attrs["artex.time_to_first_token_ns"] = r.firstToken.Sub(x.start).Nanoseconds()
+	}
+	ev.Time, ev.Severity, ev.Name, ev.Body, ev.Attrs = now, sev, audit.EventModelRequest, body, attrs
+	return ev
+}
+
+// storedAnthropic is one line of the anthropic store.
+type storedAnthropic struct {
+	ID              string         `json:"id"`
+	Time            time.Time      `json:"time"`
+	TraceID         string         `json:"trace_id,omitempty"`
+	SpanID          string         `json:"span_id,omitempty"`
+	Attrs           map[string]any `json:"attrs"`
+	RequestHeaders  http.Header    `json:"request_headers"`
+	ResponseHeaders http.Header    `json:"response_headers,omitempty"`
+	RequestBody     string         `json:"request_body,omitempty"`
+	ResponseBody    string         `json:"response_body,omitempty"`
+}
+
+// store appends x to the day's file. Credential headers are masked here, so
+// the credential never reaches disk; bodies only when configured.
+func (a *anthropicStream) store(id string, x anthropicExchange, ev audit.Event, now time.Time) error {
+	rec := storedAnthropic{
+		ID: id, Time: now.UTC(), TraceID: ev.TraceID, SpanID: ev.SpanID, Attrs: ev.Attrs,
+		RequestHeaders: maskHeaders(x.reqHeader),
+	}
+	if x.respHeader != nil {
+		rec.ResponseHeaders = maskHeaders(x.respHeader)
+	}
+	if a.bodies {
+		rec.RequestBody, rec.ResponseBody = string(x.reqBody), string(x.respBody)
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f, err := os.OpenFile(filepath.Join(a.dir, now.UTC().Format(time.DateOnly)+".jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// parseTraceparent splits a W3C traceparent into its trace and parent ids.
+func parseTraceparent(v string) (traceID, spanID string, ok bool) {
+	p := strings.Split(strings.TrimSpace(v), "-")
+	if len(p) < 4 || len(p[0]) != 2 || p[0] == "ff" || len(p[1]) != 32 || len(p[2]) != 16 {
+		return "", "", false
+	}
+	for _, s := range p[:3] {
+		if strings.Trim(s, "0123456789abcdef") != "" {
+			return "", "", false
+		}
+	}
+	if strings.Trim(p[1], "0") == "" || strings.Trim(p[2], "0") == "" {
+		return "", "", false
+	}
+	return p[1], p[2], true
+}

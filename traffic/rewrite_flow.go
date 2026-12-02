@@ -446,7 +446,7 @@ func takeReplayNonce(h http.Header) (nonce string, present bool) {
 // request's snapshot slot is reserved; without one the request leaves as the
 // client sent it. Rules fail open: a panic leaves the request unchanged.
 func (s *sink) Request(f *mproxy.Flow) {
-	if s.t == nil || f.Request == nil || f.Request.URL == nil {
+	if s.t == nil || f.Request == nil || f.Request.URL == nil || s.t.anthropicOwns(f) {
 		return
 	}
 	// Strip the internal replay bypass header unconditionally before forwarding
@@ -496,6 +496,10 @@ func (s *sink) Request(f *mproxy.Flow) {
 // the plain record.
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
+		return
+	}
+	if s.t.anthropicOwns(f) {
+		s.t.recordAnthropic(f)
 		return
 	}
 	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
@@ -637,6 +641,9 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // not the interception, may be at fault. Its log names the host, the error class
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	if s.t.anthropicOwns(f) {
+		s.t.failAnthropic(f, err)
+	}
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
 		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {

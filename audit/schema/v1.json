@@ -27,7 +27,7 @@
     "severity_number": { "enum": [9, 13, 17] },
     "severity_text": { "enum": ["INFO", "WARN", "ERROR"] },
     "event_name": {
-      "$comment": "artex.hook and artex.model_request are reserved by v1 but not emitted yet.",
+      "$comment": "artex.hook is reserved by v1 but not emitted yet.",
       "enum": [
         "artex.http",
         "artex.tunnel",
@@ -116,6 +116,7 @@
     "gen_ai.usage.cache_read.input_tokens": { "type": "integer", "minimum": 0 },
     "gen_ai.usage.cache_creation.input_tokens": { "type": "integer", "minimum": 0 },
     "artex.time_to_first_token_ns": { "type": "integer", "minimum": 0 },
+    "artex.anthropic.request_id": { "type": "string" },
     "artex.prompt.hmac": { "$ref": "#/$defs/hmac" },
 
     "security_rule.name": { "description": "The detector code, such as scope.out.", "type": "string" },
@@ -183,6 +184,10 @@
           "artex.heartbeat.write_errors_total"
         ]
       }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.model_request" } } },
+      "then": { "required": ["gen_ai.provider.name", "http.request.method", "server.address", "artex.exchange_id"] }
     },
     {
       "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.audit_config" } } },

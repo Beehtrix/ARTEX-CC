@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -801,10 +802,13 @@ func TestClaudeSettingsEnv(t *testing.T) {
 	if got["HTTPS_PROXY"] != "http://127.0.0.1:8788" || got["HTTP_PROXY"] != "http://127.0.0.1:8788" {
 		t.Errorf("proxy vars = %q, %q", got["HTTPS_PROXY"], got["HTTP_PROXY"])
 	}
-	for _, host := range []string{"127.0.0.1", "localhost", "api.anthropic.com"} {
+	for _, host := range []string{"127.0.0.1", "localhost"} {
 		if !strings.Contains(got["NO_PROXY"], host) {
 			t.Errorf("NO_PROXY %q lacks %s", got["NO_PROXY"], host)
 		}
+	}
+	if strings.Contains(got["NO_PROXY"], "anthropic") || strings.Contains(got["NO_PROXY"], "claude") {
+		t.Errorf("NO_PROXY %q keeps Claude Code's own traffic off the anthropic stream", got["NO_PROXY"])
 	}
 	ca, err := os.ReadFile(certPath)
 	if err != nil {
@@ -861,5 +865,23 @@ func TestCmdInit_DryRun_JSONRedactsPassword(t *testing.T) {
 	})
 	if strings.Contains(out, "hunter2") {
 		t.Fatalf("password leaked into dry-run output:\n%s", out)
+	}
+}
+
+func TestAnthropicConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ANTHROPIC_BASE_URL", "https://gw.example.net:8443")
+	t.Setenv("ARTEX_ANTHROPIC_HOSTS", "bedrock.example")
+	t.Setenv("ARTEX_ANTHROPIC_BODIES", "")
+	c := anthropicConfig(dir)
+	if c.Dir != filepath.Join(dir, "traffic-anthropic") || c.Bodies || len(c.Key) == 0 {
+		t.Errorf("config = %+v", c)
+	}
+	if !slices.Contains(c.Hosts, "gw.example.net:8443") || !slices.Contains(c.Hosts, "bedrock.example") || !slices.Contains(c.Hosts, "*.anthropic.com") {
+		t.Errorf("hosts = %v", c.Hosts)
+	}
+	t.Setenv("ARTEX_ANTHROPIC_BODIES", "1")
+	if !anthropicConfig(dir).Bodies {
+		t.Error("ARTEX_ANTHROPIC_BODIES=1 left bodies off")
 	}
 }

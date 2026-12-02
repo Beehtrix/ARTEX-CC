@@ -71,8 +71,17 @@ type streamRow struct {
 	ctype     string // content type handed to spill for the binary check
 }
 
-func (s *sink) WebSocketStart(f *mproxy.Flow) { s.startStream(f, "websocket") }
-func (s *sink) SSEStart(f *mproxy.Flow)       { s.startStream(f, "sse") }
+func (s *sink) WebSocketStart(f *mproxy.Flow) {
+	if !s.t.anthropicOwns(f) {
+		s.startStream(f, "websocket")
+	}
+}
+
+func (s *sink) SSEStart(f *mproxy.Flow) {
+	if !s.t.anthropicOwns(f) {
+		s.startStream(f, "sse")
+	}
+}
 
 func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	st := s.stream(f)
@@ -109,6 +118,10 @@ func (s *sink) WebSocketEnd(f *mproxy.Flow) {
 }
 
 func (s *sink) SSEEnd(f *mproxy.Flow) {
+	if s.t.anthropicOwns(f) {
+		s.t.finishAnthropicSSE(f)
+		return
+	}
 	v, ok := s.streams.LoadAndDelete(f)
 	if !ok {
 		return
