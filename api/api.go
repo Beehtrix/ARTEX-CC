@@ -29,6 +29,8 @@ type API struct {
 	toolList  []ToolInfo
 	gateTools map[string]bool
 
+	captureExec tools.ExecConfig
+
 	wrapupChanged   func()
 	approvals       approvalWaiters
 	approvalTimeout time.Duration
@@ -51,6 +53,12 @@ func WithDataDir(dir string) Option {
 
 func WithRunner(r ChatRunner) Option {
 	return func(a *API) { a.runner = r }
+}
+
+// WithCaptureExec tells the runner hook how capture_command_output runs its
+// commands, so it gates them where they run.
+func WithCaptureExec(ec tools.ExecConfig) Option {
+	return func(a *API) { a.captureExec = ec }
 }
 
 func WithAllowedHosts(hosts []string) Option {

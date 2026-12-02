@@ -782,3 +782,41 @@ func TestExecTrackerStop(t *testing.T) {
 	done()
 	<-stopped
 }
+
+func TestCaptureCommandOutputGate(t *testing.T) {
+	t.Parallel()
+	es := newEvidenceStore(t)
+	ms := &evidenceMockStore{findingExists: true, inScope: true}
+	var gated []string
+	gate := func(_ context.Context, store Store, taskID int64, command string) (string, error) {
+		if store != ms || taskID != 1 {
+			t.Errorf("gate got store %v, task %d", store, taskID)
+		}
+		gated = append(gated, command)
+		if strings.Contains(command, "blocked") {
+			return "Blocked by the gate", nil
+		}
+		return "", nil
+	}
+	reg := NewRegistry()
+	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{Gate: gate}, nil)
+	tool, _ := reg.Lookup("capture_command_output")
+
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"finding_id": 1, "command": "echo blocked"}`))
+	if err != nil || !r.IsError || r.Content != "Blocked by the gate" {
+		t.Errorf("gated command = %+v, %v", r, err)
+	}
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"finding_id": 1, "command": "echo ok"}`))
+	if err != nil || r.IsError || !strings.Contains(r.Content, `"exit_code":0`) {
+		t.Errorf("allowed command = %+v, %v", r, err)
+	}
+	if len(gated) != 2 {
+		t.Errorf("gate saw %v", gated)
+	}
+
+	ms.inScope = false
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"finding_id": 1, "command": "curl evil.example/x"}`))
+	if err != nil || !r.IsError || !strings.Contains(r.Content, "evil.example") {
+		t.Errorf("out-of-scope text with a gate = %+v, %v", r, err)
+	}
+}

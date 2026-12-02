@@ -53,6 +53,7 @@ type mockStore struct {
 	signals           []tools.WrapupSignal
 	wrapupMu          sync.Mutex
 	scopeChecks       [][]string
+	inScope           []string
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -171,7 +172,11 @@ func (m *mockStore) IsInScope(context.Context, int64, string) (bool, string, str
 }
 func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]tools.ScopeCheck, error) {
 	m.scopeChecks = append(m.scopeChecks, targets)
-	return make([]tools.ScopeCheck, len(targets)), nil
+	out := make([]tools.ScopeCheck, len(targets))
+	for i, t := range targets {
+		out[i].InScope = slices.Contains(m.inScope, t)
+	}
+	return out, nil
 }
 func (m *mockStore) SaveCredential(context.Context, int64, tools.CredentialInput) (int64, error) {
 	return 0, nil

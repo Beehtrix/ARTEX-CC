@@ -581,6 +581,7 @@ func cmdServe(args []string) {
 
 	evStore := evidence.NewStore(*dataDir)
 	execCfg := evidenceExecConfig()
+	execCfg.Gate = api.CaptureGate(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
 		return r.Score, r.Level, r.Reasons
@@ -709,7 +710,7 @@ func cmdServe(args []string) {
 			slog.Error("routing the chat shell through the recording proxy failed", "err", err)
 			os.Exit(1)
 		}
-		apiOpts = append(apiOpts, api.WithRunner(runner))
+		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 		if setupToken, err = restAPI.IssueSetupToken(); err != nil {

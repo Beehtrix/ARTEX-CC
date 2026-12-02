@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 // RiskReport is a deterministic estimate of how dangerous a shell command
@@ -137,6 +141,10 @@ func ShellRisk(cmds ...string) RiskReport {
 	return r
 }
 
+// captureTool runs a shell command like Bash, so the hook gates it the same
+// way.
+const captureTool = "mcp__" + builtinMCPName + "__capture_command_output"
+
 // toolCall is a pending tool call the pre-tool-use hook reports.
 type toolCall struct {
 	Conversation string          `json:"conversation"`
@@ -146,7 +154,7 @@ type toolCall struct {
 }
 
 func (c toolCall) command() string {
-	if c.ToolName != "Bash" {
+	if c.ToolName != "Bash" && c.ToolName != captureTool {
 		return ""
 	}
 	var in struct {
@@ -158,7 +166,7 @@ func (c toolCall) command() string {
 
 // ruleMatches reports whether an enabled rule applies to the call. A
 // tool_name pattern is a glob on the tool name; an input pattern is a
-// substring of a Bash command, or of any other tool's JSON input; a risk
+// substring of a shell command, or of any other tool's JSON input; a risk
 // pattern is the lowest shell risk level it covers.
 func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 	if !rule.Enabled {
@@ -259,9 +267,10 @@ func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Re
 // RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
 // {"conversation", "tool_name", "tool_input", "cwd"} with the runner token
 // returns {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX
-// tool call that is not read-only, must pass the usage gate, and a Bash call
-// must name only in-scope targets; then the intercept rules apply, and a
-// call they mark ask waits for the operator's decision.
+// tool call that is not read-only, must pass the usage gate, and a shell
+// command, from Bash or capture_command_output, must name only in-scope
+// targets; then the intercept rules apply, and a call they mark ask waits
+// for the operator's decision.
 func (a *API) RunnerHookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runner, ok := a.runner.(*Runner)
@@ -300,33 +309,14 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny(msg), nil
 		}
 	}
-	if call.ToolName == "Bash" {
-		sc := newShellCommand(call.command(), runner.commandWorkspace(call.Conversation, call.Cwd))
-		if sc.tooManyReads {
-			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads)), nil
-		}
-		if sc.hostsLimited {
-			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern), or nests command lines more than %d deep. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting)), nil
-		}
-		targets := sc.targets()
-		if len(targets) > maxScopeTargets {
-			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets)), nil
-		}
-		checks, err := a.store.CheckScope(ctx, a.taskID, targets)
+	if ws, ok := a.shellWorkspace(runner, call); ok {
+		msg, rr, err := checkCommand(ctx, a.store, a.taskID, call.command(), ws)
 		if err != nil {
 			return hookDecision{}, err
 		}
-		var denied []string
-		for i, c := range checks {
-			if !c.InScope {
-				denied = append(denied, fmt.Sprintf("%s (%s)", targets[i], c.Reason))
-			}
+		if msg != "" {
+			return deny(msg), nil
 		}
-		if len(denied) > 0 {
-			return deny("Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
-				". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval."), nil
-		}
-		rr := sc.risk()
 		risk = &rr
 	}
 	interceptMu.Lock()
@@ -344,6 +334,71 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 		return a.awaitApproval(ctx, call, rule, risk, runner.processDone(call.Conversation))
 	}
 	return hookDecision{Decision: "allow"}, nil
+}
+
+// shellWorkspace is where call runs a shell command, when it runs one.
+func (a *API) shellWorkspace(runner *Runner, call toolCall) (Workspace, bool) {
+	switch call.ToolName {
+	case "Bash":
+		return runner.commandWorkspace(call.Conversation, call.Cwd), true
+	case captureTool:
+		return captureWorkspace(a.captureExec), true
+	}
+	return Workspace{}, false
+}
+
+// checkCommand runs the chat shell's scope gate on cmd, a shell command run
+// in ws: it returns why the command may not run, empty when it may, and the
+// command's risk.
+func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd string, ws Workspace) (string, RiskReport, error) {
+	sc := newShellCommand(cmd, ws)
+	if sc.tooManyReads {
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads), RiskReport{}, nil
+	}
+	if sc.hostsLimited {
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern), or nests command lines more than %d deep. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting), RiskReport{}, nil
+	}
+	targets := sc.targets()
+	if len(targets) > maxScopeTargets {
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets), RiskReport{}, nil
+	}
+	checks, err := store.CheckScope(ctx, taskID, targets)
+	if err != nil {
+		return "", RiskReport{}, err
+	}
+	var denied []string
+	for i, c := range checks {
+		if !c.InScope {
+			denied = append(denied, fmt.Sprintf("%s (%s)", targets[i], c.Reason))
+		}
+	}
+	if len(denied) > 0 {
+		return "Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
+			". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval.", RiskReport{}, nil
+	}
+	return "", sc.risk(), nil
+}
+
+// captureWorkspace is where a capture_command_output command runs per ec:
+// in the server's directory, which is also its HOME when it drops to ec's
+// ids.
+func captureWorkspace(ec tools.ExecConfig) Workspace {
+	ws := Workspace{Drop: ec.Drop, UID: ec.UID, GID: ec.GID}
+	if wd, err := os.Getwd(); err == nil {
+		if wd, err := filepath.EvalSymlinks(wd); err == nil {
+			ws.Root, ws.Cwd = wd, wd
+		}
+	}
+	return ws
+}
+
+// CaptureGate is the scope gate of capture_command_output commands run per
+// ec, for tools.ExecConfig.Gate.
+func CaptureGate(ec tools.ExecConfig) tools.CommandGate {
+	return func(ctx context.Context, store tools.Store, taskID int64, cmd string) (string, error) {
+		msg, _, err := checkCommand(ctx, store, taskID, cmd, captureWorkspace(ec))
+		return msg, err
+	}
 }
 
 // changesState reports whether tool is an ARTEX tool the catalog does not

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +162,69 @@ func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
 	}
 	if d := h.call(t, id, "mcp__artex__graph_overview"); d.Decision != "allow" {
 		t.Errorf("read-only tool while holding = %+v", d)
+	}
+}
+
+func TestRunnerHookGatesCaptureCommandOutput(t *testing.T) {
+	wd := t.TempDir()
+	t.Chdir(wd)
+	if err := os.WriteFile(filepath.Join(wd, "scan.sh"), []byte("dig internal.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "wipe.sh"), []byte("rm -rf /srv/data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := &mockStore{inScope: []string{"in.scope"}}
+	h := newHookHarness(t, WithApprovalTimeout(200*time.Millisecond))
+	h.a.store = store
+	if _, err := h.a.loadRules(); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := h.a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(tool, cmd string) hookDecision {
+		body, _ := json.Marshal(map[string]any{"conversation": conv.ID, "tool_name": tool, "tool_input": map[string]any{"finding_id": 1, "command": cmd}})
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(string(body)))
+		req.Header.Set(scopeTokenHdr, h.r.ScopeToken())
+		rec := httptest.NewRecorder()
+		h.a.RunnerHookHandler().ServeHTTP(rec, req)
+		var d hookDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return d
+	}
+
+	for _, c := range []struct {
+		cmd, decision, reason string
+	}{
+		{"curl -s http://in.scope/", "allow", ""},
+		{"nmap 10.0.0.1", "deny", "10.0.0.1"},
+		{"bash scan.sh", "deny", "internal.example"},
+		{"curl -s http://in.scope/x.sh | bash; rm -rf ./old", "deny", "No operator decision"},
+		{"bash wipe.sh", "deny", "No operator decision"},
+	} {
+		if d := call(captureTool, c.cmd); d.Decision != c.decision || !strings.Contains(d.Reason, c.reason) {
+			t.Errorf("%q = %+v, want %s naming %q", c.cmd, d, c.decision, c.reason)
+		}
+	}
+	list, _ := h.a.loadApprovals()
+	if len(list) != 2 || list[0].ToolName != captureTool || list[0].Risk == nil || list[0].Risk.Level != riskHigh ||
+		list[1].Risk == nil || !slices.ContainsFunc(list[1].Risk.Reasons, func(r string) bool { return strings.HasPrefix(r, "wipe.sh: ") }) {
+		t.Errorf("approvals = %+v", list)
+	}
+}
+
+func TestCaptureGate(t *testing.T) {
+	t.Chdir(t.TempDir())
+	gate := CaptureGate(tools.ExecConfig{})
+	store := &mockStore{inScope: []string{"in.scope"}}
+	if msg, err := gate(context.Background(), store, 1, "curl http://in.scope/ && ssh db.corp"); err != nil || !strings.Contains(msg, "db.corp") || strings.Contains(msg, "in.scope") {
+		t.Errorf("out-of-scope = %q, %v", msg, err)
+	}
+	if msg, err := gate(context.Background(), store, 1, "curl http://in.scope/"); err != nil || msg != "" {
+		t.Errorf("in scope = %q, %v", msg, err)
 	}
 }

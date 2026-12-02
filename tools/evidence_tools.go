@@ -26,7 +26,15 @@ type ExecConfig struct {
 	// Env is added to the allowlisted environment the command gets, such
 	// as the recording proxy's variables from ProxyEnv.
 	Env []string
+	// Gate, when set, must also allow a command, after the check of the
+	// hosts its text names.
+	Gate CommandGate
 }
+
+// CommandGate returns why command may not run in taskID's engagement, or
+// empty when it may. The api package owns the shell gate, so the caller
+// passes it in.
+type CommandGate func(ctx context.Context, store Store, taskID int64, command string) (string, error)
 
 // RiskScorer scores a shell command's danger level. The tools package
 // cannot import the api package (which owns ShellRisk), so the caller
@@ -304,6 +312,15 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				}
 				if !inScope {
 					return errResult(fmt.Sprintf("command targets out-of-scope host %q: %s", target, reason)), nil
+				}
+			}
+			if ec.Gate != nil {
+				reason, err := ec.Gate(ctx, store, taskID, a.Command)
+				if err != nil {
+					return errResult("scope check: " + err.Error()), nil
+				}
+				if reason != "" {
+					return errResult(reason), nil
 				}
 			}
 
