@@ -134,6 +134,40 @@ func TestDeleteClearsPendingIndexText(t *testing.T) {
 	}
 }
 
+// A reused exchange id gives the replacement a new rowid, so the replaced
+// exchange's pending text no longer matches any exchange. DeleteAll still clears it.
+func TestDeleteAllClearsPendingTextOfReplacedExchange(t *testing.T) {
+	tr := openTestTraffic(t)
+	if tr.ftsq == nil {
+		t.Skip("no full-text index in this build")
+	}
+	tr.ftsq.close()
+	var pending, exchanges int
+	for range 5 {
+		recordScript(tr, "/login", []byte("password=hunter2-replaced"))
+		tr.seq.Add(-1)
+		recordScript(tr, "/login", []byte("password=hunter2-replacement"))
+		if err := tr.db.QueryRow(`SELECT count(*) FROM ex_fts_pending`).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := tr.db.QueryRow(`SELECT count(*) FROM exchanges`).Scan(&exchanges); err != nil {
+			t.Fatal(err)
+		}
+		if exchanges < pending {
+			break
+		}
+	}
+	if exchanges >= pending {
+		t.Fatalf("no exchange id was reused: %d exchanges, %d pending", exchanges, pending)
+	}
+	if _, _, err := tr.DeleteAll(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.db.QueryRow(`SELECT count(*) FROM ex_fts_pending`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("pending after DeleteAll = %d, %v; want 0", pending, err)
+	}
+}
+
 // The broad search box does not wait for an indexing backlog; it still matches
 // metadata at once.
 func TestBroadSearchDoesNotWaitForIndexer(t *testing.T) {

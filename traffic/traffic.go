@@ -1785,6 +1785,12 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if deleted, err = t.deleteWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
+	// deleteWhere misses pending text whose exchange was replaced under a reused id.
+	if t.fts {
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending`); err != nil {
+			return 0, 0, fmt.Errorf("delete pending full-text entries: %w", err)
+		}
+	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, exactly as in DeleteHost.
 	stageDir, moves, err := t.stageTrees(trees)

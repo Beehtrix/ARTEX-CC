@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Clearing all traffic now also removes body text still waiting for the full-text indexer when its exchange was replaced by a later one with the same id (#455). That text was left behind until the indexer reached it, or until the next start if it was stopped.
+
 ## [0.11.1] - 2026-12-01
 
 ### Security
