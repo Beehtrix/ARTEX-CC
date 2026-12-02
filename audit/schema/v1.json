@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/SREsAreHumanToo/ARTEX-CC/main/audit/schema/v1.json",
+  "title": "ARTEX audit record, artex.audit/v1",
+  "description": "One line of an ARTEX audit stream (target.jsonl, agent.jsonl, anthropic.jsonl): a flat OpenTelemetry log record with dotted keys. This file always describes the latest 1.x minor version and accepts every earlier 1.x record. Keys not listed here may appear in a later minor version, so consumers must ignore unknown keys.",
+  "type": "object",
+  "required": [
+    "time",
+    "severity_number",
+    "severity_text",
+    "event_name",
+    "body",
+    "log.record.uid",
+    "artex.seq",
+    "artex.schema_version",
+    "artex.stream",
+    "service.name",
+    "service.version",
+    "service.instance.id"
+  ],
+  "properties": {
+    "time": {
+      "description": "Event time, not write time: RFC 3339 UTC with nanoseconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{9}Z$"
+    },
+    "severity_number": { "enum": [9, 13, 17] },
+    "severity_text": { "enum": ["INFO", "WARN", "ERROR"] },
+    "event_name": {
+      "$comment": "artex.hook and artex.model_request are reserved by v1 but not emitted yet.",
+      "enum": [
+        "artex.http",
+        "artex.tunnel",
+        "artex.tool_call",
+        "artex.hook",
+        "artex.model_request",
+        "artex.alert",
+        "artex.heartbeat"
+      ]
+    },
+    "body": { "description": "Short human summary; for alerts, the reason.", "type": "string" },
+    "trace_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "span_id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+
+    "log.record.uid": { "$ref": "#/$defs/ulid" },
+    "artex.seq": {
+      "description": "Rises by one per record within one stream of one service.instance.id, starting at 1.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "artex.schema_version": { "type": "string", "pattern": "^1\\.[0-9]+$" },
+    "artex.stream": { "enum": ["target", "agent", "anthropic"] },
+    "artex.truncated": { "const": true },
+
+    "service.name": { "const": "artex-cc" },
+    "service.version": { "type": "string" },
+    "service.instance.id": { "type": "string", "minLength": 1 },
+    "artex.engagement_id": { "type": "integer", "minimum": 1 },
+
+    "session.id": { "type": "string" },
+    "agent_id": { "type": "string" },
+    "parent_agent_id": { "type": "string" },
+    "mcp.session.id": { "$ref": "#/$defs/hmac" },
+    "artex.task_id": { "type": "integer", "minimum": 1 },
+    "artex.intent_id": { "type": "integer", "minimum": 1 },
+    "artex.exploration_id": { "type": "integer", "minimum": 1 },
+    "artex.identity": { "type": "string" },
+
+    "http.request.method": { "type": "string" },
+    "url.full": { "type": "string" },
+    "url.scheme": { "type": "string" },
+    "url.template": { "type": "string" },
+    "server.address": { "type": "string" },
+    "server.port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "client.address": { "type": "string" },
+    "http.request.body.size": { "type": "integer", "minimum": 0 },
+    "http.response.status_code": { "type": "integer" },
+    "http.response.body.size": { "type": "integer", "minimum": 0 },
+    "user_agent.original": { "type": "string" },
+    "error.type": { "type": "string" },
+    "error.message": { "type": "string" },
+
+    "artex.in_scope": { "type": "boolean" },
+    "artex.destination_class": { "enum": ["target", "infra", "other"] },
+    "artex.scope_rule": { "type": "string" },
+    "artex.scope_rule_kind": { "type": "string" },
+    "artex.policy_action": { "enum": ["observe", "flag", "block"] },
+    "artex.registered_domain": { "type": "string" },
+    "artex.exchange_id": { "type": "string" },
+    "artex.signals": { "type": "array", "items": { "type": "string" } },
+    "artex.duration_ns": { "type": "integer", "minimum": 0 },
+
+    "artex.tunnel.reason": { "enum": ["mitm_failed"] },
+    "artex.tunnel.bytes_sent": { "type": "integer", "minimum": 0 },
+    "artex.tunnel.bytes_received": { "type": "integer", "minimum": 0 },
+
+    "gen_ai.operation.name": { "enum": ["execute_tool", "chat"] },
+    "gen_ai.tool.name": { "type": "string" },
+    "gen_ai.tool.call.id": { "type": "string" },
+    "artex.tool.mutating": { "type": "boolean" },
+    "artex.tool.args_hmac": { "$ref": "#/$defs/hmac" },
+
+    "artex.hook.event_name": { "enum": ["PreToolUse", "PostToolUse"] },
+    "artex.hook.decision": { "enum": ["allow", "deny"] },
+    "artex.hook.command_hmac": { "$ref": "#/$defs/hmac" },
+
+    "gen_ai.provider.name": { "type": "string" },
+    "gen_ai.request.model": { "type": "string" },
+    "gen_ai.response.model": { "type": "string" },
+    "gen_ai.response.id": { "type": "string" },
+    "gen_ai.response.finish_reasons": { "type": "array", "items": { "type": "string" } },
+    "gen_ai.usage.input_tokens": { "type": "integer", "minimum": 0 },
+    "gen_ai.usage.output_tokens": { "type": "integer", "minimum": 0 },
+    "gen_ai.usage.cache_read.input_tokens": { "type": "integer", "minimum": 0 },
+    "gen_ai.usage.cache_creation.input_tokens": { "type": "integer", "minimum": 0 },
+    "artex.time_to_first_token_ns": { "type": "integer", "minimum": 0 },
+    "artex.prompt.hmac": { "$ref": "#/$defs/hmac" },
+
+    "security_rule.name": { "description": "The detector code, such as scope.out.", "type": "string" },
+    "security_rule.description": { "type": "string" },
+    "security_rule.category": { "type": "string" },
+    "security_rule.version": { "type": "string" },
+    "security_rule.reference": { "type": "string" },
+    "artex.alert.severity": { "enum": ["info", "notice", "warning", "high", "critical"] },
+    "artex.subject_event_id": { "$ref": "#/$defs/ulid" },
+    "artex.egress.address": { "type": "string" },
+    "artex.egress.pinned_addresses": { "type": "array", "items": { "type": "string" } },
+    "artex.egress.action": { "enum": ["proxy_only", "allowed"] },
+    "artex.traffic.host": { "type": "string" },
+    "artex.traffic.deleted": { "type": "integer", "minimum": 0 },
+    "artex.traffic.kept": { "type": "integer", "minimum": 0 },
+
+    "artex.heartbeat.interval_s": { "type": "integer", "minimum": 0 },
+    "artex.heartbeat.uptime_s": { "type": "integer", "minimum": 0 },
+    "artex.heartbeat.events_total": { "type": "integer", "minimum": 0 },
+    "artex.heartbeat.dropped_total": { "type": "integer", "minimum": 0 },
+    "artex.heartbeat.write_errors_total": { "type": "integer", "minimum": 0 }
+  },
+  "patternProperties": {
+    "^artex\\.attribution\\.[a-z0-9_]+_source$": { "type": "string" },
+    "^artex\\.attribution\\.[a-z0-9_]+_trust$": { "enum": ["server", "verified", "reported", "claimed", "none"] }
+  },
+  "allOf": [
+    {
+      "oneOf": [
+        { "properties": { "severity_number": { "const": 9 }, "severity_text": { "const": "INFO" } } },
+        { "properties": { "severity_number": { "const": 13 }, "severity_text": { "const": "WARN" } } },
+        { "properties": { "severity_number": { "const": 17 }, "severity_text": { "const": "ERROR" } } }
+      ]
+    },
+    {
+      "if": { "properties": { "event_name": { "enum": ["artex.http", "artex.tunnel"] } } },
+      "then": { "properties": { "artex.stream": { "const": "target" } } }
+    },
+    {
+      "if": { "properties": { "event_name": { "enum": ["artex.tool_call", "artex.hook"] } } },
+      "then": { "properties": { "artex.stream": { "const": "agent" } } }
+    },
+    {
+      "if": { "properties": { "event_name": { "const": "artex.model_request" } } },
+      "then": { "properties": { "artex.stream": { "const": "anthropic" } } }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.heartbeat" } } },
+      "then": {
+        "required": [
+          "artex.heartbeat.interval_s",
+          "artex.heartbeat.uptime_s",
+          "artex.heartbeat.events_total",
+          "artex.heartbeat.dropped_total",
+          "artex.heartbeat.write_errors_total"
+        ]
+      }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.http" } } },
+      "then": { "required": ["http.request.method", "http.response.status_code", "artex.exchange_id"] }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.tunnel" } } },
+      "then": { "required": ["server.address", "artex.tunnel.reason"] }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.tool_call" } } },
+      "then": {
+        "required": ["gen_ai.operation.name", "gen_ai.tool.name", "artex.tool.mutating", "artex.duration_ns"],
+        "properties": { "gen_ai.operation.name": { "const": "execute_tool" } }
+      }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.alert" } } },
+      "then": { "required": ["security_rule.name", "security_rule.description", "security_rule.category", "artex.alert.severity"] }
+    },
+    {
+      "if": { "required": ["artex.alert.severity"], "properties": { "artex.alert.severity": { "enum": ["info", "notice"] } } },
+      "then": { "properties": { "severity_number": { "const": 9 } } }
+    },
+    {
+      "if": { "required": ["artex.alert.severity"], "properties": { "artex.alert.severity": { "const": "warning" } } },
+      "then": { "properties": { "severity_number": { "const": 13 } } }
+    },
+    {
+      "if": { "required": ["artex.alert.severity"], "properties": { "artex.alert.severity": { "enum": ["high", "critical"] } } },
+      "then": { "properties": { "severity_number": { "const": 17 } } }
+    }
+  ],
+  "$defs": {
+    "ulid": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "hmac": {
+      "description": "128-bit keyed HMAC-SHA256 digest, hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "untruncated": {
+      "description": "Matches a record the writer did not cut down. A truncated record may have lost its event-specific attributes.",
+      "not": { "required": ["artex.truncated"] }
+    }
+  }
+}

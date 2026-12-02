@@ -612,7 +612,7 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		attrs["error.type"] = "_OTHER"
 		attrs["error.message"] = clearErr.Error()
 	}
-	ev := audit.Event{Time: time.Now(), Severity: audit.SeverityError, Name: "artex.alert", Body: body, Attrs: attrs}
+	ev := audit.Event{Time: time.Now(), Severity: audit.SeverityError, Name: audit.EventAlert, Body: body, Attrs: attrs}
 	if err := auditor.Emit(audit.StreamAgent, ev); err != nil {
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}

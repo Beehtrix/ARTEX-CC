@@ -69,7 +69,7 @@ export default defineConfig({
         },
         {
           label: 'Internals',
-          items: ['docs/architecture', 'docs/troubleshooting'],
+          items: ['docs/architecture', 'docs/audit-schema', 'docs/troubleshooting'],
         },
         {
           label: 'Evals',

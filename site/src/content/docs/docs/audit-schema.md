@@ -1,0 +1,87 @@
+---
+title: Audit schema
+description: The versioned record schema of the audit log, its JSON Schema, golden fixtures and compatibility policy.
+---
+
+The [audit log](/docs/configuration/#audit-log) is a contract for dashboards, SIEM parsers and alert rules. Its records follow the schema `artex.audit/v1`, published as a JSON Schema (draft 2020-12) in the repository at [`audit/schema/v1.json`](https://github.com/SREsAreHumanToo/ARTEX-CC/blob/main/audit/schema/v1.json), with golden fixtures of every event ARTEX emits today in [`audit/testdata/`](https://github.com/SREsAreHumanToo/ARTEX-CC/tree/main/audit/testdata). CI writes records through the real emitters, validates them against the schema and compares them with the fixtures, so a field cannot change without the schema and fixtures changing in the same pull request.
+
+## Records
+
+Each line of `target.jsonl`, `agent.jsonl` and `anthropic.jsonl` is one flat JSON object with dotted keys: an OpenTelemetry log record whose own fields use their log data model names and whose other keys are attributes. Names follow OpenTelemetry semantic conventions, Claude Code's own names where ARTEX records the same thing (`session.id`, `agent_id`, `parent_agent_id`), and `artex.*` for fields only ARTEX has. A key is never used with two types.
+
+Every record carries these fields:
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `time` | string | Event time (not write time), RFC 3339 UTC with nine fractional digits. Always the first key |
+| `severity_number`, `severity_text` | integer, string | `9` `INFO`, `13` `WARN` or `17` `ERROR` |
+| `event_name` | string | One of the events below |
+| `body` | string | Short summary; for an alert, the reason. Never request or response content |
+| `log.record.uid` | string | ULID, unique per record, for deduplication when a shipper delivers twice |
+| `artex.seq` | integer | Sequence number, see [Gap detection](#gap-detection) |
+| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.0` |
+| `artex.stream` | string | `target`, `agent` or `anthropic` |
+| `service.name` | string | `artex-cc` |
+| `service.version` | string | The ARTEX release that wrote the record |
+| `service.instance.id` | string | A ULID chosen when `serve` starts |
+
+Optional on any record: `trace_id` and `span_id` (hex) when a trace context is known, `artex.engagement_id` when `serve` runs an engagement, and `artex.truncated: true` when the record was cut to the 16 KiB line cap. A truncated record keeps every field above but may have lost its event's own attributes, so the per-event requirements below do not apply to it.
+
+Attribution fields come in pairs, `artex.attribution.<field>_source` (where the value came from) and `artex.attribution.<field>_trust`, one of `server`, `verified`, `reported`, `claimed` or `none`. A value the agent's own process could supply or change is never better than `claimed`.
+
+## Events
+
+| Event | Stream | Always present | Often present |
+|-------|--------|----------------|---------------|
+| `artex.http` | `target` | `http.request.method`, `http.response.status_code`, `artex.exchange_id` | `url.full`, `url.scheme`, `url.template`, `server.address`, `server.port`, `artex.registered_domain`, `http.request.body.size`, `http.response.body.size`, `user_agent.original`, `artex.duration_ns`, `error.type` |
+| `artex.tunnel` | `target` | `server.address`, `artex.tunnel.reason` | `server.port`, `artex.registered_domain`, `artex.duration_ns`, `error.type` |
+| `artex.tool_call` | `agent` | `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name`, `artex.tool.mutating`, `artex.duration_ns` | `gen_ai.tool.call.id`, `artex.tool.args_hmac`, `artex.task_id`, `artex.exploration_id`, `artex.intent_id`, `artex.identity`, `session.id`, `mcp.session.id`, `error.type` |
+| `artex.alert` | any | `security_rule.name`, `security_rule.description`, `security_rule.category`, `artex.alert.severity` | the detector's own fields, see below |
+| `artex.heartbeat` | any | `artex.heartbeat.interval_s`, `.uptime_s`, `.events_total`, `.dropped_total`, `.write_errors_total` | |
+
+`artex.hook` (agent stream) and `artex.model_request` (anthropic stream) are reserved by v1 and not emitted yet. The schema already types their fields, such as `artex.hook.decision` and `gen_ai.usage.input_tokens`; their required fields are added with the events.
+
+The [audit log](/docs/configuration/#audit-log) section describes what each field holds. Digests (`artex.tool.args_hmac`, `mcp.session.id`) are 128-bit keyed HMAC-SHA256 values in hex.
+
+### Alerts
+
+An alert's `artex.alert.severity` is one of `info`, `notice`, `warning`, `high` or `critical`, and it decides the record's own severity: `info` and `notice` are `INFO`, `warning` is `WARN`, `high` and `critical` are `ERROR`. Route on `artex.alert.severity`, which keeps the five levels. The detectors today:
+
+| `security_rule.name` | Severity | Fields |
+|----------------------|----------|--------|
+| `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.identity`, `error.type` and `error.message` on failure |
+| `egress.scope_dns_moved` | `warning` | `server.address`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
+
+## Gap detection
+
+`artex.seq` starts at 1 when `serve` starts and rises by exactly one per record within one stream. Each `serve` process gets a new `service.instance.id`, and its sequences start again at 1, so compare sequence numbers only between records with the same `service.instance.id` and `artex.stream`. Within that pair, a missing number is a lost record. A new instance id with `artex.seq` 1 is a restart, not a loss. Heartbeats take sequence numbers too, so a quiet stream still shows its writer is alive and nothing was dropped.
+
+## Compatibility
+
+`artex.schema_version` is `MAJOR.MINOR`. `audit/schema/v1.json` always describes the latest 1.x minor version and accepts every earlier 1.x record, so validate against it whatever the minor version.
+
+A **minor** version (`1.0` to `1.1`) only adds:
+
+- new optional fields on existing events,
+- new events,
+- new values of an enumerated field, such as a new detector, tunnel reason or alert category.
+
+A **major** version (`v2`, with a new `v2.json`) is any change that could break a consumer of the old one:
+
+- removing or renaming a field, or moving it between the resource and the record,
+- changing a field's type, unit or meaning,
+- making a present field optional, or no longer setting it on an event that set it,
+- removing an event or an enumerated value,
+- changing how alert severities map onto the record's severity, or how `artex.seq` counts.
+
+Consumers should ignore keys, events and enumerated values they do not know, which is what lets minor versions ship without coordination.
+
+## Contributing
+
+A change to a record shows up as a failing fixture test in the package that emits it. Update the schema if a field was added or changed, regenerate the fixtures with the package's tests and `-update`, and review the fixture diff with the code:
+
+```sh
+go test ./traffic ./mcpserver ./tools ./api ./audit -run 'MatchSchema|MatchesSchema' -update
+```
+
+The `audit` package's tests also fail if a field is used that the schema does not declare, or if an event the schema names has no fixture.

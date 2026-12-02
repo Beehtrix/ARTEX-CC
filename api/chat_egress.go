@@ -535,7 +535,7 @@ func EgressMoveAlert(auditor tools.AuditEmitter) func(DNSMove) {
 		} else {
 			body += "; reachable only through the recording proxy"
 		}
-		ev := audit.Event{Time: time.Now(), Severity: audit.SeverityWarn, Name: "artex.alert", Body: body, Attrs: map[string]any{
+		ev := audit.Event{Time: time.Now(), Severity: audit.SeverityWarn, Name: audit.EventAlert, Body: body, Attrs: map[string]any{
 			"security_rule.name":            "egress.scope_dns_moved",
 			"security_rule.description":     "In-scope domain resolved outside its pinned addresses and the IP scope",
 			"security_rule.category":        "scope",
