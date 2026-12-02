@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
 ### Added
 - `artex-cc init` now prints an `env` block for `~/.claude/settings.json` that sends a CLI Claude Code session's tools through the recording proxy (#371): `HTTPS_PROXY` and `HTTP_PROXY`, a `NO_PROXY` that keeps loopback MCP and Claude Code's own Anthropic hosts off the proxy, and `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` pointing at the proxy CA and a bundle of it with the system CAs, which `init` now writes to the data directory. `init --format json` returns it as `claude_settings_env`. See [Claude Code CLI through the proxy](https://artex-cc.com/docs/configuration/#claude-code-cli-through-the-proxy), which also lists what bypasses the proxy.
 - The web UI Scope tab marks stored scope entries that are too broad to enforce, such as `0.0.0.0/0` or `*.com`, as ignored, with the reason scope checks skip them and a count above the list, so they can be found and removed without reading the server log (#457). `GET /api/scope` returns the reason in a new `ignored` field.
@@ -540,7 +542,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.0...v0.10.1
