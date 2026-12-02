@@ -57,6 +57,32 @@ func TestPrintWebInfo(t *testing.T) {
 	}
 }
 
+func TestHasContainerMarker(t *testing.T) {
+	if len(containerMarkers) != 2 || containerMarkers[0] != "/.dockerenv" || containerMarkers[1] != "/run/.containerenv" {
+		t.Fatalf("containerMarkers = %v", containerMarkers)
+	}
+	dir := t.TempDir()
+	dockerenv := filepath.Join(dir, "dockerenv")
+	containerenv := filepath.Join(dir, "containerenv")
+	missing := filepath.Join(dir, "missing")
+	if err := os.WriteFile(dockerenv, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(containerenv, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if !hasContainerMarker(os.Stat, dockerenv, missing) {
+		t.Fatal("Docker marker not detected")
+	}
+	if !hasContainerMarker(os.Stat, missing, containerenv) {
+		t.Fatal("Podman marker not detected")
+	}
+	if hasContainerMarker(os.Stat, missing) {
+		t.Fatal("absent markers should not look like a container")
+	}
+}
+
 func TestPublicURL(t *testing.T) {
 	t.Setenv("ARTEX_PUBLIC_URL", "")
 	if got := publicURL(":9400"); got != "http://localhost:9400" {

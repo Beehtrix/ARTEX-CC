@@ -43,9 +43,21 @@ func publicProxy(addr string) string {
 	return addr
 }
 
+// containerMarkers are files whose presence means this process is inside a
+// container. Docker creates /.dockerenv; Podman creates /run/.containerenv.
+var containerMarkers = []string{"/.dockerenv", "/run/.containerenv"}
+
 func inDocker() bool {
-	_, err := os.Stat("/.dockerenv")
-	return err == nil
+	return hasContainerMarker(os.Stat, containerMarkers...)
+}
+
+func hasContainerMarker(stat func(string) (os.FileInfo, error), markers ...string) bool {
+	for _, path := range markers {
+		if _, err := stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func printWebInfo(w io.Writer, i webInfo) {
