@@ -24,6 +24,7 @@ type webInfo struct {
 	DataDir      string
 	ProxyAddr    string
 	InDocker     bool
+	Egress       string
 }
 
 // publicURL is where a browser reaches the server: ARTEX_PUBLIC_URL when set
@@ -85,6 +86,14 @@ func printWebInfo(w io.Writer, i webInfo) {
 		}
 		fmt.Fprintf(w, "  Proxy:        %s%s\n", i.ProxyAddr, creds)
 	}
+	switch i.Egress {
+	case api.EgressScope:
+		fmt.Fprintln(w, "  Egress:       scope (chat agents' commands reach only the proxy, DNS and in-scope addresses)")
+	case api.EgressProxy:
+		fmt.Fprintln(w, "  Egress:       proxy (chat agents' commands reach only the proxy and DNS)")
+	case api.EgressOff:
+		fmt.Fprintln(w, "  Egress:       off (chat agents' commands can connect anywhere)")
+	}
 	again := "artex-cc web-info --data " + data
 	if i.InDocker {
 		again = "docker compose exec artex " + again
@@ -124,6 +133,11 @@ func cmdWebInfo(args []string) {
 		os.Exit(1)
 	}
 	passwordSet, token := api.LoginState(*dataDir)
+	// Only inside the container does this process share serve's environment.
+	egress := ""
+	if inDocker() {
+		egress, _ = api.ResolveEgress(os.Getenv)
+	}
 	printWebInfo(os.Stdout, webInfo{
 		URL:          publicURL(listen),
 		AuthRequired: true,
@@ -132,5 +146,6 @@ func cmdWebInfo(args []string) {
 		DataDir:      *dataDir,
 		ProxyAddr:    os.Getenv("ARTEX_PUBLIC_PROXY"),
 		InDocker:     inDocker(),
+		Egress:       egress,
 	})
 }

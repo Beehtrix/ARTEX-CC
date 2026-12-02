@@ -79,19 +79,30 @@ Do not change it to `:Z`: that labels the directory private to one container, an
 
 ## `serve` refuses to start: `ARTEX_EXEC_EGRESS=... installing the firewall failed`
 
-`ARTEX_EXEC_EGRESS` is set, so `serve` must install the [executor egress](/docs/web-ui/#executor-egress) firewall, and the container lacks `CAP_NET_ADMIN`, usually because it was started with the plain `docker-compose.yml`. Start it with the overlay that grants the capability:
+`ARTEX_EXEC_EGRESS` is set (`docker-compose.yml` sets `scope` by default), so `serve` must install the [executor egress](/docs/web-ui/#executor-egress) firewall, and it could not. `serve` exits rather than run chat agents' commands unrestricted. Common causes:
+
+- The container lacks `CAP_NET_ADMIN`: a compose file of your own, or a `docker run`, without `cap_add: [NET_ADMIN]` (`--cap-add NET_ADMIN`), or a runtime that refuses it, such as some rootless Docker or Podman setups.
+- The kernel has no iptables `filter` support (`ip_tables`, or the nftables compatibility modules) available to the container.
+- `ip6tables` fails while the container has IPv6 configured beyond `lo` (see below).
+
+Grant the capability where you can. Where you cannot, opt out and run chat agents' commands unrestricted by setting `ARTEX_EXEC_EGRESS=off` in `.env` next to `docker-compose.yml` or in the environment:
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d
+echo ARTEX_EXEC_EGRESS=off >> .env
+docker compose up -d
 ```
 
-Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict executors` instead names another missing requirement, such as `--proxy`, running `serve` as root, or `CAP_SETPCAP`.
+Outside Docker, unset `ARTEX_EXEC_EGRESS` or set it to `off`. `cannot restrict executors` instead names another missing requirement, such as `--proxy`, running `serve` as root, or `CAP_SETPCAP`.
 
 When the error comes from `ip6tables-restore` while `iptables-restore` worked, the kernel or container has no usable IPv6 netfilter but does have IPv6 configured beyond `lo`, so `serve` will not leave IPv6 open. Load the `ip6_tables` module (or the nftables equivalents) on the host, or disable IPv6 in the container (`sysctl net.ipv6.conf.all.disable_ipv6=1`, or a Docker network without IPv6); `serve` then restricts IPv4 only.
 
 ## `serve` warns that it lacks `CAP_SETPCAP`
 
 `serve` runs as root but without `CAP_SETPCAP`, as under a runtime that drops it while keeping the rest, so it cannot take capabilities out of the bounding set of chat agents' commands and `capture_command_output`. They still run as unprivileged uids, but a setuid or file-capability program could hand them any capability `serve` holds. With `ARTEX_EXEC_EGRESS` off, `serve` warns and runs them with the full bounding set; with it on, `serve` refuses to start, since `CAP_NET_ADMIN` regained that way would undo the restriction. Grant the capability back (`cap_add: [SETPCAP]`, or remove it from `cap_drop`); Docker's default set includes it.
+
+## Agents' `nmap` or `ssh` fails with `connection refused` or `Operation not permitted`
+
+In Docker, [executor egress](/docs/web-ui/#executor-egress) is `scope` by default, so chat agents' commands reach directly only the in-scope IPs and CIDRs and the addresses in-scope domain names themselves resolve to. With no scope rules nothing is reachable beyond the proxy, and a `*.example.com` rule covers `example.com` alone. Add the target's IP or a CIDR to the scope; it takes effect within 30 seconds. HTTP and HTTPS through the proxy reach any host regardless. To lift the restriction, set `ARTEX_EXEC_EGRESS=off` in `.env`.
 
 ## Agents cannot reach a lab on the Docker host
 

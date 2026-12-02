@@ -15,7 +15,7 @@ func TestPrintWebInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, SetupToken: "abc123", DataDir: dir, ProxyAddr: "localhost:8788", InDocker: true})
+	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, SetupToken: "abc123", DataDir: dir, ProxyAddr: "localhost:8788", InDocker: true, Egress: "scope"})
 	out := buf.String()
 	for _, want := range []string{
 		"Open:         http://localhost:9400\n",
@@ -25,6 +25,7 @@ func TestPrintWebInfo(t *testing.T) {
 		filepath.Join(dir, "mcp-config.json"),
 		"Proxy:        localhost:8788  (credentials in " + filepath.Join(dir, "proxy-auth") + ")",
 		"docker compose exec artex artex-cc web-info --data " + dir,
+		"Egress:       scope (",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -51,8 +52,8 @@ func TestPrintWebInfo(t *testing.T) {
 	if strings.Contains(out, "Setup token") || !strings.Contains(out, "password chosen at first login") || !strings.Contains(out, filepath.Join(dir, "auth.json")) {
 		t.Errorf("password set:\n%s", out)
 	}
-	if strings.Contains(out, "Proxy:") || strings.Contains(out, "docker compose") {
-		t.Errorf("unexpected proxy or docker hint:\n%s", out)
+	if strings.Contains(out, "Proxy:") || strings.Contains(out, "docker compose") || strings.Contains(out, "Egress:") {
+		t.Errorf("unexpected proxy, docker or egress hint:\n%s", out)
 	}
 }
 

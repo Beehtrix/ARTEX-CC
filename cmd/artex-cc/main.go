@@ -726,7 +726,7 @@ func cmdServe(args []string) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
 	}, auditLog)
 	if err != nil {
-		slog.Error("restricting executors' egress failed", "err", err)
+		slog.Error("restricting executors' egress failed; to run them unrestricted, set ARTEX_EXEC_EGRESS=off in the environment (for Docker Compose, in .env next to docker-compose.yml)", "err", err)
 		os.Exit(1)
 	}
 	changeOrigin := store.NewChangeOrigin()
@@ -789,6 +789,10 @@ func cmdServe(args []string) {
 			proxyShown = publicProxy(t.Addr())
 		}
 		passwordSet, _ := api.LoginState(*dataDir)
+		egress := ""
+		if execCfg.Drop {
+			egress, _ = api.ResolveEgress(os.Getenv)
+		}
 		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
 		printWebInfo(os.Stderr, webInfo{
 			URL:          publicURL(*listen),
@@ -798,6 +802,7 @@ func cmdServe(args []string) {
 			DataDir:      *dataDir,
 			ProxyAddr:    proxyShown,
 			InDocker:     inDocker(),
+			Egress:       egress,
 		})
 		errCh := make(chan error, 1)
 		go func() { errCh <- httpServer.ListenAndServe() }()
@@ -1246,7 +1251,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 		}
 	}
 	if err := fw.Install(allow); err != nil {
-		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.egress.yml grants: %w", mode, err)
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.yml grants: %w", mode, err)
 	}
 	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "chain", fw.Chain(), "uids", fw.UIDRange(), "ipv4_only", fw.IPv4Only(), "direct_prefixes", len(allow))
 	var mu sync.Mutex

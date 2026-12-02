@@ -134,7 +134,7 @@ docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
 
 It uses the shared `:z` label rather than the private `:Z`, because `:Z` would make your real `~/.claude` readable only by this container and lock out Claude Code on the host. See [Troubleshooting](/docs/troubleshooting/#permission-denied-on-rootclaude-under-selinux).
 
-To block chat agents' shell commands from connecting anywhere but the recording proxy and the approved scope, add `-f docker-compose.egress.yml` the same way. It grants the container `NET_ADMIN` for the firewall, which the default compose file leaves out. See [Executor egress](/docs/web-ui/#executor-egress).
+Chat agents' shell commands can connect only to the recording proxy, DNS and the approved scope: `docker-compose.yml` sets `ARTEX_EXEC_EGRESS=scope` and grants the container `NET_ADMIN` for the firewall, and the banner shows it on its `Egress:` line. If `serve` exits with `installing the firewall failed`, for example under rootless Docker or Podman, add `ARTEX_EXEC_EGRESS=off` to `.env` to run them unrestricted. See [Executor egress](/docs/web-ui/#executor-egress) and [Troubleshooting](/docs/troubleshooting/#serve-refuses-to-start-artex_exec_egress-installing-the-firewall-failed).
 
 To intercept HTTPS from the host, trust the proxy CA the container generated, after copying it out of the volume:
 
