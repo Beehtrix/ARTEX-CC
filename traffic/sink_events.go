@@ -33,6 +33,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect && (f.ConnContext == nil || f.ConnContext.Intercept) {
 		return
 	}
+	if f.Request.Method == http.MethodConnect && s.t != nil {
+		s.t.openTunnel(f)
+	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}
@@ -60,9 +63,18 @@ func otherUpstream(f *mproxy.Flow) bool {
 	return !strings.EqualFold(net.JoinHostPort(f.Request.URL.Hostname(), port), cc.ServerConn.Address)
 }
 
-func (s *sink) ClientDisconnected(_ *mproxy.ClientConn) {
+func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
 	if s.t != nil {
 		s.t.snaps.requestSweep()
+		s.t.closeTunnel(cc, nil)
+	}
+}
+
+// HTTPConnectError fires when a CONNECT cannot be set up, which for a
+// passthrough tunnel means it never carried anything.
+func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
+	if s.t != nil && f.ConnContext != nil && !f.ConnContext.Intercept {
+		s.t.closeTunnel(f.ConnContext.ClientConn, err)
 	}
 }
 

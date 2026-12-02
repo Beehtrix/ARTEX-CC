@@ -514,6 +514,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 		return
 	}
 	rq, lines := originalRequest(f, snap)
+	rq.start = f.StartTime
 	rs := flowResponseView(f.Response)
 	res := s.applyResponse(f, set, hooks, rewrite.Input{
 		Request:  engineRequest(f.Request), // as sent to the target

@@ -318,6 +318,11 @@ type Traffic struct {
 	// onExchange, when set, is called with the host of every exchange
 	// recorded. It runs under the write lock, so it must not block.
 	onExchange atomic.Pointer[func(host string)]
+	// auditor receives the target stream's events (audit.go); nil sends none.
+	auditor atomic.Pointer[auditRef]
+	// tunnels holds each passthrough CONNECT until its client connection
+	// closes: *mproxy.ClientConn -> *tunnel.
+	tunnels sync.Map
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -815,7 +820,9 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil)
+	rq := flowRequestView(f.Request)
+	rq.start = f.StartTime
+	t.recordViews(rq, flowResponseView(f.Response), nil)
 }
 
 // requestView is the request an exchange records: what the client sent, which
@@ -831,6 +838,8 @@ type requestView struct {
 	// unavailable marks a request rewritten by a rule whose original was not
 	// kept: only its method, URL and Host are known.
 	unavailable bool
+	// start is when the proxy received the request, zero when unknown.
+	start time.Time
 }
 
 // responseView is the response an exchange records: what the target answered.
@@ -862,12 +871,23 @@ const unavailableMarker = "[original request unavailable]\n"
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
 func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine) {
-	if job := t.writeViews(rq, rs, lines); job != nil {
+	id, job := t.writeViews(rq, rs, lines)
+	if job != nil {
 		t.ftsq.add(*job)
 	}
+	if id == "" {
+		return
+	}
+	reqSize := len(rq.body)
+	if rq.unavailable {
+		reqSize = -1
+	}
+	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
+		status: rs.status, respSize: len(rs.body), start: rq.start})
 }
 
-func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) *ftsJob {
+// writeViews returns the id of the exchange written, "" when it failed.
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) (string, *ftsJob) {
 	// Decode before taking the write lock so concurrent records don't wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
 	respIdx, respDecoded := indexBody(rs.header, rs.body)
@@ -915,7 +935,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	tx, err := t.db.Begin()
 	if err != nil {
 		fail("beginning transaction", err)
-		return nil
+		return "", nil
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
@@ -923,7 +943,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	// exchange it replaces must not stay attached to this one.
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		fail("clearing rewrite trace", err)
-		return nil
+		return "", nil
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
@@ -933,19 +953,19 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		len(rq.body), len(rs.body))
 	if err != nil {
 		fail("writing index", err)
-		return nil
+		return "", nil
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
 		fail("fetching rowid", err)
-		return nil
+		return "", nil
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		fail("writing body", err)
-		return nil
+		return "", nil
 	}
 
 	for _, h := range []string{reqB.hash, respB.hash} {
@@ -954,7 +974,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
 			fail("registering blob reference", err)
-			return nil
+			return "", nil
 		}
 	}
 
@@ -962,7 +982,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		var re *recordError
 		errors.As(err, &re)
 		fail(re.step, re.err)
-		return nil
+		return "", nil
 	}
 
 	var job *ftsJob
@@ -974,24 +994,24 @@ VALUES(?,?,?,?,?,?,?)`,
 		if t.ftsq != nil {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
 				fail("queueing full-text index", err)
-				return nil
+				return "", nil
 			}
 			job = &ftsJob{rowid: rowid, id: id}
 		} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
 			fail("writing full-text index", err)
-			return nil
+			return "", nil
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		fail("committing", err)
-		return nil
+		return "", nil
 	}
 	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
 	if fn := t.onExchange.Load(); fn != nil && host != "" {
 		(*fn)(host)
 	}
-	return job
+	return id, job
 }
 
 // redactedURL is u for logs: scheme, host, the templated path and the query

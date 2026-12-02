@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- The recording proxy now writes to the `target` audit stream (#361): an `artex.http` record for every exchange it records, with the method, the redacted URL and its template, the server address and port, the registered domain, status, body sizes, duration and the `artex.exchange_id` `traffic_get` resolves, and an `artex.tunnel` record for every CONNECT it passes through unrecorded after interception of the host failed, which until now left no trace. See [Audit log](https://artex-cc.com/docs/configuration/#audit-log).
+
 ## [0.12.0] - 2026-12-02
 
 ### Added

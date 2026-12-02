@@ -157,6 +157,7 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 	if kind == "sse" {
 		st.reqBytes = int64(len(rq.body))
 	}
+	s.t.emitStreamStart(id, rq, rs, kind, f.StartTime)
 }
 
 // recordError names the step of a recording that failed. Its text is the step

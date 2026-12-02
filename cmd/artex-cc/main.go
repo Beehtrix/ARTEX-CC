@@ -615,6 +615,7 @@ func cmdServe(args []string) {
 		if proxyAuth {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
+		t.SetAudit(auditLog)
 		absData, err := filepath.Abs(*dataDir)
 		if err == nil {
 			execCfg.Env, err = tools.ProxyEnv(absData, t.ProxyAddr(), t.CACertPath())
