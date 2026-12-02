@@ -20,7 +20,7 @@ func TestHandlerPassesSessionIDToTools(t *testing.T) {
 			got = tools.SessionID(ctx)
 			return tools.Result{}, nil
 		},
-	}, nil, nil)
+	}, nil, nil, nil)
 	srv := server.NewMCPServer("t", "0")
 
 	cases := []struct {

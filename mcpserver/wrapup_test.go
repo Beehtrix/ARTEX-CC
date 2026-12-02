@@ -73,10 +73,10 @@ func TestHandlerAppendsWrapupNotice(t *testing.T) {
 	cache.now = func() time.Time { return clock }
 	ok := makeHandlerWithNotifier(tools.Tool{Name: "ping", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
 		return tools.Result{Content: "pong"}, nil
-	}}, nil, cache)
+	}}, nil, cache, nil)
 	fail := makeHandlerWithNotifier(tools.Tool{Name: "boom", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
 		return tools.Result{Content: "bad input", IsError: true}, nil
-	}}, nil, cache)
+	}}, nil, cache, nil)
 	call := func(h server.ToolHandlerFunc) *mcp.CallToolResult {
 		res, err := h(context.Background(), mcp.CallToolRequest{})
 		if err != nil {
@@ -111,7 +111,7 @@ func TestHandlerWithoutEngagementAddsNoNotice(t *testing.T) {
 	t.Parallel()
 	h := makeHandlerWithNotifier(tools.Tool{Name: "ping", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
 		return tools.Result{Content: "pong"}, nil
-	}}, nil, nil)
+	}}, nil, nil, nil)
 	res, err := h(context.Background(), mcp.CallToolRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestRequestWrapupShowsItsOwnNotice(t *testing.T) {
 	h := makeHandlerWithNotifier(tools.Tool{Name: "request_wrapup", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
 		st.set(tools.WrapupSoft)
 		return tools.Result{Content: "{}"}, nil
-	}}, nil, cache)
+	}}, nil, cache, nil)
 	cache.current(context.Background())
 	res, err := h(context.Background(), mcp.CallToolRequest{})
 	if err != nil {

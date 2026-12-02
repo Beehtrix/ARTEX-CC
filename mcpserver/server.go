@@ -45,6 +45,9 @@ type Server struct {
 	wrapup        *wrapupCache
 	callHook      func(identity string) (done func())
 	version       string
+	auditKey      []byte
+	claudeSession string
+	toolCalls     *toolCallAudit
 }
 
 // Option is a functional option for configuring a Server.
@@ -67,6 +70,18 @@ func WithTraffic(t *traffic.Traffic) Option {
 // WithAudit returns an Option that provides the audit log for re-registration on engagement switch.
 func WithAudit(a tools.AuditEmitter) Option {
 	return func(s *Server) { s.audit = a }
+}
+
+// WithAuditKey sets the key for the keyed digests in tool_call audit records,
+// such as artex.tool.args_hmac. Without it a random per-process key is used.
+func WithAuditKey(key []byte) Option {
+	return func(s *Server) { s.auditKey = key }
+}
+
+// WithClaudeSessionID stamps every tool_call audit record with the Claude
+// Code session id serve --stdio was spawned with (CLAUDE_CODE_SESSION_ID).
+func WithClaudeSessionID(id string) Option {
+	return func(s *Server) { s.claudeSession = id }
 }
 
 // WithEvidence returns an Option that provides the evidence store for re-registration on engagement switch.
@@ -120,6 +135,9 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.audit != nil {
+		s.toolCalls = newToolCallAudit(s.audit, s.auditKey, s.claudeSession, s.ActiveEngagement)
+	}
 	if s.store != nil {
 		s.wrapup = newWrapupCache(s.store, func() int64 {
 			_, explorationID := s.ActiveEngagement()
@@ -162,7 +180,7 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 }
 
 func (s *Server) addTool(t tools.Tool) {
-	handle := makeHandlerWithNotifier(t, s.notifier, s.wrapup)
+	handle := makeHandlerWithNotifier(t, s.notifier, s.wrapup, s.toolCalls)
 	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		s.noteIdentity(ctx)
 		if s.callHook != nil {

@@ -666,6 +666,14 @@ func cmdServe(args []string) {
 	srvOpts = append(srvOpts, mcpserver.WithEngagement(s, engCfg.TaskID, engCfg.ExplorationID))
 	srvOpts = append(srvOpts, mcpserver.WithEvidence(evStore))
 	srvOpts = append(srvOpts, mcpserver.WithAudit(auditLog))
+	if key, err := config.AuditKey(*dataDir); err != nil {
+		slog.Warn("audit digests will differ between processes", "err", err)
+	} else {
+		srvOpts = append(srvOpts, mcpserver.WithAuditKey(key))
+	}
+	if *stdio {
+		srvOpts = append(srvOpts, mcpserver.WithClaudeSessionID(os.Getenv("CLAUDE_CODE_SESSION_ID")))
+	}
 	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
 	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
 	if t != nil {
