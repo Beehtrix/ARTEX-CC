@@ -908,6 +908,10 @@ func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
 	if err != nil {
 		return nil, err
 	}
+	retention, err := audit.RetentionFromEnv(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	l, err := audit.Open(audit.Options{
 		Dir:       dir,
 		Heartbeat: heartbeat,
@@ -916,7 +920,8 @@ func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("audit log open", "dir", dir, "heartbeat", heartbeat)
+	l.StartRetention(retention)
+	slog.Info("audit log open", "dir", dir, "heartbeat", heartbeat, "retention", retention)
 	return l, nil
 }
 

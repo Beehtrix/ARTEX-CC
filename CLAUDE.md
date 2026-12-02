@@ -71,6 +71,8 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `--timeout 30` | Graceful shutdown timeout in seconds |
 | `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on when allowed hosts are set; `false` sends the cookie in cleartext over plain HTTP |
 | `ARTEX_AUDIT_HEARTBEAT` | Env var: how often each audit stream gets an `artex.heartbeat` record (at least `1s`, default `60s`) |
+| `ARTEX_AUDIT_RETENTION` | Env var: how long rotated audit files are kept, a Go duration that may start with days such as `7d` or `1d12h`; `0` keeps them forever (default `7d`). Per stream: `ARTEX_AUDIT_RETENTION_TARGET`, `_AGENT`, `_ANTHROPIC`. Pruned at startup and hourly; the active file is never deleted. Local files only |
+| `ARTEX_AUDIT_RETENTION_BYTES` | Env var: size cap per audit stream (bytes, or a `KiB`/`MiB`/`GiB` suffix); the oldest rotated files go first while a stream is over it (default `0`, no cap). Per stream: `ARTEX_AUDIT_RETENTION_BYTES_TARGET`, `_AGENT`, `_ANTHROPIC` |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
 | `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works. Read per process, so set it on every `serve` sharing the database (default `on`) |
 | `ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT` | Env vars: utilization fractions at which the web UI runner sets wrap-up `soft` (five-hour, default `0.85`), `hard` (default `0.95`) and weekly `soft` (default `0.95`) |

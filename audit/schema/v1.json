@@ -35,7 +35,9 @@
         "artex.hook",
         "artex.model_request",
         "artex.alert",
-        "artex.heartbeat"
+        "artex.heartbeat",
+        "artex.audit_config",
+        "artex.audit_pruned"
       ]
     },
     "body": { "description": "Short human summary; for alerts, the reason.", "type": "string" },
@@ -134,7 +136,17 @@
     "artex.heartbeat.uptime_s": { "type": "integer", "minimum": 0 },
     "artex.heartbeat.events_total": { "type": "integer", "minimum": 0 },
     "artex.heartbeat.dropped_total": { "type": "integer", "minimum": 0 },
-    "artex.heartbeat.write_errors_total": { "type": "integer", "minimum": 0 }
+    "artex.heartbeat.write_errors_total": { "type": "integer", "minimum": 0 },
+
+    "artex.audit_config.hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "artex.audit_config.retention_s": { "type": "integer", "minimum": 0 },
+    "artex.audit_config.max_bytes": { "type": "integer", "minimum": 0 },
+    "artex.audit_pruned.files": { "type": "integer", "minimum": 1 },
+    "artex.audit_pruned.bytes": { "type": "integer", "minimum": 0 },
+    "artex.audit_pruned.oldest_kept": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{9}Z$"
+    }
   },
   "patternProperties": {
     "^artex\\.attribution\\.[a-z0-9_]+_source$": { "type": "string" },
@@ -171,6 +183,14 @@
           "artex.heartbeat.write_errors_total"
         ]
       }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.audit_config" } } },
+      "then": { "required": ["artex.audit_config.hash", "artex.audit_config.retention_s", "artex.audit_config.max_bytes"] }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.audit_pruned" } } },
+      "then": { "required": ["artex.audit_pruned.files", "artex.audit_pruned.bytes"] }
     },
     {
       "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.http" } } },
