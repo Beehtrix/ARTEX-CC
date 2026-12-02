@@ -23,7 +23,7 @@ type webInfo struct {
 	SetupToken   string
 	DataDir      string
 	ProxyAddr    string
-	InDocker     bool
+	Container    string // "docker", "podman" or "" outside a container
 	Egress       string
 }
 
@@ -43,21 +43,21 @@ func publicProxy(addr string) string {
 	return addr
 }
 
-// containerMarkers are files whose presence means this process is inside a
-// container. Docker creates /.dockerenv; Podman creates /run/.containerenv.
-var containerMarkers = []string{"/.dockerenv", "/run/.containerenv"}
-
-func inDocker() bool {
-	return hasContainerMarker(os.Stat, containerMarkers...)
+// containerRuntime reports which container runtime this process runs under, or
+// "" outside a container. Docker creates /.dockerenv; Podman creates
+// /run/.containerenv.
+func containerRuntime() string {
+	return runtimeFromMarkers("/.dockerenv", "/run/.containerenv")
 }
 
-func hasContainerMarker(stat func(string) (os.FileInfo, error), markers ...string) bool {
-	for _, path := range markers {
-		if _, err := stat(path); err == nil {
-			return true
-		}
+func runtimeFromMarkers(dockerMarker, podmanMarker string) string {
+	if _, err := os.Stat(dockerMarker); err == nil {
+		return "docker"
 	}
-	return false
+	if _, err := os.Stat(podmanMarker); err == nil {
+		return "podman"
+	}
+	return ""
 }
 
 func printWebInfo(w io.Writer, i webInfo) {
@@ -107,8 +107,8 @@ func printWebInfo(w io.Writer, i webInfo) {
 		fmt.Fprintln(w, "  Egress:       off (chat agents' commands can connect anywhere)")
 	}
 	again := "artex-cc web-info --data " + data
-	if i.InDocker {
-		again = "docker compose exec artex " + again
+	if i.Container != "" {
+		again = i.Container + " compose exec artex " + again
 	}
 	fmt.Fprintf(w, "  Show again:   %s\n", again)
 	fmt.Fprintln(w, rule)
@@ -147,7 +147,8 @@ func cmdWebInfo(args []string) {
 	passwordSet, token := api.LoginState(*dataDir)
 	// Only inside the container does this process share serve's environment.
 	egress := ""
-	if inDocker() {
+	container := containerRuntime()
+	if container != "" {
 		egress, _ = api.ResolveEgress(os.Getenv)
 	}
 	printWebInfo(os.Stdout, webInfo{
@@ -157,7 +158,7 @@ func cmdWebInfo(args []string) {
 		SetupToken:   token,
 		DataDir:      *dataDir,
 		ProxyAddr:    os.Getenv("ARTEX_PUBLIC_PROXY"),
-		InDocker:     inDocker(),
+		Container:    container,
 		Egress:       egress,
 	})
 }
