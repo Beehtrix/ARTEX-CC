@@ -91,6 +91,7 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `ARTEX_ANTHROPIC_BODIES` | Env var: keep request and response bodies in the Anthropic store `<data>/traffic-anthropic/` (`1`/`true`; default off, metadata and masked headers only) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 | `ARTEX_NOISE_PROFILE` | Env var: pace traffic to targets per host: `off`, `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40), any case. Applies to requests through the recording proxy (rate and jitter only) and to the `enrich_*` HTTP probe (also an in-flight cap and backoff on `429` and `503`); traffic that bypasses the proxy is not paced. An unknown name is logged at startup and treated as `off` (default `off`) |
+| `ARTEX_PROXY_REQUIRE_TAG` | Env var: answer `407` to any CONNECT or plain-HTTP request through the recording proxy without a valid attribution tag, loopback included (`1`/`true`; default off). A tag is a label sent as the proxy user with a MAC under `proxy-tag.key` as the password (`artex-cc identity proxy-tag LABEL` prints the URL); beyond loopback the `ARTEX_PROXY_AUTH` password follows the MAC after a dot. Tags are `claimed` in audit records, never proof of the sender |
 
 ## Credential encryption
 

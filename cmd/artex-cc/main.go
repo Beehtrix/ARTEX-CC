@@ -133,6 +133,20 @@ func requireIdentity(flagSet, stdio bool, env string) (bool, error) {
 	return on, nil
 }
 
+// proxyRequireTag resolves ARTEX_PROXY_REQUIRE_TAG. An unparsable value is an
+// error so a typo cannot silently leave untagged traffic admitted.
+func proxyRequireTag(env string) (bool, error) {
+	v := strings.TrimSpace(env)
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("ARTEX_PROXY_REQUIRE_TAG=%q is not a boolean (use 1/true or 0/false)", env)
+	}
+	return b, nil
+}
+
 // cookieSecure resolves ARTEX_COOKIE_SECURE. Unset returns nil, leaving the
 // decision to the request. An unparsable value is an error so a typo cannot
 // silently fall back to the default.
@@ -615,6 +629,21 @@ func cmdServe(args []string) {
 		if proxyAuth {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
+		requireTag, err := proxyRequireTag(os.Getenv("ARTEX_PROXY_REQUIRE_TAG"))
+		if err != nil {
+			slog.Error("invalid ARTEX_PROXY_REQUIRE_TAG", "err", err)
+			os.Exit(1)
+		}
+		if key, err := config.ProxyTagKey(*dataDir); err != nil {
+			if requireTag {
+				slog.Error("ARTEX_PROXY_REQUIRE_TAG needs the proxy tag key", "err", err)
+				os.Exit(1)
+			}
+			slog.Warn("proxy attribution tags are unavailable", "err", err)
+		} else {
+			t.SetTagKey(key)
+		}
+		t.SetRequireTag(requireTag)
 		t.SetAudit(auditLog)
 		if err := t.SetAnthropic(anthropicConfig(*dataDir)); err != nil {
 			slog.Error("failed to open the anthropic traffic store", "err", err)
@@ -622,7 +651,7 @@ func cmdServe(args []string) {
 		}
 		absData, err := filepath.Abs(*dataDir)
 		if err == nil {
-			execCfg.Env, err = tools.ProxyEnv(absData, t.ProxyAddr(), t.CACertPath())
+			execCfg.Env, err = tools.ProxyEnv(absData, t.InternalProxyAddr(traffic.TagExec), t.CACertPath())
 		}
 		if err != nil {
 			slog.Error("routing executors through the recording proxy failed", "err", err)
@@ -657,7 +686,7 @@ func cmdServe(args []string) {
 			}
 			var proxy *plugin.Proxy
 			if t != nil {
-				proxy = &plugin.Proxy{URL: t.ProxyAddr(), CACert: absPath(t.CACertPath())}
+				proxy = &plugin.Proxy{URL: t.InternalProxyAddr(traffic.TagPlugin), CACert: absPath(t.CACertPath())}
 			}
 			active := func() (int64, int64, *tools.Registry) { return srv.ActiveRegistry() }
 			pctx := plugin.EngagementContext(s, active, absPath(*dataDir), proxy)

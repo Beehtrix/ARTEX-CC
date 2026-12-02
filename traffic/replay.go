@@ -313,7 +313,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 // trusts its CA. The system roots stay trusted too, so a passthrough host (whose
 // real certificate reaches the client) still verifies.
 func (t *Traffic) replayClient() (*http.Client, func(), error) {
-	proxyURL, err := url.Parse(t.ProxyAddr())
+	proxyURL, err := url.Parse(t.InternalProxyAddr(TagReplay))
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy address: %w", err)
 	}

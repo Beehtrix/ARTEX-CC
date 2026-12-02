@@ -81,6 +81,7 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			"host":          str("target host (required): bare host, host:port, or full URL"),
 			"query":         str("URL/metadata substring filter (optional)"),
 			"body_contains": str("full-text body search (min 3 chars; optional)"),
+			"identity":      str("proxy attribution tag label substring, e.g. chat/ (optional; tags are claimed by the client)"),
 			"limit":         intp("results per page, default 3, max 10"),
 			"page":          intp("0-based page number for pagination"),
 		}, "host"),
@@ -89,6 +90,7 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				Host         string `json:"host"`
 				Query        string `json:"query"`
 				BodyContains string `json:"body_contains"`
+				Identity     string `json:"identity"`
 				Limit        int    `json:"limit"`
 				Page         int    `json:"page"`
 			}
@@ -105,11 +107,12 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				a.Limit = 10
 			}
 			results, _, err := t.Page(traffic.PageQuery{
-				Host:    a.Host,
-				Query:   a.Query,
-				Body:    a.BodyContains,
-				RespMin: -1,
-				RespMax: -1,
+				Host:     a.Host,
+				Query:    a.Query,
+				Body:     a.BodyContains,
+				Identity: a.Identity,
+				RespMin:  -1,
+				RespMax:  -1,
 			}, a.Page, a.Limit)
 			if err != nil {
 				return errResult(err.Error()), nil
@@ -120,10 +123,11 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				URL     string `json:"url"`
 				Status  int    `json:"status"`
 				RespLen int    `json:"resp_len"`
+				traffic.Attribution
 			}
 			out := make([]row, len(results))
 			for i, m := range results {
-				out[i] = row{ID: m.ID, Method: m.Method, URL: m.URL, Status: m.Status, RespLen: m.RespLen}
+				out[i] = row{ID: m.ID, Method: m.Method, URL: m.URL, Status: m.Status, RespLen: m.RespLen, Attribution: m.Attribution}
 			}
 			return jsonResult(map[string]any{"count": len(out), "results": out})
 		},
@@ -169,6 +173,9 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			resp = clip(resp, maxGet)
 
 			var sb strings.Builder
+			if attr, err := t.ExchangeAttribution(a.ID); err == nil {
+				sb.WriteString(attributionLine(attr))
+			}
 			if rewritten {
 				fmt.Fprintf(&sb, "REWRITTEN by rule ids %v\n\n", ruleIDs)
 			}
@@ -627,4 +634,29 @@ func clip(s string, max int) string {
 		return s
 	}
 	return string(r[:max]) + fmt.Sprintf("\n... [truncated, %d bytes total] ...", len(s))
+}
+
+// attributionLine says who the proxy saw send an exchange, empty for one
+// recorded without attribution. A tag label is claimed: the client process
+// supplied it.
+func attributionLine(a traffic.Attribution) string {
+	if a.TagValid == nil && a.ClientAddr == "" {
+		return ""
+	}
+	var who string
+	switch {
+	case a.TagValid == nil:
+		who = "untagged"
+	case *a.TagValid:
+		who = "tag " + a.Identity + " (claimed)"
+	default:
+		who = "invalid tag"
+		if a.Identity != "" {
+			who += " " + a.Identity
+		}
+	}
+	if a.ClientAddr != "" {
+		who += ", client " + a.ClientAddr
+	}
+	return "ATTRIBUTION: " + who + "\n\n"
 }

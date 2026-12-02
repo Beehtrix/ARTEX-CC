@@ -154,6 +154,7 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 		return
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)
+	rq.attr = s.t.attributionOf(f)
 	id, err := s.t.recordStreamStart(rq, rs, kind, lines)
 	s.applyStreamResponse(f, res)
 	if err != nil {
@@ -340,8 +341,9 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		return "", &recordError{"clearing rewrite trace", err}
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0)
+	who, tagValid, client := attributionArgs(rq.attr)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, who, tagValid, client)
 	if err != nil {
 		return "", &recordError{"writing index", err}
 	}

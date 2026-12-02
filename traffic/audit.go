@@ -60,6 +60,7 @@ type exchangeEvent struct {
 	status   int
 	respSize int
 	start    time.Time
+	attr     Attribution
 }
 
 // emitHTTP reports a recorded exchange. url.full is the logged form of the
@@ -101,6 +102,7 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 	if !x.start.IsZero() {
 		attrs["artex.duration_ns"] = time.Since(x.start).Nanoseconds()
 	}
+	attributionAttrs(attrs, x.attr)
 	t.emitAudit(audit.Event{Severity: audit.SeverityInfo, Name: audit.EventHTTP, Body: body, Attrs: attrs})
 }
 
@@ -111,7 +113,7 @@ func (t *Traffic) emitStreamStart(id string, rq requestView, rs responseView, ki
 	if t.auditor.Load() == nil {
 		return
 	}
-	x := exchangeEvent{id: id, method: rq.method, header: rq.header, reqSize: len(rq.body), status: http.StatusSwitchingProtocols, respSize: -1, start: start}
+	x := exchangeEvent{id: id, method: rq.method, header: rq.header, reqSize: len(rq.body), status: http.StatusSwitchingProtocols, respSize: -1, start: start, attr: rq.attr}
 	if kind == "sse" {
 		x.status = rs.status
 	}
@@ -131,6 +133,7 @@ type tunnel struct {
 	host      string
 	port      int
 	start     time.Time
+	attr      Attribution
 	anthropic bool
 }
 
@@ -140,7 +143,7 @@ func (t *Traffic) openTunnel(f *mproxy.Flow) {
 	if t.auditor.Load() == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
 		return
 	}
-	t.tunnels.Store(f.ConnContext.ClientConn, &tunnel{host: f.Request.URL.Hostname(), port: portOf(f.Request.URL), start: f.StartTime, anthropic: t.anthropicOwns(f)})
+	t.tunnels.Store(f.ConnContext.ClientConn, &tunnel{host: f.Request.URL.Hostname(), port: portOf(f.Request.URL), start: f.StartTime, attr: t.attributionOf(f), anthropic: t.anthropicOwns(f)})
 }
 
 func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
@@ -154,6 +157,7 @@ func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
 		"artex.duration_ns":   time.Since(tn.start).Nanoseconds(),
 	}
 	serverAttrs(attrs, tn.host, tn.port)
+	attributionAttrs(attrs, tn.attr)
 	body := "tunneled " + net.JoinHostPort(tn.host, strconv.Itoa(tn.port)) + " unrecorded"
 	sev := audit.SeverityInfo
 	if err != nil {

@@ -15,6 +15,8 @@ export interface TrafficFilters {
   body: string
   respMin: string
   respMax: string
+  identity: string
+  tag: string
   sort: string
   order: 'asc' | 'desc' | ''
   page: number
@@ -30,6 +32,8 @@ export function useTraffic(filters: TrafficFilters) {
   if (filters.body) params.set('body', filters.body)
   if (filters.respMin) params.set('resp_min', filters.respMin)
   if (filters.respMax) params.set('resp_max', filters.respMax)
+  if (filters.identity) params.set('identity', filters.identity)
+  if (filters.tag) params.set('tag', filters.tag)
   if (filters.sort) params.set('sort', filters.sort)
   if (filters.order) params.set('order', filters.order)
   params.set('page', String(filters.page))

@@ -53,7 +53,7 @@ const bashCompletion = `_artex_cc() {
             ;;
         identity)
             if [[ ${COMP_CWORD} -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "issue rotate show" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "issue rotate show proxy-tag" -- "${cur}") )
                 return 0
             fi
             case "${COMP_WORDS[2]}" in
@@ -65,6 +65,9 @@ const bashCompletion = `_artex_cc() {
                     ;;
                 show)
                     COMPREPLY=( $(compgen -W "--data --format" -- "${cur}") )
+                    ;;
+                proxy-tag)
+                    COMPREPLY=( $(compgen -W "--data --proxy" -- "${cur}") )
                     ;;
             esac
             ;;
@@ -155,7 +158,7 @@ _artex_cc() {
                     ;;
                 identity)
                     _arguments -C \
-                        '1:identity command:((issue\:"Print a signed identity token" rotate\:"Replace identity.key, invalidating every token" show\:"Print the key ID or inspect a token"))' \
+                        '1:identity command:((issue\:"Print a signed identity token" rotate\:"Replace identity.key, invalidating every token" show\:"Print the key ID or inspect a token" proxy-tag\:"Print a proxy URL that tags traffic with a label"))' \
                         '*::arg:->identity_args'
                     case $words[1] in
                         issue)
@@ -175,6 +178,12 @@ _artex_cc() {
                                 '--data[Data directory]:dir:_files -/' \
                                 '--format[Output format]:format:(text json)' \
                                 '1:token (- reads stdin):'
+                            ;;
+                        proxy-tag)
+                            _arguments \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--proxy[host:port clients reach the proxy at]:addr:' \
+                                '1:label:'
                             ;;
                     esac
                     ;;
@@ -242,10 +251,12 @@ complete -c artex-cc -n '__fish_use_subcommand' -a web-info -d 'Show the web UI 
 complete -c artex-cc -n '__fish_seen_subcommand_from web-info' -l data -d 'Data directory' -r -F
 
 complete -c artex-cc -n '__fish_use_subcommand' -a identity -d 'Issue, rotate or inspect client identity tokens'
-complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show' -a issue -d 'Print a signed identity token'
-complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show' -a rotate -d 'Replace identity.key, invalidating every token'
-complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show' -a show -d 'Print the key ID or inspect a token'
-complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue rotate show' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show proxy-tag' -a issue -d 'Print a signed identity token'
+complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show proxy-tag' -a rotate -d 'Replace identity.key, invalidating every token'
+complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show proxy-tag' -a show -d 'Print the key ID or inspect a token'
+complete -c artex-cc -n '__fish_seen_subcommand_from identity; and not __fish_seen_subcommand_from issue rotate show proxy-tag' -a proxy-tag -d 'Print a proxy URL that tags traffic with a label'
+complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue rotate show proxy-tag' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from proxy-tag' -l proxy -d 'host:port clients reach the proxy at' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue' -l name -d 'Identity name' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue' -l ttl -d 'Token lifetime, at most 30d' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from identity; and __fish_seen_subcommand_from issue' -l format -d 'Output format' -r -a 'token header claude-json'
