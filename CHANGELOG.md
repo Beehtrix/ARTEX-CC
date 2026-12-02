@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-01
+
 ### Security
 - **Chat executors can be confined to the recording proxy (#482).** Proxy variables only ask: a payload that opens its own socket, such as the raw-socket C2 callbacks in the [ArtexPot](https://nebusec.ai/research/artexpot/) honeypots, went straight out and the proxy never saw it. The new `ARTEX_EXEC_EGRESS` makes `serve` install an iptables chain on the executor uid range: `proxy` allows only loopback, where the recording proxy and the scope hook listen, the proxy's own address when `--proxy` names one beyond loopback, replies and DNS to the system's resolvers; `scope` also allows the approved in-scope IPs and CIDRs and the addresses in-scope domain names resolve to, refreshed every 30 seconds, so `nmap`, `ssh` and the like still reach targets directly. Everything else, IPv4 and IPv6, raw sockets included, is rejected. It needs the privilege drop, `--proxy`, `iptables` and `CAP_NET_ADMIN`; when any of them is missing, `serve` refuses to start rather than run executors unrestricted, with or without `--web` and whether or not the chat shell is on, since `capture_command_output` runs as an executor uid in every case. `off` is the default. The Docker image now ships `iptables`, and `docker-compose.yml` passes the variable through; the capability comes only from a new opt-in overlay, `docker-compose.egress.yml`, which also sets `scope`, so the default container still runs without `NET_ADMIN`. See [Executor egress](https://artex-cc.com/docs/web-ui/#executor-egress).
 - `ARTEX_EXEC_EGRESS=scope` no longer lets a target repoint an in-scope name at its C2 host (#521). Every 30-second refresh turned whatever an in-scope domain rule resolved to into a direct allow, so a target that runs DNS for its own in-scope name could aim it at its C2 listener and get a direct allow for every executor. Each in-scope name is now pinned to the addresses of its first successful resolution, shared by every rule naming it; a later address outside them and the in-scope IPs and CIDRs is not allowed directly, stays reachable through the recording proxy, and writes one `egress.scope_dns_moved` `artex.alert` per address, up to 32 per name, to the agent audit stream. Removing and re-adding the rule, or restarting `serve`, pins afresh. `ARTEX_EXEC_EGRESS_PIN=off` follows every address as before, still alerting, for targets behind churning CDNs.
@@ -521,7 +523,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.8.1...v0.9.0
