@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-01
+
 ### Security
 - The chat shell's scope gate now reads scripts a shell takes on standard input and program names written as patterns. A script given to `bash`, `sh` or another shell through a here-string, a pipe or a `<` redirection, and a program named through a glob or a brace expression, named no bare host the gate could see. The text `echo`, `printf` and here-strings feed a shell is now read as a nested command line, with `echo -e` and `printf` escapes and `%` directives decoded, and a file fed by `cat` or `<` is read as a script, as `bash file` is. A shell fed from anything the gate cannot read, such as another program's output, a group, a process substitution or a variable, is blocked, with a reason telling the agent to write the script to a workspace file and run that. A program word that is a glob pattern is checked as each known network tool, shell or wrapper it matches, unquoted brace expressions are expanded (up to 1024 words per command line, past which, or around a quoted brace or comma, the command is blocked), and a glob in a script's file name reads the workspace files it matches. The hook also reads a shell tool's `command` input by its exact key and blocks input that repeats it in another case, which Go's case-insensitive decoding could otherwise have read differently from the command that ran, and ShellRisk now scores each command's unquoted words as well as its text, so `r''m -rf` or `"sudo"` is flagged. URLs are also read after quotes and braces are removed, and the host of a `/dev/tcp` or `/dev/udp` path is a target.
 
@@ -526,7 +528,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.9.0...v0.10.0
