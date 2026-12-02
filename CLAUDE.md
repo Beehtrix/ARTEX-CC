@@ -71,6 +71,8 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `--timeout 30` | Graceful shutdown timeout in seconds |
 | `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on when allowed hosts are set; `false` sends the cookie in cleartext over plain HTTP |
 | `ARTEX_AUDIT_HEARTBEAT` | Env var: how often each audit stream gets an `artex.heartbeat` record (at least `1s`, default `60s`) |
+| `ARTEX_AUDIT_RETENTION` | Env var: how long rotated audit files are kept, a Go duration that may start with days such as `7d` or `1d12h`; `0` keeps them forever (default `7d`). Per stream: `ARTEX_AUDIT_RETENTION_TARGET`, `_AGENT`, `_ANTHROPIC`. Pruned at startup and hourly; the active file is never deleted. Local files only |
+| `ARTEX_AUDIT_RETENTION_BYTES` | Env var: size cap per audit stream (bytes, or a `KiB`/`MiB`/`GiB` suffix); the oldest rotated files go first while a stream is over it (default `0`, no cap). Per stream: `ARTEX_AUDIT_RETENTION_BYTES_TARGET`, `_AGENT`, `_ANTHROPIC` |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
 | `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works. Read per process, so set it on every `serve` sharing the database (default `on`) |
 | `ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT` | Env vars: utilization fractions at which the web UI runner sets wrap-up `soft` (five-hour, default `0.85`), `hard` (default `0.95`) and weekly `soft` (default `0.95`) |
@@ -85,8 +87,11 @@ Claude runs autonomously on a 5-minute loop. You can steer it with a hint from t
 | `ARTEX_EXEC_ACCOUNTS` | Env var: add an `/etc/passwd` and `/etc/group` entry for each executor id as it is given out, so tools that look up the current user, such as `ssh`, work (`1`/`true`; the Docker image sets it) |
 | `ARTEX_EXEC_EGRESS` | Env var: block chat agents' `Bash` commands and `capture_command_output` from connecting anywhere but loopback, where the recording proxy listens, and DNS (`proxy`), or also the in-scope IPs, CIDRs and resolved domain names (`scope`), with an iptables chain on the executor uid range (default `off`, `scope` in Docker). Needs serve as root on Linux, `--proxy`, `iptables`, `CAP_NET_ADMIN` and `CAP_SETPCAP`; when any of them is missing, `serve` refuses to start, with or without `--web`, so where the container cannot install the firewall, set `off` in `.env` (`docker-compose.yml` grants `NET_ADMIN`). Without `ip6tables` and with no IPv6 beyond `lo`, only IPv4 is restricted. Each `serve` has its own `ARTEX-EXEC-<suffix>` chain, removed after its executors stop; a start removes chains whose owner is gone |
 | `ARTEX_EXEC_EGRESS_PIN` | Env var: in `scope` mode, hold each domain rule to the addresses its first resolution returned, so a target that repoints its own in-scope name gets only the proxy for the new address, with an `egress.scope_dns_moved` audit alert either way (`on`, the default, or `off` to follow every new address, for CDN-backed targets). Pins are kept in memory: editing a rule or restarting `serve` pins afresh |
+| `ARTEX_ANTHROPIC_HOSTS` | Env var: extra hosts for the recording proxy's Anthropic stream, comma-separated `host`, `host:port` or `*.domain` (for gateways, Bedrock or Vertex AI). Always included: `claude.ai`, subdomains of `anthropic.com`, `claude.ai` and `claude.com`, and the host of `ANTHROPIC_BASE_URL` |
+| `ARTEX_ANTHROPIC_BODIES` | Env var: keep request and response bodies in the Anthropic store `<data>/traffic-anthropic/` (`1`/`true`; default off, metadata and masked headers only) |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
 | `ARTEX_NOISE_PROFILE` | Env var: pace traffic to targets per host: `off`, `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40), any case. Applies to requests through the recording proxy (rate and jitter only) and to the `enrich_*` HTTP probe (also an in-flight cap and backoff on `429` and `503`); traffic that bypasses the proxy is not paced. An unknown name is logged at startup and treated as `off` (default `off`) |
+| `ARTEX_PROXY_REQUIRE_TAG` | Env var: answer `407` to any CONNECT or plain-HTTP request through the recording proxy without a valid attribution tag, loopback included (`1`/`true`; default off). A tag is a label sent as the proxy user with a MAC under `proxy-tag.key` as the password (`artex-cc identity proxy-tag LABEL` prints the URL); beyond loopback the `ARTEX_PROXY_AUTH` password follows the MAC after a dot. Tags are `claimed` in audit records, never proof of the sender |
 
 ## Credential encryption
 
@@ -105,7 +110,7 @@ A CLI session's tools only use the recording proxy if the proxy variables are se
   "env": {
     "HTTPS_PROXY": "http://127.0.0.1:8788",
     "HTTP_PROXY": "http://127.0.0.1:8788",
-    "NO_PROXY": "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com",
+    "NO_PROXY": "localhost,127.0.0.1,::1",
     "NODE_EXTRA_CA_CERTS": "<data>/runner-proxy-ca.pem",
     "SSL_CERT_FILE": "<data>/runner-proxy-ca-bundle.pem",
     "CURL_CA_BUNDLE": "<data>/runner-proxy-ca-bundle.pem",
@@ -114,7 +119,7 @@ A CLI session's tools only use the recording proxy if the proxy variables are se
 }
 ```
 
-Match the port to `--proxy`; a non-loopback proxy needs the `ARTEX_PROXY_AUTH` credentials in both URLs (`http://user:password@host:8788`). The bundle is the proxy CA plus the system CAs, written by `init` and rewritten by `serve --proxy`. `NO_PROXY` keeps loopback (HTTP MCP) off the proxy, and the Anthropic hosts too: the proxy has no Anthropic stream yet (#365), so Claude Code's own API calls would be recorded as target traffic, API key or OAuth token included, and readable through `traffic_*`. Non-HTTP tools (`nmap`, `ssh`), tools that ignore the proxy variables, and DNS bypass the proxy and are not recorded.
+Match the port to `--proxy`; a non-loopback proxy needs the `ARTEX_PROXY_AUTH` credentials in both URLs (`http://user:password@host:8788`). The bundle is the proxy CA plus the system CAs, written by `init` and rewritten by `serve --proxy`. `NO_PROXY` keeps loopback (HTTP MCP) off the proxy. Claude Code's own API calls go through it as the Anthropic stream (`claude.ai` and subdomains of `anthropic.com`, `claude.ai` and `claude.com`, the host of `ANTHROPIC_BASE_URL` in serve's environment, and `ARTEX_ANTHROPIC_HOSTS`): never written to the traffic index, so `traffic_*` and `traffic_clear` cannot reach them, and stored in `<data>/traffic-anthropic/` with credential headers masked before writing, metadata only unless `ARTEX_ANTHROPIC_BODIES` is set, plus an `artex.model_request` record in `anthropic.jsonl` with the prompt only as a keyed hash. Bedrock, Vertex AI or gateway hosts not named by `ANTHROPIC_BASE_URL` must be listed in `ARTEX_ANTHROPIC_HOSTS`, or they are recorded as target traffic. Non-HTTP tools (`nmap`, `ssh`), tools that ignore the proxy variables, and DNS bypass the proxy and are not recorded.
 
 ## Common issues
 

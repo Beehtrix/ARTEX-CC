@@ -2842,6 +2842,10 @@
       "description": "target host (required): bare host, host:port, or full URL",
       "type": "string"
      },
+     "identity": {
+      "description": "proxy attribution tag label substring, e.g. chat/ (optional; tags are claimed by the client)",
+      "type": "string"
+     },
      "limit": {
       "description": "results per page, default 3, max 10",
       "type": "integer"

@@ -11,6 +11,24 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
+func TestAttributionLine(t *testing.T) {
+	t.Parallel()
+	valid, invalid := true, false
+	for _, tc := range []struct {
+		a    traffic.Attribution
+		want string
+	}{
+		{traffic.Attribution{}, ""},
+		{traffic.Attribution{ClientAddr: "127.0.0.1"}, "ATTRIBUTION: untagged, client 127.0.0.1\n\n"},
+		{traffic.Attribution{Identity: "chat/1", TagValid: &valid, ClientAddr: "127.0.0.1"}, "ATTRIBUTION: tag chat/1 (claimed), client 127.0.0.1\n\n"},
+		{traffic.Attribution{Identity: "chat/1", TagValid: &invalid}, "ATTRIBUTION: invalid tag chat/1\n\n"},
+	} {
+		if got := attributionLine(tc.a); got != tc.want {
+			t.Errorf("attributionLine(%+v) = %q, want %q", tc.a, got, tc.want)
+		}
+	}
+}
+
 func TestTrafficSearchRegistered(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()

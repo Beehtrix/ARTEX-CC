@@ -19,14 +19,16 @@ func (a *API) handleTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := traffic.PageQuery{
-		Host:   r.URL.Query().Get("host"),
-		Method: r.URL.Query().Get("method"),
-		Query:  r.URL.Query().Get("q"),
-		Body:   r.URL.Query().Get("body"),
-		Path:   r.URL.Query().Get("path"),
-		Status: r.URL.Query().Get("status"),
-		Sort:   r.URL.Query().Get("sort"),
-		Order:  r.URL.Query().Get("order"),
+		Host:     r.URL.Query().Get("host"),
+		Method:   r.URL.Query().Get("method"),
+		Query:    r.URL.Query().Get("q"),
+		Body:     r.URL.Query().Get("body"),
+		Path:     r.URL.Query().Get("path"),
+		Status:   r.URL.Query().Get("status"),
+		Identity: r.URL.Query().Get("identity"),
+		Tag:      r.URL.Query().Get("tag"),
+		Sort:     r.URL.Query().Get("sort"),
+		Order:    r.URL.Query().Get("order"),
 	}
 	if v := r.URL.Query().Get("resp_min"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {

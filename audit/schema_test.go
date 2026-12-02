@@ -71,7 +71,7 @@ func TestTruncatedRecordMatchesSchema(t *testing.T) {
 // Every fixture matches the schema, and every event the schema names has a
 // fixture unless it is not emitted yet.
 func TestFixturesCoverSchema(t *testing.T) {
-	notEmitted := map[string]bool{"artex.hook": true, "artex.model_request": true}
+	notEmitted := map[string]bool{"artex.hook": true}
 	raw, err := os.ReadFile(schematest.SchemaPath())
 	if err != nil {
 		t.Fatal(err)

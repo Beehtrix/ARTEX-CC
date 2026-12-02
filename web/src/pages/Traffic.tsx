@@ -42,6 +42,8 @@ export default function Traffic() {
   const [bodySearch, setBodySearch] = useState(false)
   const [respMin, setRespMin] = useState('')
   const [respMax, setRespMax] = useState('')
+  const [identity, setIdentity] = useState(searchParams.get('identity') ?? '')
+  const [tag, setTag] = useState(searchParams.get('tag') ?? '')
   const [sortCol, setSortCol] = useState('')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | ''>('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
@@ -49,6 +51,7 @@ export default function Traffic() {
   const [debouncedStatus, setDebouncedStatus] = useState('')
   const [debouncedRespMin, setDebouncedRespMin] = useState('')
   const [debouncedRespMax, setDebouncedRespMax] = useState('')
+  const [debouncedIdentity, setDebouncedIdentity] = useState('')
   const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(
     searchParams.get('selected'),
@@ -60,6 +63,7 @@ export default function Traffic() {
   const statusTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const respMinTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const respMaxTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const identityTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   useEffect(() => {
     clearTimeout(queryTimer.current)
@@ -92,20 +96,28 @@ export default function Traffic() {
   }, [respMax])
 
   useEffect(() => {
+    clearTimeout(identityTimer.current)
+    identityTimer.current = setTimeout(() => setDebouncedIdentity(identity), 300)
+    return () => clearTimeout(identityTimer.current)
+  }, [identity])
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       const params = new URLSearchParams()
       if (host) params.set('host', host)
       if (method) params.set('method', method)
       if (statusInput) params.set('status', statusInput)
+      if (identity) params.set('identity', identity)
+      if (tag) params.set('tag', tag)
       if (selectedId) params.set('selected', selectedId)
       setSearchParams(params, { replace: true })
     }, 300)
     return () => clearTimeout(timer)
-  }, [host, method, statusInput, selectedId, setSearchParams])
+  }, [host, method, statusInput, identity, tag, selectedId, setSearchParams])
 
   useEffect(() => {
     setPage(0)
-  }, [debouncedHost, method, debouncedStatus, debouncedQuery, debouncedRespMin, debouncedRespMax, bodySearch])
+  }, [debouncedHost, method, debouncedStatus, debouncedQuery, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, bodySearch])
 
   const filters: TrafficFilters = useMemo(
     () => ({
@@ -116,12 +128,14 @@ export default function Traffic() {
       body: bodySearch ? debouncedQuery : '',
       respMin: debouncedRespMin,
       respMax: debouncedRespMax,
+      identity: debouncedIdentity,
+      tag,
       sort: sortCol,
       order: sortOrder,
       page,
       size: PAGE_SIZE,
     }),
-    [debouncedHost, method, debouncedStatus, debouncedQuery, bodySearch, debouncedRespMin, debouncedRespMax, sortCol, sortOrder, page],
+    [debouncedHost, method, debouncedStatus, debouncedQuery, bodySearch, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
   )
 
   const { data, isLoading, error, refetch } = useTraffic(filters)
@@ -184,12 +198,14 @@ export default function Traffic() {
     setBodySearch(false)
     setRespMin('')
     setRespMax('')
+    setIdentity('')
+    setTag('')
     setSortCol('')
     setSortOrder('')
     setSearchParams({}, { replace: true })
   }, [setSearchParams])
 
-  const hasFilters = host || method || statusInput || query || respMin || respMax
+  const hasFilters = host || method || statusInput || query || respMin || respMax || identity || tag
 
   // Resizable detail panel
   const dragRef = useRef<{ startY: number; startH: number } | null>(null)
@@ -267,6 +283,19 @@ export default function Traffic() {
           className="w-20"
           type="number"
         />
+        <Input
+          placeholder="Tag label..."
+          value={identity}
+          onChange={e => setIdentity(e.target.value)}
+          className="w-32"
+          title="Proxy attribution tag label (claimed by the client)"
+        />
+        <Select value={tag} onChange={e => setTag(e.target.value)} className="w-28" aria-label="Tag">
+          <option value="">Tag</option>
+          <option value="valid">Valid</option>
+          <option value="invalid">Invalid</option>
+          <option value="untagged">Untagged</option>
+        </Select>
         <div className="flex items-center gap-1 w-full sm:w-auto">
           <Input
             placeholder={bodySearch ? 'Search request/response bodies...' : 'Search...'}
@@ -334,6 +363,7 @@ export default function Traffic() {
                 <TableHead>URL</TableHead>
                 <SortableHead col="status" label="Status" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-14" />
                 <TableHead>Type</TableHead>
+                <TableHead>Tag</TableHead>
                 <SortableHead col="size" label="Size" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-16 text-right" />
               </TableRow>
             </TableHeader>
@@ -365,6 +395,9 @@ export default function Traffic() {
                   </TableCell>
                   <TableCell className="max-w-[120px] truncate text-xs text-muted-foreground">
                     {shortContentType(row.content_type)}
+                  </TableCell>
+                  <TableCell className="max-w-[140px] truncate font-mono text-xs text-muted-foreground">
+                    <TagLabel row={row} />
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
                     {formatBytes(row.resp_len)}
@@ -452,6 +485,14 @@ export default function Traffic() {
       )}
     </div>
   )
+}
+
+function TagLabel({ row }: { row: TrafficExchange }) {
+  if (row.tag_valid === undefined) return null
+  if (!row.tag_valid) {
+    return <span className="text-rose-400" title="The tag's MAC did not verify">invalid</span>
+  }
+  return <span title="Claimed by the client process, not verified">{row.identity}</span>
 }
 
 function MethodBadge({ method }: { method: string }) {

@@ -43,3 +43,10 @@ func TestOpenAuditRejectsBadHeartbeat(t *testing.T) {
 		t.Error("a heartbeat under 1s was accepted")
 	}
 }
+
+func TestOpenAuditRejectsBadRetention(t *testing.T) {
+	t.Setenv("ARTEX_AUDIT_RETENTION_TARGET", "a week")
+	if _, err := openAudit(t.TempDir(), t.TempDir(), 0); err == nil {
+		t.Error("an unparsable retention was accepted")
+	}
+}

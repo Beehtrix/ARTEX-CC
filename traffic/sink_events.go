@@ -26,6 +26,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
 	}
+	if s.t != nil {
+		s.t.attribute(f)
+	}
 	f.Request.Header.Del("Proxy-Authorization")
 	if f.Request.URL == nil {
 		return
@@ -38,6 +41,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
+	}
+	if s.t.anthropicOwns(f) {
+		return
 	}
 	pace(f)
 }
@@ -67,6 +73,7 @@ func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
 	if s.t != nil {
 		s.t.snaps.requestSweep()
 		s.t.closeTunnel(cc, nil)
+		s.t.conns.Delete(cc)
 	}
 }
 

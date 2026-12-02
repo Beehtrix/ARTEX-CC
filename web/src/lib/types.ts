@@ -159,6 +159,9 @@ export interface TrafficExchange {
   content_type: string
   resp_len: number
   rewritten: boolean
+  identity?: string
+  tag_valid?: boolean
+  client_addr?: string
 }
 
 export interface Activity {

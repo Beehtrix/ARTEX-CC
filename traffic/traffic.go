@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -320,9 +319,17 @@ type Traffic struct {
 	onExchange atomic.Pointer[func(host string)]
 	// auditor receives the target stream's events (audit.go); nil sends none.
 	auditor atomic.Pointer[auditRef]
+	// anthropic is the Anthropic API stream (anthropic.go); nil keeps the
+	// default hosts out of the target store and writes nothing of them.
+	anthropic atomic.Pointer[anthropicStream]
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map
+	// conns holds the attribution of each client connection until it closes:
+	// *mproxy.ClientConn -> *connAttr (attribution.go).
+	conns      sync.Map
+	tagKey     atomic.Pointer[[]byte]
+	requireTag atomic.Bool
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -514,6 +521,9 @@ func (t *Traffic) initIndex() error {
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
 		return err
 	}
+	if err := ensureExchangeAttributionColumns(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		slog.Warn("full-text index unavailable; body search will be disabled", "err", err)
 		return nil
@@ -553,25 +563,8 @@ func (t *Traffic) TamperHooks() *HookSet {
 }
 
 func ensureExchangeRewritesHookColumns(ctx context.Context, conn *sql.Conn) error {
-	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(exchange_rewrites)`)
+	existing, err := tableColumns(ctx, conn, "exchange_rewrites")
 	if err != nil {
-		return err
-	}
-	existing := map[string]bool{}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt any
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		existing[name] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, col := range []struct{ name, ddl string }{
@@ -626,27 +619,44 @@ func (t *Traffic) SetProxyAuth(user, password string) {
 }
 
 // authorizeClient admits loopback clients, and others that send the
-// configured Proxy-Authorization, which is then removed so it is neither
-// forwarded to the target nor recorded. go-mitmproxy answers a refusal with 407.
+// configured Proxy-Authorization, alone or as the secret after a tag's MAC
+// (attribution.go). With tags required, every client also needs a valid tag.
+// go-mitmproxy answers a refusal with 407. The header is left for
+// sink.Requestheaders, which reads the tag and removes it before anything is
+// forwarded or recorded.
 func (t *Traffic) authorizeClient(_ http.ResponseWriter, req *http.Request) (bool, error) {
-	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-			req.Header.Del("Proxy-Authorization")
-			return true, nil
+	tag := t.readTag(req.Header)
+	if !loopbackRemote(req.RemoteAddr) {
+		want := t.proxyAuth.Load()
+		if want == nil {
+			return false, errors.New("proxy credentials are not configured for non-loopback clients")
+		}
+		pass, _ := want.Password()
+		user, got, _ := proxyBasic(req.Header)
+		if !t.isProxyCredential(user, got) && (!tag.sent || pass == "" || subtle.ConstantTimeCompare([]byte(tag.secret), []byte(pass)) != 1) {
+			return false, errors.New("missing or wrong proxy credentials")
 		}
 	}
+	if t.requireTag.Load() && !tag.valid {
+		return false, errors.New("missing or invalid proxy attribution tag")
+	}
+	return true, nil
+}
+
+func loopbackRemote(remote string) bool {
+	host, _, err := net.SplitHostPort(remote)
+	ip := net.ParseIP(host)
+	return err == nil && ip != nil && ip.IsLoopback()
+}
+
+// isProxyCredential reports whether user and pass are the ARTEX_PROXY_AUTH pair.
+func (t *Traffic) isProxyCredential(user, pass string) bool {
 	want := t.proxyAuth.Load()
 	if want == nil {
-		return false, errors.New("proxy credentials are not configured for non-loopback clients")
+		return false
 	}
-	pass, _ := want.Password()
-	got, ok := strings.CutPrefix(req.Header.Get("Proxy-Authorization"), "Basic ")
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(got))
-	if !ok || err != nil || subtle.ConstantTimeCompare(decoded, []byte(want.Username()+":"+pass)) != 1 {
-		return false, errors.New("missing or wrong proxy credentials")
-	}
-	req.Header.Del("Proxy-Authorization")
-	return true, nil
+	wantPass, _ := want.Password()
+	return subtle.ConstantTimeCompare([]byte(user+":"+pass), []byte(want.Username()+":"+wantPass)) == 1
 }
 
 // SetUpstreamProxy points every captured request at a global egress proxy
@@ -822,6 +832,7 @@ func proxyCausedErr(err error) bool {
 func (t *Traffic) record(f *mproxy.Flow) {
 	rq := flowRequestView(f.Request)
 	rq.start = f.StartTime
+	rq.attr = t.attributionOf(f)
 	t.recordViews(rq, flowResponseView(f.Response), nil)
 }
 
@@ -840,6 +851,7 @@ type requestView struct {
 	unavailable bool
 	// start is when the proxy received the request, zero when unknown.
 	start time.Time
+	attr  Attribution
 }
 
 // responseView is the response an exchange records: what the target answered.
@@ -883,7 +895,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 		reqSize = -1
 	}
 	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
-		status: rs.status, respSize: len(rs.body), start: rq.start})
+		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr})
 }
 
 // writeViews returns the id of the exchange written, "" when it failed.
@@ -947,10 +959,11 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	who, tagValid, client := attributionArgs(rq.attr)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-		len(rq.body), len(rs.body))
+		len(rq.body), len(rs.body), who, tagValid, client)
 	if err != nil {
 		fail("writing index", err)
 		return "", nil
@@ -1374,6 +1387,7 @@ type ExchangeMeta struct {
 	RespLen     int    `json:"resp_len"`
 	Path        string `json:"path"`
 	Rewritten   bool   `json:"rewritten"`
+	Attribution
 }
 
 const rewrittenExistsSQL = `EXISTS(SELECT 1 FROM exchange_rewrites r WHERE r.exchange_id=exchanges.id AND r.outcome='applied')`
@@ -1383,7 +1397,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	if size <= 0 || size > 500 {
 		size = 100
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges`
+	q := `SELECT ` + metaColumns + ` FROM exchanges`
 	args := []any{}
 	if host != "" {
 		q += ` WHERE host=?`
@@ -1398,8 +1412,8 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	defer rows.Close()
 	var out []ExchangeMeta
 	for rows.Next() {
-		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
+		m, err := scanMeta(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -1456,6 +1470,8 @@ type PageQuery struct {
 	Path      string // url_template substring — the vulnerability's path
 	Status    string // exact code ("404") or class bucket ("4xx")
 	Rewritten string // all (default) | rewritten (or true) | original (or false)
+	Identity  string // attribution tag label substring
+	Tag       string // valid | invalid | untagged; anything else is no filter
 	RespMin   int64  // minimum resp_len, or -1 when unset
 	RespMax   int64  // maximum resp_len, or -1 when unset
 	Sort      string // ts | status | resp_len (default ts)
@@ -1534,6 +1550,12 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	if cond, ok := rewriteFilterSQL(f.Rewritten); ok {
 		add(cond)
 	}
+	if id := strings.TrimSpace(f.Identity); id != "" {
+		add("identity LIKE ?", "%"+id+"%")
+	}
+	if cond, ok := tagFilterSQL(f.Tag); ok {
+		add(cond)
+	}
 	if f.RespMin >= 0 {
 		add("resp_len>=?", f.RespMin)
 	}
@@ -1591,7 +1613,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges` +
+	sel := `SELECT ` + metaColumns + ` FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1600,8 +1622,8 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	defer rs.Close()
 	for rs.Next() {
-		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
+		m, err := scanMeta(rs)
+		if err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)

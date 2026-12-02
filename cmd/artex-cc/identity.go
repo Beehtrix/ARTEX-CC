@@ -26,9 +26,10 @@ func cmdIdentity(args []string) {
 func identityUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: artex-cc identity <command> [flags]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "  issue   Print a signed identity token for an HTTP MCP client")
-	fmt.Fprintln(w, "  rotate  Replace identity.key, invalidating every issued token")
-	fmt.Fprintln(w, "  show    Print the key ID, or decode and verify a token")
+	fmt.Fprintln(w, "  issue      Print a signed identity token for an HTTP MCP client")
+	fmt.Fprintln(w, "  rotate     Replace identity.key, invalidating every issued token")
+	fmt.Fprintln(w, "  show       Print the key ID, or decode and verify a token")
+	fmt.Fprintln(w, "  proxy-tag  Print a recording proxy URL that tags traffic with a label")
 }
 
 func runIdentity(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -41,6 +42,8 @@ func runIdentity(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return identityIssue(args[1:], stdout, stderr)
 	case "rotate":
 		return identityRotate(args[1:], stdout, stderr)
+	case "proxy-tag":
+		return identityProxyTag(args[1:], os.Getenv, stdout, stderr)
 	case "show":
 		return identityShow(args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":

@@ -72,8 +72,18 @@ func TestHTTPEventsMatchSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
+	schematest.ReadLines(t, path, 2)
 
-	lines := schematest.ReadLines(t, path, 2)
+	tr.SetTagKey(testTagKey)
+	req, _ = http.NewRequest(http.MethodGet, target.URL+"/tagged", nil)
+	req.Header.Set("User-Agent", "audit-fixture/1")
+	res, err = taggedClient(t, tr, "chat/fixture").Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	lines := schematest.ReadLines(t, path, 3)
 	schematest.Check(t, audit.EventHTTP, lines, portReplacements(u.Host, "8080")...)
 }
 
