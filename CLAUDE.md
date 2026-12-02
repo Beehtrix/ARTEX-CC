@@ -96,6 +96,26 @@ Set `ARTEX_CREDENTIAL_KEY` (hex-encoded 32-byte AES-256-GCM key) to encrypt stor
 
 The `init` command generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.pem` and prints OS-specific trust instructions. Without trusting the CA, HTTPS interception through the recording proxy will fail with TLS errors.
 
+## Claude Code CLI through the proxy
+
+A CLI session's tools only use the recording proxy if the proxy variables are set. `init` prints an `env` block for `~/.claude/settings.json` (Claude Code applies it to itself and its tool commands, background agents included):
+
+```json
+{
+  "env": {
+    "HTTPS_PROXY": "http://127.0.0.1:8788",
+    "HTTP_PROXY": "http://127.0.0.1:8788",
+    "NO_PROXY": "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com",
+    "NODE_EXTRA_CA_CERTS": "<data>/runner-proxy-ca.pem",
+    "SSL_CERT_FILE": "<data>/runner-proxy-ca-bundle.pem",
+    "CURL_CA_BUNDLE": "<data>/runner-proxy-ca-bundle.pem",
+    "REQUESTS_CA_BUNDLE": "<data>/runner-proxy-ca-bundle.pem"
+  }
+}
+```
+
+Match the port to `--proxy`; a non-loopback proxy needs the `ARTEX_PROXY_AUTH` credentials in both URLs (`http://user:password@host:8788`). The bundle is the proxy CA plus the system CAs, written by `init` and rewritten by `serve --proxy`. `NO_PROXY` keeps loopback (HTTP MCP) off the proxy, and the Anthropic hosts too: the proxy has no Anthropic stream yet (#365), so Claude Code's own API calls would be recorded as target traffic, API key or OAuth token included, and readable through `traffic_*`. Non-HTTP tools (`nmap`, `ssh`), tools that ignore the proxy variables, and DNS bypass the proxy and are not recorded.
+
 ## Common issues
 
 **PostgreSQL not running:** `artex-cc serve` exits with "failed to open store". Start PostgreSQL or run `docker compose up -d postgres`.

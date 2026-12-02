@@ -784,6 +784,64 @@ func TestPrintMCPSnippets_RedactsPassword(t *testing.T) {
 	}
 }
 
+func TestClaudeSettingsEnv(t *testing.T) {
+	dir := t.TempDir()
+	certPath, err := generateCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := claudeSettingsEnv(dir, "http://127.0.0.1:8788", certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, kv := range env {
+		got[kv[0]] = kv[1]
+	}
+	if got["HTTPS_PROXY"] != "http://127.0.0.1:8788" || got["HTTP_PROXY"] != "http://127.0.0.1:8788" {
+		t.Errorf("proxy vars = %q, %q", got["HTTPS_PROXY"], got["HTTP_PROXY"])
+	}
+	for _, host := range []string{"127.0.0.1", "localhost", "api.anthropic.com"} {
+		if !strings.Contains(got["NO_PROXY"], host) {
+			t.Errorf("NO_PROXY %q lacks %s", got["NO_PROXY"], host)
+		}
+	}
+	ca, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"} {
+		p := got[name]
+		if !filepath.IsAbs(p) {
+			t.Errorf("%s = %q, want an absolute path", name, p)
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !bytes.HasPrefix(b, ca) {
+			t.Errorf("%s does not start with the proxy CA", name)
+		}
+	}
+
+	var buf bytes.Buffer
+	printClaudeEnv(&buf, env)
+	out := buf.String()
+	start := strings.Index(out, "{")
+	end := strings.LastIndex(out, "}")
+	var block struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(out[start:end+1]), &block); err != nil {
+		t.Fatalf("printed block is not JSON: %v\n%s", err, out)
+	}
+	if block.Env["NO_PROXY"] != got["NO_PROXY"] || block.Env["NODE_EXTRA_CA_CERTS"] != got["NODE_EXTRA_CA_CERTS"] {
+		t.Errorf("printed env = %v, want %v", block.Env, got)
+	}
+}
+
 func TestPrintMCPSnippets_NoPasswordUnchanged(t *testing.T) {
 	var buf bytes.Buffer
 	printMCPSnippets(&buf, "postgres://localhost/ccartex", ".")

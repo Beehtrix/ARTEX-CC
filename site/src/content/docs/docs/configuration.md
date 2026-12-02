@@ -252,6 +252,45 @@ For a single tool, passing the CA explicitly is often simpler than trusting it s
 curl --proxy http://localhost:8788 --cacert traffic/_ca/mitmproxy-ca-cert.pem https://app.example.com/
 ```
 
+## Claude Code CLI through the proxy
+
+A CLI Claude Code session only sends its tools' traffic through the recording proxy if the proxy variables are set. Setting them in the `env` block of `~/.claude/settings.json` covers every session, however `claude` was launched, and background agents too: Claude Code [reads that block itself](https://code.claude.com/docs/en/env-vars) and writes it into its own environment, which its tool commands inherit. `artex-cc init` prints the block with your data directory's paths filled in:
+
+```json
+{
+  "env": {
+    "HTTPS_PROXY": "http://127.0.0.1:8788",
+    "HTTP_PROXY": "http://127.0.0.1:8788",
+    "NO_PROXY": "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com",
+    "NODE_EXTRA_CA_CERTS": "/path/to/data/runner-proxy-ca.pem",
+    "SSL_CERT_FILE": "/path/to/data/runner-proxy-ca-bundle.pem",
+    "CURL_CA_BUNDLE": "/path/to/data/runner-proxy-ca-bundle.pem",
+    "REQUESTS_CA_BUNDLE": "/path/to/data/runner-proxy-ca-bundle.pem"
+  }
+}
+```
+
+- `HTTPS_PROXY` and `HTTP_PROXY` point at the `--proxy` address of `serve`. Change the port if yours differs. For a proxy beyond loopback, put the `ARTEX_PROXY_AUTH` credentials in both URLs, as `http://user:password@proxy-host:8788`; the settings file then holds that password in plaintext.
+- `NO_PROXY` exempts loopback, so an HTTP MCP connection to `serve` (`http://localhost:9400/mcp`) is not sent through the proxy, and Claude Code's own Anthropic hosts (see below).
+- `NODE_EXTRA_CA_CERTS` names a copy of the proxy CA, for Claude Code and Node tools. `SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` name a bundle of the proxy CA and the system's CAs, for OpenSSL-based tools, `curl` and Python `requests`. A bundle rather than the CA alone keeps HTTPS working to hosts the proxy does not intercept. `init` writes both files to the data directory, and `serve --proxy` rewrites them on every start. `artex-cc init --format json` returns the same block as `claude_settings_env`.
+
+Restart Claude Code after editing the file. To record traffic only for a pentest, put the block in that project's `.claude/settings.json` instead.
+
+### What bypasses the proxy
+
+The variables only ask a tool to use the proxy. These connect directly and are not recorded:
+
+- Non-HTTP tools and protocols: `nmap`, `ssh`, raw sockets, database clients, SMB and the like.
+- Tools that ignore the proxy variables, and commands that clear them.
+- DNS: names are resolved by the tool or the system resolver, not through the proxy.
+- Hosts in `NO_PROXY`.
+
+Claude Code itself does not support SOCKS proxies. Confining chat agents' commands so they cannot go around the proxy is what [executor egress](/docs/web-ui/#executor-egress) does for the web UI; a CLI session has no equivalent.
+
+### Claude Code's own API traffic
+
+Claude Code honors the same proxy variables for its own requests. Without the Anthropic hosts in `NO_PROXY`, the proxy intercepts the session's API calls and records them like any target exchange: prompts, completions and the API key or OAuth token in the request headers, stored in plaintext in the traffic index, where agents can read them with the `traffic_*` tools and `traffic_clear` can delete them. The proxy has no special handling for these hosts today. A separate Anthropic stream that keeps this traffic out of the target index and masks the credential is planned ([#365](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/365)). Until it lands, keep `api.anthropic.com`, `mcp-proxy.anthropic.com`, `claude.ai` and `platform.claude.com` in `NO_PROXY`. If you use a gateway or `ANTHROPIC_BASE_URL`, add its host as well. The web UI runner already keeps `claude` off the proxy and gives the variables only to its shell commands.
+
 ## Shell completion
 
 ```sh

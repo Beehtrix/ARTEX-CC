@@ -66,7 +66,7 @@ You need PostgreSQL running locally (or anywhere reachable).
    artex-cc init --pg "postgres://localhost/ccartex" --goal "Pentest example.com"
    ```
 
-   `init` creates the schema, sets up the engagement, generates a CA certificate for HTTPS interception, and prints trust instructions for your OS. See [Proxy CA trust](/docs/configuration/#proxy-ca-trust). It also prints an MCP config snippet; a password in the DSN is shown there as `***`, so fill it in or pass the DSN through `ARTEX_PG` in the server's `env` instead.
+   `init` creates the schema, sets up the engagement, generates a CA certificate for HTTPS interception, and prints trust instructions for your OS. See [Proxy CA trust](/docs/configuration/#proxy-ca-trust). It also prints an MCP config snippet; a password in the DSN is shown there as `***`, so fill it in or pass the DSN through `ARTEX_PG` in the server's `env` instead. Last, it prints an `env` block for `~/.claude/settings.json` that sends Claude Code's tools through the recording proxy; see [Claude Code CLI through the proxy](/docs/configuration/#claude-code-cli-through-the-proxy).
 
 2. Add the MCP server to Claude Code, in `~/.claude.json` or a project `.mcp.json`:
 
