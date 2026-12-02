@@ -92,3 +92,60 @@ func TestScopeRoutesApprovePendingEntry(t *testing.T) {
 		t.Error("deleted entry is still enforced")
 	}
 }
+
+func TestScopeRoutesMarkBroadEntryIgnored(t *testing.T) {
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx := context.Background()
+	s, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	taskID, expID, err := s.CreateEngagement(ctx, "api-scope-broad goal", "api-scope-broad description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ExecContext(ctx, `INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '0.0.0.0/0', 'manual')`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "api-scope-broad.example", "", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	h := New(s, nil, taskID, expID).Handler()
+	list := func() map[string]tools.ScopeEntry {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scope", nil))
+		var got struct {
+			Entries []tools.ScopeEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]tools.ScopeEntry{}
+		for _, e := range got.Entries {
+			out[e.Value] = e
+		}
+		return out
+	}
+
+	entries := list()
+	broad, ok := entries["0.0.0.0/0"]
+	if !ok || !strings.Contains(broad.Ignored, "too broad") {
+		t.Fatalf("broad entry = %+v, want ignored as too broad", broad)
+	}
+	if e := entries["api-scope-broad.example"]; e.Ignored != "" {
+		t.Errorf("narrow entry ignored: %q", e.Ignored)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/scope/task/"+strconv.FormatInt(broad.ID, 10), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := list()["0.0.0.0/0"]; ok {
+		t.Error("ignored entry still listed after removal")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -65,6 +66,36 @@ func TestListScopeRulesRefusesBroadRules(t *testing.T) {
 	}
 	if !strings.Contains(got[0].Reason, "too broad") || !strings.Contains(got[1].Reason, "public suffix") {
 		t.Errorf("refused rules should carry the reason, got %q and %q", got[0].Reason, got[1].Reason)
+	}
+}
+
+func TestListScopeEntriesMarksBroadRulesIgnored(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+
+	cols := []string{"id", "tbl", "kind", "value", "company", "source", "reason", "pending", "auto_approved", "created_at"}
+	now := time.Now()
+	mock.ExpectQuery(`FROM task_scope ts(.|\n)*UNION ALL(.|\n)*FROM company_scope cs`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow(int64(1), "task", "cidr", "0.0.0.0/0", "", "import", "", false, false, now).
+			AddRow(int64(2), "task", "root_domain", "example.com", "", "manual", "", false, false, now).
+			AddRow(int64(3), "task", "company", "Acme", "Acme", "manual", "", false, false, now).
+			AddRow(int64(4), "company", "domain", "*.com", "Acme", "agent", "", false, false, now).
+			AddRow(int64(5), "company", "cidr", "10.0.0.0/8", "Acme", "agent", "", false, false, now))
+
+	got, err := s.ListScopeEntries(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("ListScopeEntries: %v", err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("got %d entries, want 5", len(got))
+	}
+	for i, want := range []string{"too broad", "", "", "public suffix", ""} {
+		e := got[i]
+		if want == "" && e.Ignored != "" || want != "" && !strings.Contains(e.Ignored, want) {
+			t.Errorf("entry %s %s: ignored = %q, want %q", e.Kind, e.Value, e.Ignored, want)
+		}
 	}
 }
 

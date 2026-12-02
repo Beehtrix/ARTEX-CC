@@ -228,8 +228,11 @@ type ScopeEntry struct {
 	Pending bool   `json:"pending"`
 	// AutoApproved marks an agent entry the auto-approve opt-in enforced
 	// without the operator's approval.
-	AutoApproved bool      `json:"auto_approved,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	AutoApproved bool `json:"auto_approved,omitempty"`
+	// Ignored is why scope checks skip this entry as too broad, for example
+	// one stored before the breadth checks existed or brought in by an import.
+	Ignored   string    `json:"ignored,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // FindingInput holds the parameters for creating a finding.

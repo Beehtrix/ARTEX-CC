@@ -329,7 +329,7 @@ export function HintsTab() {
   )
 }
 
-function ScopeTab() {
+export function ScopeTab() {
   const qc = useQueryClient()
   const scope = useQuery({ queryKey: ['scope'], queryFn: getScope, refetchInterval: 10_000 })
   const [kind, setKind] = useState<string>('root_domain')
@@ -359,6 +359,7 @@ function ScopeTab() {
   const entries = scope.data ?? []
   const pending = entries.filter((e) => e.pending)
   const enforced = entries.filter((e) => !e.pending)
+  const ignored = enforced.filter((e) => e.ignored).length
   const busy = approve.isPending || remove.isPending
 
   const row = (e: ScopeEntry) => (
@@ -375,7 +376,13 @@ function ScopeTab() {
             auto-approved
           </Badge>
         )}
+        {e.ignored && (
+          <Badge variant="critical" className="ml-2" title="Scope checks skip this entry because it is too broad">
+            ignored
+          </Badge>
+        )}
         {e.reason && <p className="text-xs text-muted-foreground">{e.reason}</p>}
+        {e.ignored && <p className="text-xs text-rose-500">Ignored by scope checks: {e.ignored}</p>}
       </div>
       <div className="flex shrink-0 gap-2">
         {e.pending && (
@@ -434,7 +441,15 @@ function ScopeTab() {
           {enforced.length === 0 ? (
             <p className="text-sm text-muted-foreground">No scope entries. Every target is allowed until the first host entry is added.</p>
           ) : (
-            <ul className="divide-y divide-border">{enforced.map(row)}</ul>
+            <>
+              {ignored > 0 && (
+                <p className="text-sm text-rose-500">
+                  {ignored === 1 ? '1 entry is' : `${ignored} entries are`} too broad to enforce and ignored by scope checks. Remove{' '}
+                  {ignored === 1 ? 'it' : 'them'} or replace {ignored === 1 ? 'it' : 'them'} with narrower entries.
+                </p>
+              )}
+              <ul className="divide-y divide-border">{enforced.map(row)}</ul>
+            </>
           )}
         </CardContent>
       </Card>

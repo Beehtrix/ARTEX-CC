@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The web UI Scope tab marks stored scope entries that are too broad to enforce, such as `0.0.0.0/0` or `*.com`, as ignored, with the reason scope checks skip them and a count above the list, so they can be found and removed without reading the server log (#457). `GET /api/scope` returns the reason in a new `ignored` field.
 - Web UI chat events now record which subagent produced them (#367). The runner keeps Claude Code's stream-json `parent_tool_use_id` on each text, thinking, tool call and tool result as `parent_tool_use_id`, and the chat page nests a subagent's steps under the `Agent` call that started it, labeled with the subagent type and description, open while it runs and collapsed once it returns. A subagent running on another model no longer marks the conversation's model as mismatched.
 
 ### Fixed

@@ -337,7 +337,8 @@ const taskCompaniesSQL = `
 	UNION SELECT company_id FROM tasks WHERE id = $1 AND company_id IS NOT NULL`
 
 // ListScopeEntries returns the task's scope entries and the scope lines of
-// the companies it names, pending ones included.
+// the companies it names, pending ones included. Entries too broad to enforce
+// carry the reason in Ignored.
 func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.ScopeEntry, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT ts.id, 'task' AS tbl, ts.kind,
@@ -361,6 +362,9 @@ func (s *Store) ListScopeEntries(ctx context.Context, taskID int64) ([]tools.Sco
 		var e tools.ScopeEntry
 		if err := rows.Scan(&e.ID, &e.Table, &e.Kind, &e.Value, &e.Company, &e.Source, &e.Reason, &e.Pending, &e.AutoApproved, &e.CreatedAt); err != nil {
 			return nil, err
+		}
+		if err := scopeRuleBreadth(e.Kind, e.Value); err != nil {
+			e.Ignored = err.Error()
 		}
 		out = append(out, e)
 	}
