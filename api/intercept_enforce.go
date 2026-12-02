@@ -118,9 +118,17 @@ var shellRiskSignals = []riskSignal{
 }
 
 // ShellRisk scores shell commands against shellRiskSignals, counting each
-// signal once when any one command matches it and is not excluded.
+// signal once when any one command matches it and is not excluded. Each
+// command is matched as written and with its words unquoted, so a quoted
+// word such as $'rm' or "sudo" scores as rm or sudo.
 func ShellRisk(cmds ...string) RiskReport {
 	r := RiskReport{Score: shellRiskBase}
+	cmds = slices.Clone(cmds)
+	for _, cmd := range cmds {
+		if d := unquotedCommand(cmd); d != cmd {
+			cmds = append(cmds, d)
+		}
+	}
 	for _, s := range shellRiskSignals {
 		if slices.ContainsFunc(cmds, func(cmd string) bool {
 			return s.re.MatchString(cmd) && (s.exclude == nil || !s.exclude.MatchString(cmd))
@@ -141,6 +149,24 @@ func ShellRisk(cmds ...string) RiskReport {
 	return r
 }
 
+// unquotedCommand is cmd as its words read once the shell removes quotes
+// and expands braces, its commands joined with | where a pipe feeds one and
+// with ; elsewhere.
+func unquotedCommand(cmd string) string {
+	var b strings.Builder
+	for i, seg := range shellPipeline(cmd) {
+		switch {
+		case i == 0:
+		case seg.feed == i-1:
+			b.WriteString(" | ")
+		default:
+			b.WriteString("; ")
+		}
+		b.WriteString(strings.Join(seg.words, " "))
+	}
+	return b.String()
+}
+
 // captureTool runs a shell command like Bash, so the hook gates it the same
 // way.
 const captureTool = "mcp__" + builtinMCPName + "__capture_command_output"
@@ -153,15 +179,36 @@ type toolCall struct {
 	Cwd          string          `json:"cwd,omitempty"`
 }
 
+// command is the shell command of a Bash or capture_command_output call:
+// the value of the input's command key, the last one when it repeats, as
+// Claude Code's Bash and the tool's own decoding read it.
 func (c toolCall) command() string {
 	if c.ToolName != "Bash" && c.ToolName != captureTool {
 		return ""
 	}
-	var in struct {
-		Command string `json:"command"`
-	}
+	var in map[string]json.RawMessage
 	_ = json.Unmarshal(c.ToolInput, &in)
-	return in.Command
+	var cmd string
+	_ = json.Unmarshal(in["command"], &cmd)
+	return cmd
+}
+
+// ambiguousCommand reports whether a shell tool's input has a key that is
+// command in another case, such as COMMAND. Claude Code's Bash ignores it,
+// but Go decodes keys case-insensitively, so capture_command_output could
+// run its value instead.
+func (c toolCall) ambiguousCommand() bool {
+	if c.ToolName != "Bash" && c.ToolName != captureTool {
+		return false
+	}
+	var in map[string]json.RawMessage
+	_ = json.Unmarshal(c.ToolInput, &in)
+	for k := range in {
+		if k != "command" && strings.EqualFold(k, "command") {
+			return true
+		}
+	}
+	return false
 }
 
 // ruleMatches reports whether an enabled rule applies to the call. A
@@ -309,6 +356,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny(msg), nil
 		}
 	}
+	if call.ambiguousCommand() {
+		return deny("Blocked: this call's input has more than one key that reads as command, differing only in case. Send the command once, as command."), nil
+	}
 	if ws, ok := a.shellWorkspace(runner, call); ok {
 		msg, rr, err := checkCommand(ctx, a.store, a.taskID, call.command(), ws)
 		if err != nil {
@@ -356,7 +406,10 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads), RiskReport{}, nil
 	}
 	if sc.hostsLimited {
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern), or nests command lines more than %d deep. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting), RiskReport{}, nil
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern or script path), nests command lines more than %d deep, or expands braces into more than %d words or around a quoted brace or comma. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting, maxBraceWords), RiskReport{}, nil
+	}
+	if sc.stdinUnread {
+		return "Blocked by the ARTEX scope gate: this command feeds a shell a script on standard input that the gate cannot read, from a program's output, a group, a substitution or a variable rather than from echo, printf, a here-string or a file. Write the script to a file in the workspace and run it with bash <file>, so the gate can check it.", RiskReport{}, nil
 	}
 	targets := sc.targets()
 	if len(targets) > maxScopeTargets {

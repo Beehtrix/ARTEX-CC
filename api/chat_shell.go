@@ -521,8 +521,10 @@ var (
 // files it names and all the targets it names, found once for both the
 // target and the risk check. reads counts the files the gate tried to read
 // for it, and tooManyReads is set when one more was wanted past
-// maxGateReads; hostsLimited is set when its ssh config or nested command
-// lines go past what the gate follows.
+// maxGateReads; hostsLimited is set when its ssh config, nested command
+// lines or brace expansions go past what the gate follows, and stdinUnread
+// when a shell in it reads a script on standard input that the gate cannot
+// see.
 type shellCommand struct {
 	cmd          string
 	ws           Workspace
@@ -533,6 +535,7 @@ type shellCommand struct {
 	reads        int
 	tooManyReads bool
 	hostsLimited bool
+	stdinUnread  bool
 }
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
@@ -577,6 +580,7 @@ func (c *shellCommand) findTargets() []string {
 	}}
 	for _, l := range c.lines {
 		extractTargets(l, add)
+		extractTargets(unquotedCommand(l), add)
 	}
 	hosts.command(c.cmd)
 	for _, t := range c.cfgTargets {
@@ -584,6 +588,7 @@ func (c *shellCommand) findTargets() []string {
 	}
 	for _, s := range c.scripts {
 		extractTargets(s.text, add)
+		extractTargets(unquotedCommand(s.text), add)
 		hosts.command(s.text)
 	}
 	hosts.canonicalHosts()

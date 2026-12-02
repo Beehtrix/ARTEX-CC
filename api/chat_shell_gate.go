@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -62,25 +64,58 @@ func within(p, root string) bool {
 	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
 }
 
-// shellSegments splits cmd into the words of its simple commands. It
-// understands quotes, $'...' escapes, backslashes and the separators ; & |
-// ( ) and newlines, which is enough to find each command's name and
-// arguments; it expands nothing. A $( or ` command substitution is a
-// segment of its own, and the command it sits in goes on after it.
+// segment is a simple command: its words, with brace lists and sequences
+// expanded; feed, the index of the segment a pipe feeds it the output of,
+// -1 for none or pipeGroup for a group's, such as (a; b) | c; subst, set
+// when one of its words held a command or process substitution, whose text
+// the words leave out; and limited, set when the brace expansions of its
+// command line went past maxBraceWords or maxBraceText, or a word with one
+// held a quoted brace or comma, which the gate does not tell apart.
+type segment struct {
+	words   []string
+	feed    int
+	subst   bool
+	limited bool
+}
+
+const pipeGroup = -2
+
+// shellSegments is the words of the simple commands of shellPipeline(cmd).
 func shellSegments(cmd string) [][]string {
-	var segs [][]string
+	var out [][]string
+	for _, seg := range shellPipeline(cmd) {
+		out = append(out, seg.words)
+	}
+	return out
+}
+
+// shellPipeline splits cmd into its simple commands. It understands quotes,
+// $'...' escapes, backslashes, unquoted brace expansion and the separators
+// ; & | ( ) and newlines, which is enough to find each command's name and
+// arguments and what a pipe feeds it; it expands nothing else. A $( or `
+// command substitution, or a <( or >( process substitution, is a segment
+// of its own, and the command it sits in goes on after it.
+func shellPipeline(cmd string) []segment {
+	var segs []segment
 	var words []string
 	cur := &strings.Builder{}
-	inWord := false
+	inWord, brace, litBrace := false, false, false
+	litVars := 0
+	feed, subst, limited := -1, false, false
+	braced := 0
 	// open holds the double quotes, substitutions and subshells in a
 	// substitution still open, innermost last: " for a quote, $ for $(, `
 	// for a backtick and ( for a subshell. outer holds the command each
 	// open substitution sits in.
 	var open []byte
 	type frame struct {
-		words  []string
-		cur    *strings.Builder
-		inWord bool
+		words                   []string
+		cur                     *strings.Builder
+		inWord, brace, litBrace bool
+		litVars                 int
+		feed                    int
+		subst                   bool
+		limited                 bool
 	}
 	var outer []frame
 	inner := func() byte {
@@ -89,23 +124,47 @@ func shellSegments(cmd string) [][]string {
 		}
 		return open[len(open)-1]
 	}
-	endWord := func() {
-		if inWord {
-			words = append(words, cur.String())
-			cur.Reset()
-			inWord = false
+	// lit notes a quoted brace or comma in the last len(t) bytes of the
+	// word, past those of a ${...} parameter, which braceSplit skips too.
+	lit := func(t string) {
+		w := cur.String()
+		for k := len(w) - len(t); k < len(w); k++ {
+			switch {
+			case w[k] == '{' && k > 0 && w[k-1] == '$':
+				litVars++
+			case w[k] == '}' && litVars > 0:
+				litVars--
+			case w[k] == '{' || w[k] == '}' || w[k] == ',' && litVars == 0:
+				litBrace = true
+			}
 		}
+	}
+	endWord := func() {
+		if !inWord {
+			return
+		}
+		if brace {
+			ws, ok := braceExpand(cur.String(), maxBraceWords-braced)
+			braced += len(ws)
+			words = append(words, ws...)
+			limited = limited || !ok || litBrace
+		} else {
+			words = append(words, cur.String())
+		}
+		cur.Reset()
+		inWord, brace, litBrace, litVars = false, false, false, 0
 	}
 	endSeg := func() {
 		endWord()
 		if len(words) > 0 {
-			segs = append(segs, words)
-			words = nil
+			segs = append(segs, segment{words: words, feed: feed, subst: subst, limited: limited})
+			words, feed, subst, limited = nil, -1, false, false
 		}
 	}
 	openSub := func(c byte) {
-		outer = append(outer, frame{words, cur, inWord})
-		words, inWord = nil, false
+		outer = append(outer, frame{words, cur, inWord, brace, litBrace, litVars, feed, subst, limited})
+		words, inWord, brace, litBrace, litVars = nil, false, false, false, 0
+		feed, subst, limited = -1, false, false
 		cur = &strings.Builder{}
 		open = append(open, c)
 	}
@@ -114,7 +173,8 @@ func shellSegments(cmd string) [][]string {
 		f := outer[len(outer)-1]
 		outer = outer[:len(outer)-1]
 		open = open[:len(open)-1]
-		words, inWord = f.words, f.inWord
+		words, inWord, brace, litBrace, litVars = f.words, f.inWord, f.brace, f.litBrace, f.litVars
+		feed, subst, limited = f.feed, true, f.limited
 		cur = f.cur
 	}
 	for i := 0; i < len(cmd); i++ {
@@ -137,6 +197,7 @@ func shellSegments(cmd string) [][]string {
 				openSub('`')
 			default:
 				cur.WriteByte(c)
+				lit(cmd[i : i+1])
 				inWord = true
 			}
 			continue
@@ -149,10 +210,13 @@ func shellSegments(cmd string) [][]string {
 				j = len(cmd) - i - 1
 			}
 			cur.WriteString(cmd[i+1 : i+1+j])
+			lit(cmd[i+1 : i+1+j])
 			i += j + 1
 		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
 			inWord = true
+			n := cur.Len()
 			i = ansiCString(cmd, i+2, cur)
+			lit(cur.String()[n:])
 		case c == '"', c == '$' && i+1 < len(cmd) && cmd[i+1] == '"':
 			inWord = true
 			if c == '$' {
@@ -166,8 +230,11 @@ func shellSegments(cmd string) [][]string {
 			open = open[:len(open)-1]
 		case c == '`':
 			openSub('`')
-		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+		case (c == '$' || c == '<' || c == '>') && i+1 < len(cmd) && cmd[i+1] == '(':
 			openSub('$')
+			if c == '>' {
+				feed = pipeGroup
+			}
 			i++
 		case c == '(' && len(open) > 0:
 			endSeg()
@@ -176,13 +243,33 @@ func shellSegments(cmd string) [][]string {
 			i++
 			if cmd[i] != '\n' {
 				cur.WriteByte(cmd[i])
+				lit(cmd[i : i+1])
 				inWord = true
 			}
 		case c == ' ' || c == '\t' || c == '\r':
 			endWord()
-		case strings.IndexByte(";&|()\n", c) >= 0:
+		case c == '|':
+			pending := inWord || len(words) > 0
 			endSeg()
+			switch {
+			case i+1 < len(cmd) && cmd[i+1] == '|':
+				i++
+				feed = -1
+			case pending:
+				feed = len(segs) - 1
+			default:
+				feed = pipeGroup
+			}
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				i++
+			}
+		case c == '(' || c == ')':
+			endSeg()
+		case strings.IndexByte(";&\n", c) >= 0:
+			endSeg()
+			feed = -1
 		default:
+			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))
 			cur.WriteByte(c)
 			inWord = true
 		}
@@ -197,69 +284,315 @@ func shellSegments(cmd string) [][]string {
 	return segs
 }
 
+// maxBraceWords bounds how many words the brace expansions in one command
+// line make, and maxBraceText how much text one word's expansion builds.
+const (
+	maxBraceWords = 1024
+	maxBraceText  = 1 << 20
+)
+
+// braceExpand expands the brace lists, as in a{b,c}d, and sequences, as in
+// {1..3} or {a..e}, in w as bash does, into at most limit words; ok is false
+// past that or past maxBraceText, with the words so far.
+func braceExpand(w string, limit int) (words []string, ok bool) {
+	text := 0
+	var expand func(w string) bool
+	expand = func(w string) bool {
+		if text += len(w); text > maxBraceText {
+			return false
+		}
+		pre, alts, post, found := braceSplit(w)
+		if !found {
+			if len(words) >= limit {
+				return false
+			}
+			words = append(words, w)
+			return true
+		}
+		if alts == nil {
+			return false
+		}
+		for _, a := range alts {
+			if !expand(pre + a + post) {
+				return false
+			}
+		}
+		return true
+	}
+	ok = expand(w)
+	if len(words) == 0 {
+		words = []string{w}
+	}
+	return words, ok
+}
+
+// braceSplit finds the first brace expression in w: the text before it, its
+// alternatives, nil for a sequence longer than maxBraceWords, and the text
+// after it.
+func braceSplit(w string) (pre string, alts []string, post string, found bool) {
+	type open struct {
+		at     int
+		commas []int
+	}
+	var stack []open
+	first, last := open{at: -1}, 0
+	for j := 0; j < len(w); j++ {
+		switch w[j] {
+		case '{':
+			stack = append(stack, open{at: j})
+		case ',':
+			if len(stack) > 0 {
+				stack[len(stack)-1].commas = append(stack[len(stack)-1].commas, j)
+			}
+		case '}':
+			if len(stack) == 0 {
+				continue
+			}
+			o := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if o.at > 0 && w[o.at-1] == '$' || first.at >= 0 && first.at < o.at {
+				continue
+			}
+			if o.commas != nil {
+				first, last = o, j
+				continue
+			}
+			if j-o.at <= 64 {
+				if _, ok := braceSequence(w[o.at+1 : j]); ok {
+					first, last = o, j
+				}
+			}
+		}
+	}
+	if first.at < 0 {
+		return "", nil, "", false
+	}
+	if first.commas == nil {
+		seq, _ := braceSequence(w[first.at+1 : last])
+		return w[:first.at], seq, w[last+1:], true
+	}
+	start := first.at + 1
+	for _, c := range first.commas {
+		alts = append(alts, w[start:c])
+		start = c + 1
+	}
+	return w[:first.at], append(alts, w[start:last]), w[last+1:], true
+}
+
+// braceSequence expands x..y or x..y..step, of integers or of single
+// letters, and is false for anything else; the words are nil past
+// maxBraceWords.
+func braceSequence(s string) ([]string, bool) {
+	parts := strings.Split(s, "..")
+	if len(parts) != 2 && len(parts) != 3 {
+		return nil, false
+	}
+	step := 1
+	if len(parts) == 3 {
+		n, err := strconv.Atoi(parts[2])
+		if err != nil {
+			return nil, false
+		}
+		step = max(n, -n, 1)
+	}
+	from, err1 := strconv.Atoi(parts[0])
+	to, err2 := strconv.Atoi(parts[1])
+	letters := len(parts[0]) == 1 && len(parts[1]) == 1 && isAlpha(parts[0][0]) && isAlpha(parts[1][0])
+	switch {
+	case letters:
+		from, to = int(parts[0][0]), int(parts[1][0])
+	case err1 != nil || err2 != nil:
+		return nil, false
+	}
+	if max(from, -from, to, -to) > 1<<30 || max(to-from, from-to)/step >= maxBraceWords {
+		return nil, true
+	}
+	width := 0
+	if !letters && (zeroPadded(parts[0]) || zeroPadded(parts[1])) {
+		width = max(len(parts[0]), len(parts[1]))
+	}
+	dir := 1
+	if to < from {
+		dir = -1
+	}
+	var out []string
+	for n := from; (n-to)*dir <= 0; n += dir * step {
+		if letters {
+			out = append(out, string(rune(n)))
+		} else {
+			out = append(out, fmt.Sprintf("%0*d", width, n))
+		}
+	}
+	return out, true
+}
+
+func zeroPadded(n string) bool {
+	n = strings.TrimPrefix(n, "-")
+	return len(n) > 1 && n[0] == '0'
+}
+
+func isAlpha(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// globNames are the programs whose arguments the gate reads, which a
+// program word that is a glob pattern, such as /usr/bin/nm?p, may run.
+var globNames = func() []string {
+	names := []string{"eval", "echo", "printf", "cat", "python", "python2", "python3", "pypy", "pypy3"}
+	for _, w := range commandWrappers {
+		if isAlpha(w[0]) && !slices.Contains([]string{"if", "elif", "then", "else", "while", "until", "do"}, w) {
+			names = append(names, w)
+		}
+	}
+	names = append(names, shells...)
+	for n := range interpreters {
+		names = append(names, n)
+	}
+	for n := range hostTools {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}()
+
+// commandNames are the programs prog may run: its base name, or, when that
+// is a glob pattern, each of globNames it matches, all of them when it has
+// a bracket form path.Match reads otherwise than bash, such as [[:alpha:]]
+// or []a].
+func commandNames(prog string) []string {
+	name := filepath.Base(prog)
+	if !strings.ContainsAny(name, "*?[") {
+		return []string{name}
+	}
+	name = strings.ReplaceAll(name, "[!", "[^")
+	if strings.Contains(name, "[:") || strings.Contains(name, "[=") || strings.Contains(name, "[.") {
+		return globNames
+	}
+	var out []string
+	for _, n := range globNames {
+		ok, err := path.Match(name, n)
+		if err != nil {
+			return globNames
+		}
+		if ok {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// wrapped is the command prog runs as a wrapper such as sudo, when prog is
+// a glob pattern that names a wrapper as well as other programs, which is
+// how simpleCommand reads it, so both readings get checked.
+func wrapped(prog string, args []string) []string {
+	if !hasName(prog, commandWrappers...) {
+		return nil
+	}
+	return args
+}
+
+func hasName(prog string, names ...string) bool {
+	return slices.ContainsFunc(commandNames(prog), func(n string) bool { return slices.Contains(names, n) })
+}
+
 // ansiCString writes the text of a $'...' string whose body starts at
 // cmd[i] to b, with its backslash escapes decoded as bash does, and returns
 // the index of its closing quote.
 func ansiCString(cmd string, i int, b *strings.Builder) int {
 	for ; i < len(cmd) && cmd[i] != '\''; i++ {
-		if cmd[i] != '\\' || i+1 == len(cmd) {
-			b.WriteByte(cmd[i])
+		if cmd[i] == '\\' && i+1 < len(cmd) {
+			i = escape(cmd, i, false, b)
 			continue
 		}
-		i++
-		c := cmd[i]
-		if j := strings.IndexByte(`abefnrtvE`, c); j >= 0 {
-			b.WriteByte("\a\b\x1b\f\n\r\t\v\x1b"[j])
-			continue
-		}
-		base, digits, set := 16, 0, "0123456789abcdefABCDEF"
-		switch c {
-		case 'x':
-			digits = 2
-		case 'u':
-			digits = 4
-		case 'U':
-			digits = 8
-		case '0', '1', '2', '3', '4', '5', '6', '7':
-			base, digits, set = 8, 3, "01234567"
-			i--
-		case 'c':
-			if i+1 < len(cmd) {
-				i++
-				b.WriteByte(cmd[i] & 0x1f)
-			}
-			continue
-		case '\\', '\'', '"', '?':
-			b.WriteByte(c)
-			continue
-		default:
-			b.WriteByte('\\')
-			b.WriteByte(c)
-			continue
-		}
-		j := i + 1
-		for j < len(cmd) && j-i <= digits && strings.IndexByte(set, cmd[j]) >= 0 {
-			j++
-		}
-		if j == i+1 {
-			b.WriteByte('\\')
-			b.WriteByte(c)
-			continue
-		}
-		v, _ := strconv.ParseUint(cmd[i+1:j], base, 32)
-		if c == 'u' || c == 'U' {
-			b.WriteRune(rune(v))
-		} else {
-			b.WriteByte(byte(v))
-		}
-		i = j - 1
+		b.WriteByte(cmd[i])
 	}
 	return i
 }
 
+// unescape is s with its backslash escapes decoded as echo -e and printf's
+// %b do; stop is set at a \c, where they write nothing more.
+func unescape(s string) (text string, stop bool) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			if s[i+1] == 'c' {
+				return b.String(), true
+			}
+			i = escape(s, i, true, &b)
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String(), false
+}
+
+// escape writes the text of the backslash escape at s[i] to b and returns
+// the index of its last byte. An octal escape is \nnn, as in $'...' and
+// printf's format, or with echo, \0nnn, as echo -e reads it.
+func escape(s string, i int, echo bool, b *strings.Builder) int {
+	i++
+	c := s[i]
+	if j := strings.IndexByte(`abefnrtvE`, c); j >= 0 {
+		b.WriteByte("\a\b\x1b\f\n\r\t\v\x1b"[j])
+		return i
+	}
+	base, digits, set := 16, 0, "0123456789abcdefABCDEF"
+	switch c {
+	case 'x':
+		digits = 2
+	case 'u':
+		digits = 4
+	case 'U':
+		digits = 8
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		base, digits, set = 8, 3, "01234567"
+		switch {
+		case !echo:
+			i--
+		case c != '0':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+			return i
+		}
+	case 'c':
+		if i+1 < len(s) {
+			i++
+			b.WriteByte(s[i] & 0x1f)
+		}
+		return i
+	case '\\', '\'', '"', '?':
+		b.WriteByte(c)
+		return i
+	default:
+		b.WriteByte('\\')
+		b.WriteByte(c)
+		return i
+	}
+	j := i + 1
+	for j < len(s) && j-i <= digits && strings.IndexByte(set, s[j]) >= 0 {
+		j++
+	}
+	if j == i+1 {
+		if echo && c == '0' {
+			b.WriteByte(0)
+			return i
+		}
+		b.WriteByte('\\')
+		b.WriteByte(c)
+		return i
+	}
+	v, _ := strconv.ParseUint(s[i+1:j], base, 32)
+	if c == 'u' || c == 'U' {
+		b.WriteRune(rune(v))
+	} else {
+		b.WriteByte(byte(v))
+	}
+	return j - 1
+}
+
 var (
 	assignWord   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	redirectWord = regexp.MustCompile(`^[0-9]*(>>?|<<?<?|>&|<&)`)
+	redirectWord = regexp.MustCompile(`^[0-9]*(<>|>>?|<<?<?|>&|<&)`)
 )
 
 // commandWrappers run the command after their own options, as do the shell
@@ -272,8 +605,8 @@ var (
 )
 
 // simpleCommand is the program a segment runs, as written, and its
-// arguments, past variable assignments, redirections and wrappers such as
-// sudo, env and timeout.
+// arguments, past variable assignments, redirections, the function keyword
+// and its name, and wrappers such as sudo, env and timeout.
 func simpleCommand(words []string) (string, []string) {
 	var ws []string
 	for i := 0; i < len(words); i++ {
@@ -293,11 +626,16 @@ func simpleCommand(words []string) (string, []string) {
 		if len(ws) == 0 {
 			return "", nil
 		}
+		if ws[0] == "function" {
+			ws = ws[min(2, len(ws)):]
+			continue
+		}
 		prog := ws[0]
-		name := filepath.Base(prog)
-		if !slices.Contains(commandWrappers, name) {
+		names := commandNames(prog)
+		if len(names) == 0 || slices.ContainsFunc(names, func(n string) bool { return !slices.Contains(commandWrappers, n) }) {
 			return prog, ws[1:]
 		}
+		name := names[0]
 		ws = ws[1:]
 		values := wrapperValues
 		if name == "xargs" {
@@ -333,11 +671,10 @@ var shells = []string{"bash", "sh", "dash", "zsh", "ash", "ksh"}
 // inlineCommand is the command line prog, run with args, takes as an
 // argument and runs: a shell's -c string, or the words eval joins.
 func inlineCommand(prog string, args []string) (string, bool) {
-	name := filepath.Base(prog)
-	if name == "eval" {
+	if hasName(prog, "eval") {
 		return strings.Join(args, " "), len(args) > 0
 	}
-	if !slices.Contains(shells, name) {
+	if !hasName(prog, shells...) {
 		return "", false
 	}
 	inline := false
@@ -363,6 +700,313 @@ func inlineCommand(prog string, args []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// devStdin are the paths through which a shell given one as its script
+// reads standard input.
+var devStdin = []string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+
+// readsStdin reports whether the command words run reads a script on
+// standard input: a shell given no script file, -s or /dev/stdin, source
+// /dev/stdin, or a shell's -c string or eval's words that run one without
+// redirecting its input. A command xargs runs reads none, since xargs gives
+// it no input.
+func readsStdin(words []string, depth int) bool {
+	prog, args := simpleCommand(words)
+	if prog == "" {
+		return false
+	}
+	if k := slices.Index(words, prog); k > 0 && slices.ContainsFunc(words[:k], func(w string) bool { return hasName(w, "xargs") }) {
+		return false
+	}
+	if line, ok := inlineCommand(prog, args); ok {
+		if depth == maxHostScanNesting {
+			return false
+		}
+		for _, seg := range shellPipeline(line) {
+			if seg.feed == -1 && len(stdinRedirects(seg.words)) == 0 && readsStdin(seg.words, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	if hasName(prog, "source", ".") {
+		return len(args) == 0 || slices.Contains(devStdin, args[0])
+	}
+	if !hasName(prog, shells...) {
+		return false
+	}
+	stdin := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--", a == "-":
+			return stdin || i+1 == len(args) || slices.Contains(devStdin, args[i+1])
+		case a == "--rcfile", a == "--init-file":
+			i++
+		case strings.HasPrefix(a, "--"):
+		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
+			stdin = stdin || a[0] == '-' && strings.IndexByte(a, 's') > 0
+			i += strings.Count(a, "o") + strings.Count(a, "O")
+		default:
+			return stdin || slices.Contains(devStdin, a)
+		}
+	}
+	return true
+}
+
+// stdinRedirects lists the redirections of standard input in words, each as
+// its operator, such as < or <<<, and its target; an empty target was a
+// substitution.
+func stdinRedirects(words []string) [][2]string {
+	var out [][2]string
+	for k := 0; k < len(words); k++ {
+		m := redirectWord.FindString(words[k])
+		op := strings.TrimLeft(m, "0123456789")
+		if op == "" || op[0] != '<' || len(op) < len(m) && m[:len(m)-len(op)] != "0" {
+			continue
+		}
+		target := words[k][len(m):]
+		if m == words[k] && k+1 < len(words) {
+			k++
+			target = words[k]
+		}
+		out = append(out, [2]string{op, target})
+	}
+	return out
+}
+
+// stdinScripts is what segs[i] reads as a script on standard input, when it
+// reads one: command lines, from echo, printf or a here-string, and files,
+// from cat or a < redirection, through any number of cats; a heredoc's
+// lines are segments of the command line already. unread is set when it
+// reads one from anything else, such as another program, a group, a
+// substitution, a parameter or a redirection of another command, which the
+// gate cannot see, when it is a coproc, or when it is a shell whose script
+// is a device or /proc file, such as /dev/fd/3.
+func stdinScripts(segs []segment, i int) (lines, files []string, unread bool) {
+	if segs[i].words[0] == "coproc" {
+		return nil, nil, true
+	}
+	if prog, args := simpleCommand(segs[i].words); hasName(prog, "source", ".") || hasName(prog, shells...) {
+		for _, a := range scriptArgs(prog, args) {
+			if !slices.Contains(devStdin, a) && (strings.HasPrefix(a, "/dev/") || strings.HasPrefix(a, "/proc/")) {
+				return nil, nil, true
+			}
+		}
+	}
+	if !readsStdin(segs[i].words, 0) {
+		return nil, nil, false
+	}
+	text := func(t string, ok bool) {
+		switch {
+		case !ok || strings.Contains(t, "$"):
+			unread = true
+		case !slices.Contains(lines, t):
+			lines = append(lines, t)
+		}
+	}
+	var input func(i int)
+	output := func(j int) {
+		prog, args := simpleCommand(segs[j].words)
+		names := commandNames(prog)
+		switch {
+		case segs[j].subst || len(names) != 1:
+			unread = true
+		case names[0] == "echo":
+			for len(args) > 0 && echoOptions.MatchString(args[0]) {
+				args = args[1:]
+			}
+			t := strings.Join(args, " ")
+			text(t, true)
+			d, _ := unescape(t)
+			text(d, true)
+		case names[0] == "printf":
+			if len(args) > 0 && args[0] == "--" {
+				args = args[1:]
+			}
+			if len(args) > 0 && !strings.HasPrefix(args[0], "-v") {
+				text(printfText(args[0], args[1:]))
+			}
+		case names[0] == "cat":
+			operands := 0
+			for _, a := range args {
+				switch {
+				case a == "-" || slices.Contains(devStdin, a):
+					input(j)
+				case strings.HasPrefix(a, "-"):
+					continue
+				case strings.Contains(a, "$"):
+					unread = true
+				default:
+					files = append(files, a)
+				}
+				operands++
+			}
+			if operands == 0 {
+				input(j)
+			}
+		default:
+			unread = true
+		}
+	}
+	input = func(i int) {
+		seg := segs[i]
+		if seg.subst {
+			unread = true
+			return
+		}
+		rs := stdinRedirects(seg.words)
+		for _, r := range rs {
+			switch {
+			case r[1] == "" || strings.Contains(r[1], "$"):
+				unread = true
+			case r[0] == "<<<":
+				text(r[1], true)
+			case r[0] == "<" || r[0] == "<>":
+				files = append(files, r[1])
+			case r[0] == "<&" && r[1] != "-":
+				unread = true
+			}
+		}
+		switch {
+		case len(rs) > 0:
+		case seg.feed >= 0:
+			output(seg.feed)
+		case seg.feed == pipeGroup || slices.ContainsFunc(segs, func(s segment) bool { return s.feed != -1 || redirectsStdin(s) }):
+			unread = true
+		}
+	}
+	input(i)
+	return lines, files, unread
+}
+
+// redirectsStdin reports whether seg redirects standard input from other
+// than a heredoc, whose lines are segments of the command line, which also
+// feeds a shell in a group, loop or function it runs, or after it with exec.
+func redirectsStdin(seg segment) bool {
+	return slices.ContainsFunc(stdinRedirects(seg.words), func(r [2]string) bool {
+		return r[0] != "<<" && r[1] != "-"
+	})
+}
+
+var echoOptions = regexp.MustCompile(`^-[neE]+$`)
+
+// maxPrinted bounds the text printfText writes, and maxPrintedWidth the
+// field widths and precisions it honors.
+const (
+	maxPrinted      = 1 << 20
+	maxPrintedWidth = 1024
+)
+
+// printfText is what printf writes for format and args, with the arguments
+// of %b decoded as echo -e does; ok is false past maxPrinted or
+// maxPrintedWidth.
+func printfText(format string, args []string) (string, bool) {
+	var b strings.Builder
+	next := func() string {
+		if len(args) == 0 {
+			return ""
+		}
+		a := args[0]
+		args = args[1:]
+		return a
+	}
+	for {
+		left := len(args)
+		for i := 0; i < len(format); i++ {
+			c := format[i]
+			switch {
+			case c == '\\' && i+1 < len(format) && format[i+1] == 'c':
+				b.WriteString(`\c`)
+				i++
+				continue
+			case c == '\\' && i+1 < len(format):
+				i = escape(format, i, false, &b)
+				continue
+			case c != '%':
+				b.WriteByte(c)
+				continue
+			case i+1 < len(format) && format[i+1] == '%':
+				b.WriteByte('%')
+				i++
+				continue
+			}
+			spec, width, prec, j := "%", 0, -1, i+1
+			for ; j < len(format) && strings.IndexByte("-+ #0'", format[j]) >= 0; j++ {
+				if format[j] != '\'' {
+					spec += format[j : j+1]
+				}
+			}
+			for ; j < len(format) && strings.IndexByte("0123456789*.", format[j]) >= 0; j++ {
+				n := int(format[j] - '0')
+				switch format[j] {
+				case '.':
+					prec = 0
+					spec += "."
+					continue
+				case '*':
+					n, _ = strconv.Atoi(next())
+					n = max(n, -n)
+				}
+				if prec >= 0 {
+					prec = prec*10 + n
+				} else {
+					width = width*10 + n
+				}
+				if width > maxPrintedWidth || prec > maxPrintedWidth {
+					return "", false
+				}
+				spec += strconv.Itoa(n)
+			}
+			if j == len(format) {
+				b.WriteString(format[i:])
+				break
+			}
+			i = j
+			a := next()
+			switch conv := format[j]; conv {
+			case 'd', 'i', 'u', 'o', 'x', 'X':
+				v, err := strconv.ParseInt(a, 0, 64)
+				if len(a) > 1 && (a[0] == '\'' || a[0] == '"') {
+					v, err = int64(a[1]), nil
+				}
+				if conv == 'i' || conv == 'u' {
+					conv = 'd'
+				}
+				if err == nil {
+					a = fmt.Sprintf(spec+string(conv), v)
+				}
+			case 'e', 'E', 'f', 'F', 'g', 'G':
+				if v, err := strconv.ParseFloat(a, 64); err == nil {
+					a = fmt.Sprintf(spec+string(conv), v)
+				}
+			case 'c':
+				a = a[:min(len(a), 1)]
+			case 'b':
+				var stop bool
+				if a, stop = unescape(a); stop {
+					if prec >= 0 && prec < len(a) {
+						a = a[:prec]
+					}
+					b.WriteString(a)
+					return b.String(), b.Len() <= maxPrinted
+				}
+				fallthrough
+			default:
+				if prec >= 0 && prec < len(a) {
+					a = a[:prec]
+				}
+			}
+			b.WriteString(a)
+			if b.Len() > maxPrinted {
+				return "", false
+			}
+		}
+		if len(args) == 0 || len(args) == left {
+			return b.String(), true
+		}
+	}
 }
 
 // hostTool describes a network tool whose arguments name hosts: hostFlags
@@ -489,6 +1133,7 @@ type hostScan struct {
 	files        int
 	includes     int
 	nesting      int
+	text         int
 	seen         map[string]bool
 	limited      bool
 	system       bool
@@ -498,7 +1143,8 @@ type hostScan struct {
 	dests        []string
 }
 
-// command calls add for the hosts the network tools in cmd name.
+// command calls add for the hosts the network tools in cmd name and the
+// hosts of the /dev/tcp and /dev/udp paths bash connects to.
 func (s *hostScan) command(cmd string) {
 	if s.nesting == maxHostScanNesting {
 		s.limited = true
@@ -506,8 +1152,16 @@ func (s *hostScan) command(cmd string) {
 	}
 	s.nesting++
 	defer func() { s.nesting-- }()
-	for _, seg := range shellSegments(cmd) {
-		for _, w := range seg {
+	if s.nesting > 1 {
+		if s.text += len(cmd); s.text > maxNestedText {
+			s.limited = true
+			return
+		}
+	}
+	segs := shellPipeline(cmd)
+	for i, seg := range segs {
+		s.limited = s.limited || seg.limited
+		for _, w := range seg.words {
 			if v, ok := strings.CutPrefix(w, "SSH_CONFIG="); ok {
 				s.cmdConfig(v)
 			}
@@ -516,80 +1170,98 @@ func (s *hostScan) command(cmd string) {
 					s.command(v)
 				}
 			}
+			for _, dev := range []string{"/dev/tcp/", "/dev/udp/"} {
+				if _, v, ok := strings.Cut(w, dev); ok {
+					h, _, _ := strings.Cut(v, "/")
+					hostWord(h, s.add)
+				}
+			}
 		}
-		prog, args := simpleCommand(seg)
-		if inner, ok := inlineCommand(prog, args); ok {
-			s.command(inner)
+		lines, _, _ := stdinScripts(segs, i)
+		for _, l := range lines {
+			s.command(l)
 		}
-		tool, ok := hostTools[filepath.Base(prog)]
-		if !ok {
+		for words := seg.words; len(words) > 0; {
+			prog, args := simpleCommand(words)
+			if inner, ok := inlineCommand(prog, args); ok {
+				s.command(inner)
+			}
+			for _, name := range commandNames(prog) {
+				if tool, ok := hostTools[name]; ok {
+					s.toolArgs(tool, args)
+				}
+			}
+			words = wrapped(prog, args)
+		}
+	}
+}
+
+// toolArgs calls add for the hosts a network tool's arguments name.
+func (s *hostScan) toolArgs(tool hostTool, args []string) {
+	defaults, connects := tool.sshConfig, false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			flag, val, hasVal := strings.Cut(a, "=")
+			if tool.bundled && !strings.HasPrefix(a, "--") {
+				flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags)
+			}
+			ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
+			host := slices.Contains(tool.hostFlags, flag)
+			shell := slices.Contains(tool.shellFlags, flag)
+			if !ssh && !host && !shell && !slices.Contains(tool.valueFlags, flag) {
+				continue
+			}
+			if ssh && flag == "-F" {
+				defaults = false
+			}
+			if !hasVal {
+				if i+1 == len(args) {
+					continue
+				}
+				i++
+				val = args[i]
+			}
+			switch {
+			case ssh && flag == "-o":
+				s.sshOption(val, 0)
+			case ssh && val != "none":
+				s.cmdConfig(val)
+			case host && tool.sshConfig:
+				for _, h := range strings.Split(val, ",") {
+					s.dest(h)
+				}
+			case host:
+				for _, h := range strings.Split(val, ",") {
+					hostWord(h, s.add)
+				}
+			case shell:
+				s.command(val)
+			}
 			continue
 		}
-		defaults, connects := tool.sshConfig, false
-		for i := 0; i < len(args); i++ {
-			a := args[i]
-			if strings.HasPrefix(a, "-") {
-				flag, val, hasVal := strings.Cut(a, "=")
-				if tool.bundled && !strings.HasPrefix(a, "--") {
-					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags)
-				}
-				ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
-				host := slices.Contains(tool.hostFlags, flag)
-				shell := slices.Contains(tool.shellFlags, flag)
-				if !ssh && !host && !shell && !slices.Contains(tool.valueFlags, flag) {
-					continue
-				}
-				if ssh && flag == "-F" {
-					defaults = false
-				}
-				if !hasVal {
-					if i+1 == len(args) {
-						continue
-					}
-					i++
-					val = args[i]
-				}
-				switch {
-				case ssh && flag == "-o":
-					s.sshOption(val, 0)
-				case ssh && val != "none":
-					s.cmdConfig(val)
-				case host && tool.sshConfig:
-					for _, h := range strings.Split(val, ",") {
-						s.dest(h)
-					}
-				case host:
-					for _, h := range strings.Split(val, ",") {
-						hostWord(h, s.add)
-					}
-				case shell:
-					s.command(val)
-				}
+		if !tool.positional || strings.HasPrefix(a, "+") {
+			continue
+		}
+		if tool.remotePaths {
+			if h, ok := remoteHost(a); ok {
+				a = h
+			} else if !tool.firstOnly {
 				continue
 			}
-			if !tool.positional || strings.HasPrefix(a, "+") {
-				continue
-			}
-			if tool.remotePaths {
-				if h, ok := remoteHost(a); ok {
-					a = h
-				} else if !tool.firstOnly {
-					continue
-				}
-			}
-			if tool.sshConfig {
-				connects = true
-				s.dest(strings.TrimPrefix(a, "@"))
-			} else {
-				hostWord(strings.TrimPrefix(a, "@"), s.add)
-			}
-			if tool.firstOnly {
-				break
-			}
 		}
-		if defaults && connects {
-			s.defaultConfigs()
+		if tool.sshConfig {
+			connects = true
+			s.dest(strings.TrimPrefix(a, "@"))
+		} else {
+			hostWord(strings.TrimPrefix(a, "@"), s.add)
 		}
+		if tool.firstOnly {
+			break
+		}
+	}
+	if defaults && connects {
+		s.defaultConfigs()
 	}
 }
 
@@ -1083,10 +1755,11 @@ type gateScript struct {
 }
 
 // executedScripts reads the scripts cmd and the command lines nested in it
-// run, by path (./x.sh, tools/scan) or through an interpreter (bash x.sh,
-// python3 x.py, source env.sh), and the files an interpreter preloads
-// (node -r a.js), with comment lines left out. Only text files below the
-// workspace's Root are read.
+// run, by path (./x.sh, tools/scan), through an interpreter (bash x.sh,
+// python3 x.py, source env.sh) or on a shell's standard input (sh < x.sh,
+// cat x.sh | sh), and the files an interpreter preloads (node -r a.js),
+// with comment lines left out. Only text files below the workspace's Root
+// are read.
 func (c *shellCommand) executedScripts() []gateScript {
 	if c.ws.Root == "" {
 		return nil
@@ -1094,40 +1767,84 @@ func (c *shellCommand) executedScripts() []gateScript {
 	var out []gateScript
 	seen := map[string]bool{}
 	for _, line := range c.lines {
-		for _, seg := range shellSegments(line) {
-			for _, script := range scriptArgs(simpleCommand(seg)) {
-				path := c.ws.path(script)
-				if seen[path] {
-					continue
+		segs := shellPipeline(line)
+		for i, seg := range segs {
+			_, fed, _ := stdinScripts(segs, i)
+			for _, script := range append(scriptArgs(simpleCommand(seg.words)), fed...) {
+				for _, path := range c.scriptPaths(script) {
+					if seen[path] {
+						continue
+					}
+					seen[path] = true
+					data, ok := c.readFile(path, true)
+					if !ok || slices.Contains(data, 0) {
+						continue
+					}
+					out = append(out, gateScript{name: script, text: scriptText(data)})
 				}
-				seen[path] = true
-				data, ok := c.readFile(path, true)
-				if !ok || slices.Contains(data, 0) {
-					continue
-				}
-				out = append(out, gateScript{name: script, text: scriptText(data)})
 			}
 		}
 	}
 	return out
 }
 
+// scriptPaths is the file script names, below Cwd when relative, and when
+// its last path element is a glob pattern, the files the pattern matches
+// in a directory below Root. A pattern before the last element sets
+// hostsLimited.
+func (c *shellCommand) scriptPaths(script string) []string {
+	p := c.ws.path(script)
+	if !strings.ContainsAny(p, "*?[") {
+		return []string{p}
+	}
+	if strings.ContainsAny(filepath.Dir(p), "*?[") {
+		c.hostsLimited = true
+		return nil
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+	if err != nil || !within(dir, c.ws.Root) {
+		return []string{p}
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, filepath.Base(p)))
+	return append(matches, p)
+}
+
+// maxNestedText bounds the total length of the command lines nested in one
+// command that the gate reads.
+const maxNestedText = 8 << 20
+
 // commandLines lists cmd and the command lines nested in it, such as a
-// shell's -c string, at most maxHostScanNesting deep, as hostScan reads
-// them; past that it sets hostsLimited.
+// shell's -c string or the text echo pipes to a shell, at most
+// maxHostScanNesting deep and maxNestedText long, as hostScan reads them;
+// past that, or past a brace expansion's maxBraceWords, it sets
+// hostsLimited. It sets stdinUnread when a shell reads a script on standard
+// input that the gate cannot see.
 func (c *shellCommand) commandLines() []string {
 	lines := []string{c.cmd}
 	next := lines
+	size := 0
 	for depth := 1; len(next) > 0; depth++ {
 		var inner []string
 		for _, line := range next {
-			for _, seg := range shellSegments(line) {
-				if l, ok := inlineCommand(simpleCommand(seg)); ok {
-					inner = append(inner, l)
+			segs := shellPipeline(line)
+			for i, seg := range segs {
+				c.hostsLimited = c.hostsLimited || seg.limited
+				for words := seg.words; len(words) > 0; {
+					prog, args := simpleCommand(words)
+					if l, ok := inlineCommand(prog, args); ok {
+						inner = append(inner, l)
+					}
+					words = wrapped(prog, args)
 				}
+				fed, _, unread := stdinScripts(segs, i)
+				inner = append(inner, fed...)
+				c.stdinUnread = c.stdinUnread || unread
 			}
 		}
-		if depth == maxHostScanNesting && len(inner) > 0 {
+		for _, l := range inner {
+			size += len(l)
+		}
+		if depth == maxHostScanNesting && len(inner) > 0 || size > maxNestedText {
 			c.hostsLimited = true
 			break
 		}
@@ -1140,20 +1857,26 @@ func (c *shellCommand) commandLines() []string {
 // scriptArgs lists the files that prog, run with args, executes: the files
 // its interpreter options preload, then the script.
 func scriptArgs(prog string, args []string) []string {
-	name := filepath.Base(prog)
-	in, ok := interpreters[name]
-	if !ok && pythonName.MatchString(name) {
-		in, ok = pythonInterpreter, true
-	}
-	if !ok {
+	names := commandNames(prog)
+	k := slices.IndexFunc(names, func(n string) bool {
+		_, ok := interpreters[n]
+		return ok || pythonName.MatchString(n)
+	})
+	if k < 0 {
 		var files []string
 		if strings.Contains(prog, "/") {
 			files = append(files, prog)
 		}
-		if tool := hostTools[name]; tool.programFlags != nil {
-			files = append(files, tool.programs(args)...)
+		for _, name := range names {
+			if tool := hostTools[name]; tool.programFlags != nil {
+				files = append(files, tool.programs(args)...)
+			}
 		}
 		return files
+	}
+	in, ok := interpreters[names[k]]
+	if !ok {
+		in = pythonInterpreter
 	}
 	var files []string
 	for i := 0; i < len(args); i++ {

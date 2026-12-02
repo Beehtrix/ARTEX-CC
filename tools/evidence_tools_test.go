@@ -810,7 +810,11 @@ func TestCaptureCommandOutputGate(t *testing.T) {
 	if err != nil || r.IsError || !strings.Contains(r.Content, `"exit_code":0`) {
 		t.Errorf("allowed command = %+v, %v", r, err)
 	}
-	if len(gated) != 2 {
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"finding_id": 1, "command": "echo ok", "COMMAND": "echo blocked"}`))
+	if err != nil || !r.IsError || r.Content != "Blocked by the gate" {
+		t.Errorf("case-variant command key = %+v, %v", r, err)
+	}
+	if len(gated) != 3 {
 		t.Errorf("gate saw %v", gated)
 	}
 

