@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, Bot } from 'lucide-react'
+import { ArrowDown, Bot, ChevronRight } from 'lucide-react'
 import type { ChatEvent, ConversationStatus } from '../../lib/chat-types'
+import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { resetTime } from './HealthBar'
 import { ScrollArea } from '../ui/scroll-area'
@@ -46,6 +47,29 @@ function WorkingIndicator({ events }: { events: ChatEvent[] }) {
         ))}
       </span>
       <span>{label}</span>
+    </div>
+  )
+}
+
+function SubagentGroup({ parent, done, children }: { parent: ChatEvent; done: boolean; children: ReactNode[] }) {
+  const [open, setOpen] = useState(!done)
+  const type = typeof parent.input?.subagent_type === 'string' ? parent.input.subagent_type : 'subagent'
+  const description = typeof parent.input?.description === 'string' ? parent.input.description : ''
+  return (
+    <div className="ml-3 border-l-2 border-violet-500/30 pl-2" data-testid="subagent-group">
+      <button
+        type="button"
+        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        className="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-xs text-muted-foreground"
+      >
+        <ChevronRight className={cn('size-3 shrink-0 transition-transform', open && 'rotate-90')} />
+        <Bot className="size-3 shrink-0 text-violet-600 dark:text-violet-400" />
+        <span className="shrink-0 font-medium text-violet-600 dark:text-violet-400">{type}</span>
+        <span className="min-w-0 flex-1 truncate">{description}</span>
+        <span className="shrink-0">{children.length} {children.length === 1 ? 'step' : 'steps'}</span>
+      </button>
+      {open && <div className="space-y-2 py-1">{children}</div>}
     </div>
   )
 }
@@ -99,7 +123,7 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
   const stuckRef = useRef(true)
   const [stuck, setStuck] = useState(true)
 
-  const { rows, results, lastHold } = useMemo(() => {
+  const { rows, results, subagentRows, lastHold } = useMemo(() => {
     const results = new Map<string, ChatEvent>()
     const toolIds = new Set<string>()
     for (const e of events) {
@@ -118,16 +142,54 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
         laterRetry = true
       }
     }
-    const rows = events.filter(e => {
+    const visible = events.filter(e => {
       if (e.kind === 'result') return false
       if (e.kind === 'api_retry') return !supersededRetries.has(e.seq)
       if (e.kind === 'rate_limit') return e.rate_limit !== undefined && e.rate_limit.status !== 'allowed'
       if (e.kind === 'tool_result') return !e.tool_id || !toolIds.has(e.tool_id)
       return true
     })
+    const subagentRows = new Map<string, ChatEvent[]>()
+    const rows: ChatEvent[] = []
+    for (const e of visible) {
+      const parent = e.parent_tool_use_id
+      if (parent && toolIds.has(parent)) {
+        const group = subagentRows.get(parent)
+        if (group) group.push(e)
+        else subagentRows.set(parent, [e])
+      } else {
+        rows.push(e)
+      }
+    }
     const lastHold = events.findLast(e => e.kind === 'wrapup_hold')?.seq
-    return { rows, results, lastHold }
+    return { rows, results, subagentRows, lastHold }
   }, [events])
+
+  const renderRow = (e: ChatEvent): ReactNode => {
+    const row =
+      e.kind === 'tool_result' ? (
+        <OrphanResult event={e} />
+      ) : (
+        <EventRow event={e} results={results} holdActive={status === 'held' && e.seq === lastHold} />
+      )
+    const group = e.kind === 'tool_use' && e.tool_id ? subagentRows.get(e.tool_id) : undefined
+    return (
+      <div key={e.seq} className={group ? 'space-y-1' : undefined}>
+        {e.parent_tool_use_id && !subagentRows.has(e.parent_tool_use_id) && (
+          <div className="mb-0.5 flex items-center gap-1 text-[10px] uppercase tracking-wide text-violet-600 dark:text-violet-400">
+            <Bot className="size-3" />
+            subagent
+          </div>
+        )}
+        {row}
+        {group && (
+          <SubagentGroup parent={e} done={e.tool_id !== undefined && results.has(e.tool_id)}>
+            {group.map(renderRow)}
+          </SubagentGroup>
+        )}
+      </div>
+    )
+  }
 
   useEffect(() => {
     const viewport = rootRef.current?.querySelector<HTMLDivElement>('[data-slot="scroll-area-viewport"]') ?? null
@@ -155,11 +217,7 @@ export function Transcript({ events, status }: { events: ChatEvent[]; status?: C
     <div ref={rootRef} className="relative min-h-0 flex-1">
       <ScrollArea className="h-full">
         <div className="space-y-2 p-3">
-          {rows.map(e => (
-            <div key={e.seq}>
-              {e.kind === 'tool_result' ? <OrphanResult event={e} /> : <EventRow event={e} results={results} holdActive={status === 'held' && e.seq === lastHold} />}
-            </div>
-          ))}
+          {rows.map(renderRow)}
           {status === 'running' && <WorkingIndicator events={events} />}
         </div>
       </ScrollArea>

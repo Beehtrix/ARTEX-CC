@@ -153,6 +153,47 @@ func TestParseClaudeFixture(t *testing.T) {
 	}
 }
 
+func TestSubagentAttributionStored(t *testing.T) {
+	data, err := os.ReadFile("testdata/claude_stream_subagent.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newTestChatStore(t)
+	r := NewRunner("claude", "", t.TempDir(), 1)
+	bindTestRunner(t, r, store, NewHub())
+	conv, _ := store.Create(CreateConversationRequest{})
+	if _, err := store.Update(conv.ID, func(c *Conversation) { c.Health = &ChatHealth{RequestedModel: "opus"} }); err != nil {
+		t.Fatal(err)
+	}
+	rc := &runningConv{}
+	for line := range strings.Lines(string(data)) {
+		r.handleLine(conv.ID, rc, []byte(line))
+	}
+
+	events, err := store.Events(conv.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range events {
+		got = append(got, e.Kind+":"+e.ToolID+":"+e.ParentToolUseID)
+	}
+	want := []string{
+		"tool_use:toolu_lead:",
+		"text::toolu_lead",
+		"tool_use:toolu_sub:toolu_lead",
+		"tool_result:toolu_sub:toolu_lead",
+		"tool_result:toolu_lead:",
+		"text::",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	if c, _ := store.Get(conv.ID); c.Health.Model != "claude-opus-5-5" || c.Health.ModelMismatch {
+		t.Fatalf("a subagent's model changed the conversation health: %+v", c.Health)
+	}
+}
+
 func TestParseClaudeLineInvalid(t *testing.T) {
 	if _, err := parseClaudeLine([]byte("not json")); err == nil {
 		t.Fatal("expected error")

@@ -914,10 +914,11 @@ type parsedLine struct {
 }
 
 type claudeLine struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	SessionID string `json:"session_id"`
-	Message   struct {
+	Type            string `json:"type"`
+	Subtype         string `json:"subtype"`
+	SessionID       string `json:"session_id"`
+	ParentToolUseID string `json:"parent_tool_use_id"`
+	Message         struct {
 		Content     json.RawMessage `json:"content"`
 		Model       json.RawMessage `json:"model"`
 		StopReason  json.RawMessage `json:"stop_reason"`
@@ -980,7 +981,8 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 		out.rateLimit = parseRateLimitInfo(l.RateLimitInfo)
 	case "assistant", "user":
 		if l.Type == "assistant" {
-			if m := rawString(l.Message.Model); m != syntheticModel {
+			// A subagent can run on another model than the conversation's.
+			if m := rawString(l.Message.Model); m != syntheticModel && l.ParentToolUseID == "" {
 				out.model = m
 			}
 			if rawString(l.Message.StopReason) == "refusal" {
@@ -1004,6 +1006,9 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			case "tool_result":
 				out.events = append(out.events, ChatEvent{Kind: ChatKindToolResult, ToolID: b.ToolUseID, Text: flattenContent(b.Content), IsError: b.IsError})
 			}
+		}
+		for i := range out.events {
+			out.events[i].ParentToolUseID = l.ParentToolUseID
 		}
 	case "result":
 		out.sessionID = l.SessionID

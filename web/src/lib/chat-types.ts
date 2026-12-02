@@ -88,6 +88,7 @@ export interface ChatEvent {
   input?: Record<string, unknown>
   is_error?: boolean
   usage?: ChatUsage
+  parent_tool_use_id?: string
   rate_limit?: ChatRateLimit
   terminal_reason?: string
   api_error?: string

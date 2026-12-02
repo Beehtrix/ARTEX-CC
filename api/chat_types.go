@@ -131,6 +131,8 @@ type ChatEvent struct {
 	IsError  bool            `json:"is_error,omitempty"`
 	Usage    *ChatUsage      `json:"usage,omitempty"`
 
+	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
+
 	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
 	TerminalReason string         `json:"terminal_reason,omitempty"`
 	APIError       string         `json:"api_error,omitempty"`
