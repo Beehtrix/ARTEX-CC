@@ -843,7 +843,7 @@ func cmdServe(args []string) {
 			SetupToken:   setupToken,
 			DataDir:      *dataDir,
 			ProxyAddr:    proxyShown,
-			InDocker:     inDocker(),
+			Container:    containerRuntime(),
 			Egress:       egress,
 		})
 		errCh := make(chan error, 1)

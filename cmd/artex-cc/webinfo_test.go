@@ -15,7 +15,7 @@ func TestPrintWebInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, SetupToken: "abc123", DataDir: dir, ProxyAddr: "localhost:8788", InDocker: true, Egress: "scope"})
+	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, SetupToken: "abc123", DataDir: dir, ProxyAddr: "localhost:8788", Container: "docker", Egress: "scope"})
 	out := buf.String()
 	for _, want := range []string{
 		"Open:         http://localhost:9400\n",
@@ -30,6 +30,12 @@ func TestPrintWebInfo(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+
+	buf.Reset()
+	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", DataDir: dir, Container: "podman"})
+	if !strings.Contains(buf.String(), "podman compose exec artex artex-cc web-info --data "+dir) {
+		t.Errorf("Podman should get a podman compose hint:\n%s", buf.String())
 	}
 
 	t.Setenv("ARTEX_PROXY_AUTH", "artex:x")
@@ -54,6 +60,27 @@ func TestPrintWebInfo(t *testing.T) {
 	}
 	if strings.Contains(out, "Proxy:") || strings.Contains(out, "docker compose") || strings.Contains(out, "Egress:") {
 		t.Errorf("unexpected proxy, docker or egress hint:\n%s", out)
+	}
+}
+
+func TestRuntimeFromMarkers(t *testing.T) {
+	dir := t.TempDir()
+	dockerenv := filepath.Join(dir, "dockerenv")
+	containerenv := filepath.Join(dir, "containerenv")
+	missing := filepath.Join(dir, "missing")
+	for _, f := range []string{dockerenv, containerenv} {
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ docker, podman, want string }{
+		{dockerenv, missing, "docker"},
+		{missing, containerenv, "podman"},
+		{missing, missing, ""},
+	} {
+		if got := runtimeFromMarkers(tc.docker, tc.podman); got != tc.want {
+			t.Errorf("runtimeFromMarkers(%q, %q) = %q, want %q", tc.docker, tc.podman, got, tc.want)
+		}
 	}
 }
 
