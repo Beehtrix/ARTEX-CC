@@ -48,6 +48,10 @@ type ShellConfig struct {
 	// workspace.
 	Drop     bool
 	UID, GID int
+	// NoNewPrivs runs the dropped commands with no_new_privs, so no
+	// file-capability program such as nmap gives them CAP_NET_RAW and with
+	// it packet sockets, which bypass the executor egress firewall.
+	NoNewPrivs bool
 	// Accounts adds an /etc/passwd and /etc/group entry for each executor
 	// id, so tools that look up the current user, such as ssh, work.
 	Accounts bool
@@ -334,7 +338,11 @@ func (r *Runner) chownWorkspace(id, dir string) error {
 			return fmt.Errorf("add the executor account: %w", err)
 		}
 	}
-	return r.writeShellScript(r.shellScriptPath(id), fmt.Sprintf("--drop %d %d ", uid, gid))
+	drop := fmt.Sprintf("--drop %d %d ", uid, gid)
+	if r.shell.NoNewPrivs {
+		drop += "--no-new-privs "
+	}
+	return r.writeShellScript(r.shellScriptPath(id), drop)
 }
 
 // execIDTable records each conversation's offset from the executor base

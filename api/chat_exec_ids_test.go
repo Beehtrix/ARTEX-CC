@@ -163,8 +163,12 @@ func TestChownWorkspaceMovesTheSharedExecutor(t *testing.T) {
 		t.Errorf("shell env = %v", env)
 	}
 
+	r.shell.NoNewPrivs = true
 	if err := r.chownWorkspace("conv", ws); err != nil {
 		t.Fatal(err)
+	}
+	if script, _ := os.ReadFile(r.shellScriptPath("conv")); !strings.Contains(string(script), "exec-shell --drop "+strconv.Itoa(base+1)+" "+strconv.Itoa(base+1001)+" --no-new-privs --env") {
+		t.Errorf("script with no_new_privs = %s", script)
 	}
 	p, _ := os.ReadFile(passwd)
 	g, _ := os.ReadFile(group)

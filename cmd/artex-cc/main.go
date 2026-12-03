@@ -602,6 +602,7 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 	}
+	execCfg.NoNewPrivs = execCfg.Drop && execEgressOn()
 	execCfg.Gate = api.CaptureGate(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
@@ -1341,8 +1342,18 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 		slog.Info("chat agents have no shell (ARTEX_CHAT_SHELL); they use ARTEX tools only")
 		return nil
 	}
-	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "uids_from", cfg.UID, "gids_from", cfg.GID)
+	cfg.NoNewPrivs = cfg.Drop && execEgressOn()
+	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "no_new_privs", cfg.NoNewPrivs, "uids_from", cfg.UID, "gids_from", cfg.GID)
 	return runner.SetShell(cfg)
+}
+
+// execEgressOn reports whether ARTEX_EXEC_EGRESS confines executors, or is
+// invalid, in which case setupExecEgress stops serve. Confined executors
+// run with no_new_privs: nmap's file capability would otherwise give them
+// CAP_NET_RAW and with it packet sockets, which netfilter never sees.
+func execEgressOn() bool {
+	mode, err := api.ResolveEgress(os.Getenv)
+	return err != nil || mode != api.EgressOff
 }
 
 // execEgressRefresh is how often scope mode re-reads the scope and

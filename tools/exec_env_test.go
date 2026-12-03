@@ -20,6 +20,14 @@ func TestExecEnv(t *testing.T) {
 	}
 }
 
+func TestUnprivilegedEnv(t *testing.T) {
+	in := []string{"PATH=/usr/bin", "NMAP_PRIVILEGED=1", "NMAP_PRIVILEGED_X=1", "LANG=C"}
+	want := []string{"PATH=/usr/bin", "NMAP_PRIVILEGED_X=1", "LANG=C"}
+	if got := UnprivilegedEnv(in); !slices.Equal(got, want) {
+		t.Errorf("UnprivilegedEnv = %v, want %v", got, want)
+	}
+}
+
 func TestProxyEnv(t *testing.T) {
 	dir := t.TempDir()
 	ca := filepath.Join(dir, "ca.pem")

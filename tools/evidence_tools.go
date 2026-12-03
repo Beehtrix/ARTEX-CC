@@ -25,6 +25,9 @@ type ExecConfig struct {
 	// cleared, instead of the server's own user.
 	Drop     bool
 	UID, GID int
+	// NoNewPrivs runs the dropped command with no_new_privs and without
+	// NMAP_PRIVILEGED, for executor egress confinement: see SetNoNewPrivs.
+	NoNewPrivs bool
 	// Env is added to the allowlisted environment the command gets, such
 	// as the recording proxy's variables from ProxyEnv.
 	Env []string
@@ -408,7 +411,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				if wd, err := os.Getwd(); err == nil {
 					cmd.Env = append(cmd.Env, "HOME="+wd)
 				}
-				execErr = runDropped(cmd, ec.UID, ec.GID)
+				execErr = runDropped(cmd, ec.UID, ec.GID, ec.NoNewPrivs)
 			} else {
 				if home, ok := os.LookupEnv("HOME"); ok {
 					cmd.Env = append(cmd.Env, "HOME="+home)

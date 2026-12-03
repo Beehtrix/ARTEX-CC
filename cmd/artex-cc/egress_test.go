@@ -216,3 +216,12 @@ func TestRunEgressLoopsChecksWhileRefreshBlocks(t *testing.T) {
 		t.Errorf("ok %v after %d checks with the refresh blocked (%v)", ok, checks, ctx.Err())
 	}
 }
+
+func TestExecEgressOn(t *testing.T) {
+	for mode, want := range map[string]bool{"": false, "off": false, " OFF ": false, "proxy": true, "scope": true, "bogus": true} {
+		t.Setenv("ARTEX_EXEC_EGRESS", mode)
+		if got := execEgressOn(); got != want {
+			t.Errorf("ARTEX_EXEC_EGRESS=%q: execEgressOn = %v, want %v", mode, got, want)
+		}
+	}
+}

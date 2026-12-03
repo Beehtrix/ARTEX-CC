@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -45,6 +46,13 @@ func ExecEnv(environ, extra []string) []string {
 	}
 	out = append(out, extra...)
 	return append(out, pythonSafeEnv...)
+}
+
+// UnprivilegedEnv drops NMAP_PRIVILEGED from env, for commands run with
+// no_new_privs, which never get nmap's CAP_NET_RAW: nmap then defaults to
+// the scans an unprivileged user can run instead of failing on raw ones.
+func UnprivilegedEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "NMAP_PRIVILEGED=") })
 }
 
 const (
