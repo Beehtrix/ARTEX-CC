@@ -211,10 +211,9 @@ func TestExecFirewallIPTables(t *testing.T) {
 // TestExecFirewallKillExecutors starts executors that left their process
 // group, one with setsid and, where user namespaces are allowed, one in
 // user and pid namespaces of its own, and checks that KillExecutors kills
-// them and leaves root's and other uids' processes alone; then that the
-// kill helper works run from this binary and, with the binary deleted,
-// through the shell's kill, and that an executor stopping every process of
-// its uid neither survives the sweep nor stalls it. It runs only as root
+// them and leaves root's and other uids' processes alone, and that an
+// executor stopping every process of its uid neither survives the sweep
+// nor stalls it. The kill helper itself is tested in the tools package. It runs only as root
 // with ARTEX_TEST_IPTABLES=1, in a throwaway container.
 func TestExecFirewallKillExecutors(t *testing.T) {
 	if os.Getenv("ARTEX_TEST_IPTABLES") != "1" || os.Geteuid() != 0 {
@@ -241,34 +240,6 @@ func TestExecFirewallKillExecutors(t *testing.T) {
 			t.Errorf("%s still runs", name)
 		}
 	}
-	helperCopy := func(t *testing.T) string {
-		dir, err := os.MkdirTemp("/", "artex-kill-helper-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		data, err := os.ReadFile("/proc/self/exe")
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := dir + "/helper"
-		if err := os.WriteFile(path, data, 0o755); err != nil { //nolint:gosec // the helper must be executable by the executor uid
-			t.Fatal(err)
-		}
-		if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // as above
-			t.Fatal(err)
-		}
-		return path
-	}
-	useHelper := func(t *testing.T, path string, fallback ...string) {
-		oldPath, oldFallback := killHelperPath, killFallback
-		killHelperPath = func() (string, error) { return path, nil }
-		if fallback != nil {
-			killFallback = fallback
-		}
-		t.Cleanup(func() { killHelperPath, killFallback = oldPath, oldFallback })
-	}
-
 	t.Run("sweep", func(t *testing.T) {
 		escaped := start(t, 10005, "sleep", "3600")
 		nested := start(t, 10006, "unshare", "-Urpf", "sleep", "3600")
@@ -304,43 +275,12 @@ func TestExecFirewallKillExecutors(t *testing.T) {
 		}
 	})
 
-	t.Run("helper", func(t *testing.T) {
-		useHelper(t, helperCopy(t), "/bin/false")
-		victim := start(t, 10008, "sleep", "3600")
-		time.Sleep(100 * time.Millisecond)
-		if err := killAsUID(10008, helperTimeout); err != nil {
-			t.Errorf("the helper: %v", err)
-		}
-		ended(t, "the helper's victim", victim)
-	})
-
-	t.Run("deleted binary falls back to the shell's kill", func(t *testing.T) {
-		path := helperCopy(t)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		useHelper(t, path)
-		victim := start(t, 10009, "sleep", "3600")
-		time.Sleep(100 * time.Millisecond)
-		if err := killAsUID(10009, helperTimeout); err != nil {
-			t.Errorf("the fallback: %v", err)
-		}
-		ended(t, "the fallback's victim", victim)
-	})
-
 	t.Run("an executor stopping the helpers", func(t *testing.T) {
-		useHelper(t, helperCopy(t))
 		stopper := []string{"sh", "-c", "while :; do kill -STOP -1 2>/dev/null; done"}
-		begun := time.Now()
-		start(t, 10007, stopper...)
-		time.Sleep(200 * time.Millisecond)
-		if err := killAsUID(10007, helperTimeout); time.Since(begun) > 200*time.Millisecond+helperTimeout+time.Second {
-			t.Errorf("the helper took %v: %v", time.Since(begun), err)
-		}
 		victim := start(t, 10007, "sleep", "3600")
 		attacker := start(t, 10007, stopper...)
 		time.Sleep(200 * time.Millisecond)
-		begun = time.Now()
+		begun := time.Now()
 		fw := NewExecFirewall(10001, nil, nil)
 		found, err := fw.KillExecutors()
 		if took := time.Since(begun); err != nil || found == 0 || took > 5*time.Second {

@@ -2802,7 +2802,7 @@
   },
   {
    "name": "capture_command_output",
-   "description": "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview.",
+   "description": "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview. The command is killed after 30s, or once its output passes 10 MiB; the output so far is still saved, and the result marks it timed_out or truncated.",
    "read_only": false,
    "category": "evidence",
    "schema": {

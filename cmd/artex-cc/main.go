@@ -596,6 +596,12 @@ func cmdServe(args []string) {
 
 	evStore := evidence.NewStore(*dataDir)
 	execCfg := evidenceExecConfig()
+	if execCfg.Drop {
+		if err := tools.ClaimExecUID(execCfg.UID); err != nil {
+			slog.Error("capture_command_output cannot use the base executor uid", "err", err)
+			os.Exit(1)
+		}
+	}
 	execCfg.Gate = api.CaptureGate(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)

@@ -111,7 +111,7 @@ func NewExecFirewall(baseUID int, nameservers []netip.Addr, proxies []netip.Addr
 		ipv6InUse:   hostIPv6InUse,
 		warn:        slog.Warn,
 		now:         time.Now,
-		sweep:       killUIDRange,
+		sweep:       tools.KillUIDRange,
 	}
 }
 

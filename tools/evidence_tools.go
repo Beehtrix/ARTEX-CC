@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -223,8 +225,63 @@ func makeGetEvidence(es *evidence.Store) Tool {
 const (
 	maxEvidenceBytes     = 50 * 1024 * 1024
 	maxEvidenceBase64Len = maxEvidenceBytes * 4 / 3
-	commandTimeout       = 30 * time.Second
 )
+
+// capture_command_output holds a command's output in memory until it
+// ends, once per concurrent call, so it keeps less than save_evidence
+// accepts.
+var (
+	commandTimeout  = 30 * time.Second
+	maxCaptureBytes = 10 * 1024 * 1024
+)
+
+// dropShell runs its first argument with RLIMIT_NPROC at 1024, which the
+// kernel counts per real uid, so across every dropped command running at
+// once. exec.Cmd cannot set a limit in the child, and the flag differs: -u
+// in bash and busybox, -p in dash.
+const dropShell = `ulimit -u 1024 2>/dev/null || ulimit -p 1024 || exit 126; exec sh -c "$1"`
+
+// cappedOutput keeps the first limit bytes written to it and calls full
+// once a write goes past them. It accepts and drops the rest, so the
+// command never blocks on a full pipe before it is killed. It grows its
+// buffer itself, so the capacity never passes limit.
+type cappedOutput struct {
+	buf       []byte
+	limit     int
+	truncated bool
+	full      func()
+}
+
+func (c *cappedOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	if c.truncated {
+		return n, nil
+	}
+	if room := c.limit - len(c.buf); len(p) > room {
+		p = p[:room]
+		c.truncated = true
+		defer c.full()
+	}
+	if need := len(c.buf) + len(p); need > cap(c.buf) {
+		grown := make([]byte, len(c.buf), min(c.limit, max(need, 2*cap(c.buf), 4096)))
+		copy(grown, c.buf)
+		c.buf = grown
+	}
+	c.buf = append(c.buf, p...)
+	return n, nil
+}
+
+// runInGroup runs cmd in a process group of its own, killed with it when
+// cmd's context ends and once cmd has exited, so no background child
+// outlives the call.
+func runInGroup(cmd *exec.Cmd) error {
+	setProcessGroup(cmd)
+	err := cmd.Run()
+	if cmd.Process != nil {
+		killProcessGroup(cmd)
+	}
+	return err
+}
 
 // execTracker counts the capture_command_output commands running, so
 // serve can end them before it lifts the egress restriction they run
@@ -263,8 +320,7 @@ func (t *execTracker) stop() {
 }
 
 // StopExecs kills the capture_command_output commands still running, with
-// their process groups where they dropped privileges, refuses new ones,
-// and waits for them to end.
+// their process groups, refuses new ones, and waits for them to end.
 func StopExecs() { runningExecs.stop() }
 
 func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec ExecConfig, risk RiskScorer) Tool {
@@ -272,7 +328,9 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 		Name:     "capture_command_output",
 		Category: CategoryEvidence,
 		Description: "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). " +
-			"The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview.",
+			"The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview. " +
+			fmt.Sprintf("The command is killed after %s, or once its output passes %d MiB; ", commandTimeout, maxCaptureBytes/(1024*1024)) +
+			"the output so far is still saved, and the result marks it timed_out or truncated.",
 		Schema: obj(map[string]any{
 			"finding_id":  intp("finding to attach this evidence to"),
 			"command":     str("shell command to execute"),
@@ -329,39 +387,46 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				return errResult("the server is shutting down"), nil
 			}
 			defer done()
+			if ec.Drop {
+				defer holdDroppedRun(ec.UID)()
+			}
 			cmdCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 			defer cancel()
 			defer context.AfterFunc(stopCtx, cancel)()
 
-			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
+			args := []string{"-c", a.Command}
+			if ec.Drop {
+				args = []string{"-c", dropShell, "sh", a.Command}
+			}
+			cmd := exec.CommandContext(cmdCtx, "sh", args...)
 			cmd.Env = ExecEnv(os.Environ(), ec.Env)
 			cmd.WaitDelay = 2 * time.Second
-			var output []byte
+			out := &cappedOutput{limit: maxCaptureBytes, full: cancel}
+			cmd.Stdout, cmd.Stderr = out, out
 			var execErr error
 			if ec.Drop {
 				if wd, err := os.Getwd(); err == nil {
 					cmd.Env = append(cmd.Env, "HOME="+wd)
 				}
-				output, execErr = runDropped(cmd, ec.UID, ec.GID)
+				execErr = runDropped(cmd, ec.UID, ec.GID)
 			} else {
 				if home, ok := os.LookupEnv("HOME"); ok {
 					cmd.Env = append(cmd.Env, "HOME="+home)
 				}
-				output, execErr = cmd.CombinedOutput()
+				execErr = runInGroup(cmd)
 			}
 
-			exitCode := 0
-			if execErr != nil {
-				if exitErr, ok := execErr.(*exec.ExitError); ok {
-					exitCode = exitErr.ExitCode()
-				} else if stopCtx.Err() != nil {
-					return errResult("command stopped: the server is shutting down"), nil
-				} else if cmdCtx.Err() != nil {
-					return errResult("command timed out after 30s"), nil
-				} else {
-					return errResult("exec: " + execErr.Error()), nil
-				}
+			if stopCtx.Err() != nil {
+				return errResult("command stopped: the server is shutting down"), nil
 			}
+			if ctx.Err() != nil {
+				return errResult("command stopped: the call was canceled"), nil
+			}
+			if cmd.ProcessState == nil {
+				return errResult("exec: " + execErr.Error()), nil
+			}
+			exitCode := cmd.ProcessState.ExitCode()
+			timedOut := exitCode == -1 && !out.truncated && errors.Is(cmdCtx.Err(), context.DeadlineExceeded)
 
 			desc := a.Description
 			if desc == "" {
@@ -369,23 +434,33 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 			filename := "poc_" + sanitizeForFilename(desc) + ".txt"
 
-			header := fmt.Sprintf("$ %s\n# exit_code: %d\n# description: %s\n\n", a.Command, exitCode, desc)
-			content := header + string(output)
+			header := fmt.Sprintf("$ %s\n# exit_code: %d\n# description: %s\n", a.Command, exitCode, desc)
+			if timedOut {
+				header += fmt.Sprintf("# timed_out: killed after %s\n", commandTimeout)
+			}
+			if out.truncated {
+				header += fmt.Sprintf("# truncated: killed once its output passed %d bytes\n", maxCaptureBytes)
+			}
+			output := out.buf
+			content := io.MultiReader(strings.NewReader(header+"\n"), bytes.NewReader(output))
 
-			ev, err := es.Save(ctx, taskID, findingID, "poc_output", filename, strings.NewReader(content))
+			ev, err := es.Save(ctx, taskID, findingID, "poc_output", filename, content)
 			if err != nil {
 				return errResult("save evidence: " + err.Error()), nil
 			}
 
-			preview := string(output)
-			if len(preview) > 500 {
-				preview = preview[:500]
-			}
+			preview := output[:min(len(output), 500)]
 
 			res := map[string]any{
 				"evidence_id":    ev.ID,
 				"exit_code":      exitCode,
-				"output_preview": preview,
+				"output_preview": string(preview),
+			}
+			if timedOut {
+				res["timed_out"] = true
+			}
+			if out.truncated {
+				res["truncated"] = true
 			}
 			if risk != nil {
 				score, level, reasons := risk(a.Command)

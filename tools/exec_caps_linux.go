@@ -1,12 +1,10 @@
 package tools
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -64,15 +62,12 @@ func holdsSetpcap() bool {
 
 // runDropped runs cmd as uid and gid with the bounding set LimitExecCaps
 // leaves, in a process group of its own that is killed when cmd's context
-// ends, and returns its combined output. It starts cmd from a thread of
-// its own that is never unlocked, so the runtime discards the thread and
-// its reduced bounding set once the goroutine ends.
-func runDropped(cmd *exec.Cmd, uid, gid int) ([]byte, error) {
+// ends and once cmd has exited. It starts cmd from a thread of its own
+// that is never unlocked, so the runtime discards the thread and its
+// reduced bounding set once the goroutine ends.
+func runDropped(cmd *exec.Cmd, uid, gid int) error {
 	setCredential(cmd, uid, gid)
-	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	setProcessGroup(cmd)
 	started := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
@@ -83,8 +78,9 @@ func runDropped(cmd *exec.Cmd, uid, gid int) ([]byte, error) {
 		started <- cmd.Start()
 	}()
 	if err := <-started; err != nil {
-		return nil, err
+		return err
 	}
 	err := cmd.Wait()
-	return out.Bytes(), err
+	killProcessGroup(cmd)
+	return err
 }

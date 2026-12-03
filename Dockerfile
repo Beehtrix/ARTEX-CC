@@ -32,10 +32,12 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/SREsAreHumanToo/ARTEX-CC"
 # Claude Code's Bash tool needs bash; chat agents run their commands with it.
 # iptables installs the executor firewall ARTEX_EXEC_EGRESS asks for.
+# tini reaps the orphans executors leave, which would otherwise stay zombies
+# under serve and count toward the executors' process limit.
 # Bump with --build-arg or here, to a version from
 # `npm view @anthropic-ai/claude-code version`.
 ARG CLAUDE_CODE_VERSION=2.1.333
-RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tables \
+RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tables tini \
     && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 # --------------------------------------------------------- pentest tools ---
@@ -113,4 +115,4 @@ ENV ARTEX_PUBLIC_URL=http://localhost:9400 \
     NMAP_PRIVILEGED=1
 VOLUME ["/app/data"]
 EXPOSE 9400 8788
-ENTRYPOINT ["/app/docker-entrypoint.sh"]
+ENTRYPOINT ["/sbin/tini", "-s", "--", "/app/docker-entrypoint.sh"]
