@@ -277,6 +277,10 @@ func (f *fakeAuditor) Emit(stream audit.Stream, ev audit.Event) error {
 	return nil
 }
 
+func (f *fakeAuditor) Alert(stream audit.Stream, a audit.Alert) error {
+	return f.Emit(stream, a.Event())
+}
+
 func TestScopeEgressAlertsOnMove(t *testing.T) {
 	addr := "198.51.100.1"
 	lookup := func(context.Context, string) ([]netip.Addr, error) {

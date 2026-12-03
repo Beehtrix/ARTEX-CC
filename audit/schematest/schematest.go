@@ -34,6 +34,8 @@ var normalized = map[string]string{
 	"artex.exchange_id":        `"1767225600-0001"`,
 	"artex.duration_ns":        `1500000`,
 	"artex.heartbeat.uptime_s": `1`,
+	"artex.alert.first_seen":   `"2026-01-01T00:00:00.000000000Z"`,
+	"artex.alert.last_seen":    `"2026-01-01T00:00:00.000000000Z"`,
 }
 
 // Resource values for the audit.Log a fixture test opens, so the resource

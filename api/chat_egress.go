@@ -950,19 +950,22 @@ func EgressMoveAlert(auditor tools.AuditEmitter) func(DNSMove) {
 		} else {
 			body += "; reachable only through the recording proxy"
 		}
-		ev := audit.Event{Time: time.Now(), Severity: audit.SeverityWarn, Name: audit.EventAlert, Body: body, Attrs: map[string]any{
-			"security_rule.name":            "egress.scope_dns_moved",
-			"security_rule.description":     "In-scope domain resolved outside its pinned addresses and the IP scope",
-			"security_rule.category":        "scope",
-			"artex.alert.severity":          "warning",
-			"artex.scope_rule_kind":         m.Kind,
-			"artex.scope_rule":              m.Value,
-			"server.address":                m.Name,
-			"artex.egress.address":          m.Addr.String(),
-			"artex.egress.pinned_addresses": pinned,
-			"artex.egress.action":           action,
-		}}
-		if err := auditor.Emit(audit.StreamAgent, ev); err != nil {
+		a := audit.Alert{
+			Rule:     audit.Rule{Name: "egress.scope_dns_moved", Description: "In-scope domain resolved outside its pinned addresses and the IP scope", Category: "scope"},
+			Severity: audit.AlertWarning,
+			Reason:   body,
+			Domain:   audit.RegisteredDomain(m.Name),
+			NoDedup:  true,
+			Attrs: map[string]any{
+				"artex.scope_rule_kind":         m.Kind,
+				"artex.scope_rule":              m.Value,
+				"server.address":                m.Name,
+				"artex.egress.address":          m.Addr.String(),
+				"artex.egress.pinned_addresses": pinned,
+				"artex.egress.action":           action,
+			},
+		}
+		if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 			slog.Warn("could not record an egress DNS move in the audit log", "name", m.Name, "err", err)
 		}
 	}
@@ -989,13 +992,15 @@ type EgressFirewallEvent struct {
 }
 
 var egressFirewallRules = map[string]struct {
-	description, severity, log string
+	description string
+	severity    audit.AlertSeverity
+	log         string
 }{
-	EgressRestored:     {"Executor egress firewall changed and restored", "warning", "the executor egress firewall was changed by something else in the network namespace and has been put back"},
-	EgressStaleRemoved: {"Stale executor egress chain removed", "warning", "removed executor egress chains whose serve is gone"},
-	EgressUnverified:   {"Executor egress firewall could not be checked", "warning", "the executor egress firewall could not be checked; serve stops if it still cannot be"},
-	EgressContested:    {"Executor egress firewall repeatedly changed", "high", "the executor egress firewall keeps being changed by something else in the network namespace; executors may be unrestricted for a moment each time"},
-	EgressLost:         {"Executor egress firewall not restored or not verifiable", "high", "the executor egress firewall could not be put back or checked; executors' egress may be unrestricted, so serve stops"},
+	EgressRestored:     {"Executor egress firewall changed and restored", audit.AlertWarning, "the executor egress firewall was changed by something else in the network namespace and has been put back"},
+	EgressStaleRemoved: {"Stale executor egress chain removed", audit.AlertWarning, "removed executor egress chains whose serve is gone"},
+	EgressUnverified:   {"Executor egress firewall could not be checked", audit.AlertWarning, "the executor egress firewall could not be checked; serve stops if it still cannot be"},
+	EgressContested:    {"Executor egress firewall repeatedly changed", audit.AlertHigh, "the executor egress firewall keeps being changed by something else in the network namespace; executors may be unrestricted for a moment each time"},
+	EgressLost:         {"Executor egress firewall not restored or not verifiable", audit.AlertHigh, "the executor egress firewall could not be put back or checked; executors' egress may be unrestricted, so serve stops"},
 }
 
 // EgressFirewallAlert reports ev as an egress.firewall_<kind> artex.alert
@@ -1014,26 +1019,18 @@ func EgressFirewallAlert(auditor tools.AuditEmitter, chain string, ev EgressFire
 		body += fmt.Sprintf(" (%d times)", ev.Count)
 	}
 	attrs := map[string]any{
-		"security_rule.name":        "egress.firewall_" + ev.Kind,
-		"security_rule.description": r.description,
-		"security_rule.category":    "egress",
-		"artex.alert.severity":      r.severity,
-		"artex.egress.chain":        chain,
-		"artex.egress.occurrences":  ev.Count,
+		"artex.egress.chain":       chain,
+		"artex.egress.occurrences": ev.Count,
 	}
 	if len(ev.Details) > 0 {
 		attrs["artex.egress.details"] = ev.Details
-	}
-	severity := audit.SeverityWarn
-	if r.severity == "high" {
-		severity = audit.SeverityError
 	}
 	if ev.Err != nil {
 		args = append(args, "err", ev.Err)
 		body += ": " + ev.Err.Error()
 		attrs["error.message"] = ev.Err.Error()
 	}
-	if severity == audit.SeverityError {
+	if r.severity.Severity() == audit.SeverityError {
 		slog.Error(r.log, args...)
 	} else {
 		slog.Warn(r.log, args...)
@@ -1041,7 +1038,14 @@ func EgressFirewallAlert(auditor tools.AuditEmitter, chain string, ev EgressFire
 	if auditor == nil {
 		return
 	}
-	if err := auditor.Emit(audit.StreamAgent, audit.Event{Time: time.Now(), Severity: severity, Name: "artex.alert", Body: body, Attrs: attrs}); err != nil {
+	a := audit.Alert{
+		Rule:     audit.Rule{Name: "egress.firewall_" + ev.Kind, Description: r.description, Category: "egress"},
+		Severity: r.severity,
+		Reason:   body,
+		Attrs:    attrs,
+		NoDedup:  true,
+	}
+	if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 		slog.Warn("could not record an egress firewall change in the audit log", "chain", chain, "err", err)
 	}
 }

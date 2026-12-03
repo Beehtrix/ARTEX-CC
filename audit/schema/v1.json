@@ -125,10 +125,26 @@
     "security_rule.version": { "type": "string" },
     "security_rule.reference": { "type": "string" },
     "artex.alert.severity": { "enum": ["info", "notice", "warning", "high", "critical"] },
-    "artex.subject_event_id": { "$ref": "#/$defs/ulid" },
+    "artex.subject_event_id": { "description": "log.record.uid of the record that raised the alert.", "$ref": "#/$defs/ulid" },
+    "artex.alert.count": {
+      "description": "Times the alert's dedup key (signal, identity or anon, registered domain) has been raised in its current run, this one included.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "artex.alert.first_seen": { "$ref": "#/$defs/time" },
+    "artex.alert.last_seen": { "$ref": "#/$defs/time" },
+    "artex.alert.correlation": { "description": "The correlation that matched the alert and may have raised its severity.", "type": "string" },
+    "artex.alert.related_event_ids": {
+      "description": "artex.subject_event_id of the other alerts the correlation matched.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/ulid" }
+    },
     "artex.egress.address": { "type": "string" },
     "artex.egress.pinned_addresses": { "type": "array", "items": { "type": "string" } },
     "artex.egress.action": { "enum": ["proxy_only", "allowed"] },
+    "artex.egress.chain": { "type": "string" },
+    "artex.egress.details": { "type": "array", "items": { "type": "string" } },
+    "artex.egress.occurrences": { "type": "integer", "minimum": 1 },
     "artex.traffic.host": { "type": "string" },
     "artex.traffic.deleted": { "type": "integer", "minimum": 0 },
     "artex.traffic.kept": { "type": "integer", "minimum": 0 },
@@ -231,6 +247,7 @@
   ],
   "$defs": {
     "ulid": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+    "time": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{9}Z$" },
     "hmac": {
       "description": "128-bit keyed HMAC-SHA256 digest, hex.",
       "type": "string",

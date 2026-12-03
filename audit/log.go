@@ -43,6 +43,10 @@ type Options struct {
 	MaxLine   int
 	Heartbeat time.Duration
 	Sinks     []Sink
+	// Detectors run on every record but alerts and heartbeats; Correlations
+	// apply to every alert, whether a detector or Log.Alert raised it.
+	Detectors    []Detector
+	Correlations []Correlation
 
 	now func() time.Time
 }
@@ -51,6 +55,7 @@ type Options struct {
 type Log struct {
 	opts    Options
 	files   map[Stream]*file
+	detect  *detections
 	started time.Time
 	stop    chan struct{}
 	stopped sync.Once
@@ -96,7 +101,7 @@ func Open(opts Options) (*Log, error) {
 	if err := os.MkdirAll(opts.Dir, dirMode); err != nil {
 		return nil, fmt.Errorf("create audit directory: %w", err)
 	}
-	l := &Log{opts: opts, files: map[Stream]*file{}, started: opts.now(), stop: make(chan struct{})}
+	l := &Log{opts: opts, files: map[Stream]*file{}, detect: newDetections(opts), started: opts.now(), stop: make(chan struct{})}
 	for _, s := range Streams {
 		f := &file{log: l, stream: s, path: filepath.Join(opts.Dir, string(s)+".jsonl"), compressing: map[string]bool{}}
 		if err := f.open(l.started); err != nil {
@@ -113,7 +118,8 @@ func Open(opts Options) (*Log, error) {
 func (l *Log) Dir() string { return l.opts.Dir }
 
 // Emit writes ev to stream's file as one line, then hands the record to the
-// sinks. A sink error is logged; only a failed file write is returned.
+// sinks and the detectors. A sink error is logged; only a failed file write
+// is returned.
 func (l *Log) Emit(stream Stream, ev Event) error {
 	f, ok := l.files[stream]
 	if !ok {
@@ -128,16 +134,21 @@ func (l *Log) Emit(stream Stream, ev Event) error {
 			slog.Warn("audit sink write failed", "stream", stream, "err", err)
 		}
 	}
+	if ev.Name != EventAlert && ev.Name != EventHeartbeat {
+		l.runDetectors(rec)
+	}
 	return nil
 }
 
-// Close stops the heartbeat, closes the files, waits for pending compression
+// Close stops the heartbeat, writes the alert repeats not yet written, closes
+// the files, waits for pending compression
 // and closes the sinks. Calls after the first do nothing.
 func (l *Log) Close() error {
 	var err error
 	l.stopped.Do(func() {
 		close(l.stop)
 		l.beat.Wait()
+		l.flushAlerts(true)
 		err = l.closeFiles()
 		l.gzips.Wait()
 		for _, s := range l.opts.Sinks {
@@ -171,6 +182,7 @@ func (l *Log) heartbeat() {
 			return
 		case <-t.C:
 		}
+		l.flushAlerts(false)
 		now := l.opts.now()
 		for _, s := range Streams {
 			f := l.files[s]

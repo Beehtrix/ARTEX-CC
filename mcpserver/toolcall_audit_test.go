@@ -31,6 +31,10 @@ func (r *recordingEmitter) Emit(stream audit.Stream, ev audit.Event) error {
 	return nil
 }
 
+func (r *recordingEmitter) Alert(stream audit.Stream, a audit.Alert) error {
+	return r.Emit(stream, a.Event())
+}
+
 func (r *recordingEmitter) toolCalls() []audit.Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()

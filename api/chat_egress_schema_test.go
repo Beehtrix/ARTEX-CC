@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"testing"
@@ -29,4 +30,23 @@ func TestEgressMoveAlertMatchesSchema(t *testing.T) {
 
 	lines := schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 2)
 	schematest.Check(t, audit.EventAlert+".egress.scope_dns_moved", lines)
+}
+
+func TestEgressFirewallAlertMatchesSchema(t *testing.T) {
+	dir := t.TempDir()
+	log, err := audit.Open(audit.Options{
+		Dir:       dir,
+		Resource:  audit.Resource{ServiceVersion: schematest.ServiceVersion, InstanceID: schematest.InstanceID, EngagementID: 7},
+		Heartbeat: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	EgressFirewallAlert(log, "ARTEX-EXEC-0a1b2c3d", EgressFirewallEvent{Kind: EgressRestored, Details: []string{"iptables: jump to ARTEX-EXEC-0a1b2c3d missing from OUTPUT"}, Count: 3})
+	EgressFirewallAlert(log, "ARTEX-EXEC-0a1b2c3d", EgressFirewallEvent{Kind: EgressLost, Count: 1, Err: fmt.Errorf("%w: iptables-restore: exit status 1", ErrEgressUnconfined)})
+
+	lines := schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 2)
+	schematest.Check(t, audit.EventAlert+".egress.firewall", lines)
 }
