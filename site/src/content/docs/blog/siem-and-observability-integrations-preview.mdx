@@ -1,0 +1,44 @@
+---
+title: 'Watching the agents: a preview of ARTEX-CC integrations for SIEM and observability tools'
+description: ARTEX-CC now writes an audit log of what its agents do. New integration guides show how to ship it to Splunk, Elastic, CrowdStrike, Dynatrace, Datadog, Sentinel, Google SecOps, AWS and syslog SIEMs, using only standard log shippers.
+date: 2026-11-28
+lastUpdated: 2026-12-03
+draft: true
+authors: artex
+tags:
+  - integrations
+  - observability
+  - security
+excerpt: ARTEX-CC now writes an audit log of what its agents do, and a new Integrations section shows how to ship it to the SIEM or observability backend you already run. ARTEX writes JSONL files against a published schema; your shipper does the rest.
+head:
+  - tag: link
+    attrs:
+      rel: canonical
+      href: https://artex-cc.com/blog/siem-and-observability-integrations-preview/
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="caution" title="Preview">
+The audit log described here is on `main`. The first two alerts are in v0.12.0; tool call records, the `target` and `anthropic` streams and the published `artex.audit/v1` schema arrive with the next release. OTLP export, the HTTP sink and ARTEX's own metrics are still planned.
+</Aside>
+
+When Claude runs a pentest through ARTEX-CC, the engagement record says what the agents found. It does not say much about what they did on the way: which hosts they contacted, whether any of that was out of scope, or whether text on a target page talked one of them into sending something somewhere it should not go. Agents still need a person checking their work, and that person needs a record to check.
+
+The [audit log](/docs/configuration/#audit-log) is that record. ARTEX writes every request through its recording proxy, every MCP tool call and every Claude Code API exchange as an append-only record, in three streams (`target`, `agent` and `anthropic`), following a versioned [schema](/docs/audit-schema/) with a JSON Schema and golden fixtures. Two alerts exist today: `audit.tamper` when an agent clears recorded traffic, and `egress.scope_dns_moved` when an in-scope domain starts resolving somewhere it should not. Alerts for out-of-scope hosts, paste and webhook services, and stored credentials heading for the wrong host are planned.
+
+## No vendor code in ARTEX
+
+The records have to end up where a security or operations team already looks, and that is a long list. Rather than grow a client for each product, ARTEX writes JSONL files, one per stream, with OpenTelemetry field names, rotated so file tailers never read a line twice, and with sequence numbers and heartbeats so a lost record or a stalled shipper shows up as a gap rather than as quiet agents.
+
+Everything vendor-specific lives in the shipper: the vendor's own agent, an OpenTelemetry Collector, Vector or Fluent Bit. OTLP export, a plain HTTP sink and ARTEX's own metrics are planned; the guides keep them in clearly marked Planned sections until they exist.
+
+## The guides
+
+The new [Integrations](/docs/integrations/) section has a page for each route: the OpenTelemetry Collector, Vector and Fluent Bit as generic pipelines, then Splunk, Elastic, CrowdStrike (Falcon Next-Gen SIEM and LogScale, and why Falcon Complete is a service rather than a destination), Dynatrace, Datadog, Microsoft Sentinel, Google SecOps, AWS, and syslog SIEMs with CEF or LEEF. A [field mapping](/docs/integrations/field-mappings/) page lines the record names up with ECS, Splunk CIM, OCSF, CrowdStrike CPS and Google SecOps UDM.
+
+Each page says how its examples were checked. The Collector, Vector, Fluent Bit and Filebeat configs pass their own validators (`otelcol validate`, `vector validate`, `fluent-bit --dry-run`, `filebeat test config`), and the Collector, Vector and Fluent Bit pipelines were also run against sample records. Running them turned up a real bug: a redaction statement in an earlier version of our Collector config silently dropped the value it was meant to mask. The example records on the pages validate against the published schema. Everything else, including vendor query languages and parser formats, is written from vendor documentation and marked that way. None of it has been run against a live vendor account yet.
+
+A Grafana, Loki and Alloy example lives in a separate repository, [artex-cc-grafana-example](https://github.com/sresarehumantoo/artex-cc-grafana-example), with dashboards, alert rules and a standalone compose stack.
+
+If you run one of these products and try the configs, on `main` now or with the next release, or spot something wrong, open an issue.
