@@ -43,25 +43,34 @@ func publicProxy(addr string) string {
 	return addr
 }
 
-// containerRuntime reports which container runtime this process runs under, or
-// "" outside the ARTEX-CC image. The image sets ARTEX_CONTAINER=1, which
-// compose exec inherits; a toolbox, distrobox or CRI-O pod does not have it.
-// The marker files only choose the name: Docker creates /.dockerenv, Podman
-// creates /run/.containerenv.
-func containerRuntime() string {
-	return runtimeFromMarkers(os.Getenv("ARTEX_CONTAINER") != "", "/.dockerenv", "/run/.containerenv")
+// inImage reports whether this process runs in the ARTEX-CC image. The image
+// sets ARTEX_CONTAINER=1, which compose exec inherits; a toolbox, distrobox or
+// CRI-O pod does not have it.
+func inImage() bool {
+	return envEnabled("ARTEX_CONTAINER")
 }
 
+// containerRuntime reports which container runtime this process runs under, or
+// "" outside the ARTEX-CC image or under a runtime with neither marker.
+func containerRuntime() string {
+	return runtimeFromMarkers(inImage(), "/.dockerenv", "/run/.containerenv")
+}
+
+// runtimeFromMarkers names the runtime from its marker files: Docker creates
+// /.dockerenv, Podman creates /run/.containerenv. With neither it is some
+// other runtime (Kubernetes, nerdctl), where a compose hint would be wrong, so
+// it returns "".
 func runtimeFromMarkers(inImage bool, dockerMarker, podmanMarker string) string {
 	if !inImage {
 		return ""
 	}
-	if _, err := os.Stat(podmanMarker); err == nil {
-		if _, err := os.Stat(dockerMarker); err != nil {
-			return "podman"
-		}
+	if _, err := os.Stat(dockerMarker); err == nil {
+		return "docker"
 	}
-	return "docker"
+	if _, err := os.Stat(podmanMarker); err == nil {
+		return "podman"
+	}
+	return ""
 }
 
 func printWebInfo(w io.Writer, i webInfo) {
@@ -151,8 +160,7 @@ func cmdWebInfo(args []string) {
 	passwordSet, token := api.LoginState(*dataDir)
 	// Only inside the container does this process share serve's environment.
 	egress := ""
-	container := containerRuntime()
-	if container != "" {
+	if inImage() {
 		egress, _ = api.ResolveEgress(os.Getenv)
 	}
 	printWebInfo(os.Stdout, webInfo{
@@ -162,7 +170,7 @@ func cmdWebInfo(args []string) {
 		SetupToken:   token,
 		DataDir:      *dataDir,
 		ProxyAddr:    os.Getenv("ARTEX_PUBLIC_PROXY"),
-		Container:    container,
+		Container:    containerRuntime(),
 		Egress:       egress,
 	})
 }

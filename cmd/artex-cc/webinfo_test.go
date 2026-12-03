@@ -81,7 +81,7 @@ func TestRuntimeFromMarkers(t *testing.T) {
 		{true, dockerenv, missing, "docker"},
 		{true, missing, containerenv, "podman"},
 		{true, dockerenv, containerenv, "docker"},
-		{true, missing, missing, "docker"},
+		{true, missing, missing, ""},
 		{false, dockerenv, missing, ""},
 		{false, missing, containerenv, ""},
 	} {
@@ -92,13 +92,18 @@ func TestRuntimeFromMarkers(t *testing.T) {
 }
 
 func TestContainerRuntimeNeedsEnv(t *testing.T) {
-	t.Setenv("ARTEX_CONTAINER", "")
-	if got := containerRuntime(); got != "" {
-		t.Errorf("ARTEX_CONTAINER unset: containerRuntime() = %q, want empty", got)
+	for _, v := range []string{"", "0", "false"} {
+		t.Setenv("ARTEX_CONTAINER", v)
+		if inImage() {
+			t.Errorf("ARTEX_CONTAINER=%q: inImage() = true, want false", v)
+		}
+		if got := containerRuntime(); got != "" {
+			t.Errorf("ARTEX_CONTAINER=%q: containerRuntime() = %q, want empty", v, got)
+		}
 	}
 	t.Setenv("ARTEX_CONTAINER", "1")
-	if got := containerRuntime(); got != "docker" && got != "podman" {
-		t.Errorf("ARTEX_CONTAINER=1: containerRuntime() = %q, want docker or podman", got)
+	if !inImage() {
+		t.Error("ARTEX_CONTAINER=1: inImage() = false, want true")
 	}
 }
 
