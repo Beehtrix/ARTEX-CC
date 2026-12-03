@@ -73,14 +73,32 @@ func TestRuntimeFromMarkers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, tc := range []struct{ docker, podman, want string }{
-		{dockerenv, missing, "docker"},
-		{missing, containerenv, "podman"},
-		{missing, missing, ""},
+	for _, tc := range []struct {
+		inImage        bool
+		docker, podman string
+		want           string
+	}{
+		{true, dockerenv, missing, "docker"},
+		{true, missing, containerenv, "podman"},
+		{true, dockerenv, containerenv, "docker"},
+		{true, missing, missing, "docker"},
+		{false, dockerenv, missing, ""},
+		{false, missing, containerenv, ""},
 	} {
-		if got := runtimeFromMarkers(tc.docker, tc.podman); got != tc.want {
-			t.Errorf("runtimeFromMarkers(%q, %q) = %q, want %q", tc.docker, tc.podman, got, tc.want)
+		if got := runtimeFromMarkers(tc.inImage, tc.docker, tc.podman); got != tc.want {
+			t.Errorf("runtimeFromMarkers(%v, %q, %q) = %q, want %q", tc.inImage, tc.docker, tc.podman, got, tc.want)
 		}
+	}
+}
+
+func TestContainerRuntimeNeedsEnv(t *testing.T) {
+	t.Setenv("ARTEX_CONTAINER", "")
+	if got := containerRuntime(); got != "" {
+		t.Errorf("ARTEX_CONTAINER unset: containerRuntime() = %q, want empty", got)
+	}
+	t.Setenv("ARTEX_CONTAINER", "1")
+	if got := containerRuntime(); got != "docker" && got != "podman" {
+		t.Errorf("ARTEX_CONTAINER=1: containerRuntime() = %q, want docker or podman", got)
 	}
 }
 

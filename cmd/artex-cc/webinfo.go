@@ -44,20 +44,24 @@ func publicProxy(addr string) string {
 }
 
 // containerRuntime reports which container runtime this process runs under, or
-// "" outside a container. Docker creates /.dockerenv; Podman creates
-// /run/.containerenv.
+// "" outside the ARTEX-CC image. The image sets ARTEX_CONTAINER=1, which
+// compose exec inherits; a toolbox, distrobox or CRI-O pod does not have it.
+// The marker files only choose the name: Docker creates /.dockerenv, Podman
+// creates /run/.containerenv.
 func containerRuntime() string {
-	return runtimeFromMarkers("/.dockerenv", "/run/.containerenv")
+	return runtimeFromMarkers(os.Getenv("ARTEX_CONTAINER") != "", "/.dockerenv", "/run/.containerenv")
 }
 
-func runtimeFromMarkers(dockerMarker, podmanMarker string) string {
-	if _, err := os.Stat(dockerMarker); err == nil {
-		return "docker"
+func runtimeFromMarkers(inImage bool, dockerMarker, podmanMarker string) string {
+	if !inImage {
+		return ""
 	}
 	if _, err := os.Stat(podmanMarker); err == nil {
-		return "podman"
+		if _, err := os.Stat(dockerMarker); err != nil {
+			return "podman"
+		}
 	}
-	return ""
+	return "docker"
 }
 
 func printWebInfo(w io.Writer, i webInfo) {

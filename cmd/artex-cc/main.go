@@ -831,8 +831,9 @@ func cmdServe(args []string) {
 			proxyShown = publicProxy(t.Addr())
 		}
 		passwordSet, _ := api.LoginState(*dataDir)
+		container := containerRuntime()
 		egress := ""
-		if execCfg.Drop {
+		if container != "" && execCfg.Drop {
 			egress, _ = api.ResolveEgress(os.Getenv)
 		}
 		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
@@ -843,7 +844,7 @@ func cmdServe(args []string) {
 			SetupToken:   setupToken,
 			DataDir:      *dataDir,
 			ProxyAddr:    proxyShown,
-			Container:    containerRuntime(),
+			Container:    container,
 			Egress:       egress,
 		})
 		errCh := make(chan error, 1)
