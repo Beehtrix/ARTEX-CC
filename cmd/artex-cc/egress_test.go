@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/api"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -28,7 +34,7 @@ func TestSetupExecEgressRefusesWhatItCannotConfine(t *testing.T) {
 		t.Run(tc.mode+"/"+tc.pin, func(t *testing.T) {
 			t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
 			t.Setenv("ARTEX_EXEC_EGRESS_PIN", tc.pin)
-			remove, err := setupExecEgress(context.Background(), tc.ec, tc.proxy, noScope, nil)
+			remove, err := setupExecEgress(context.Background(), tc.ec, tc.proxy, noScope, nil, nil)
 			if remove != nil {
 				t.Fatal("expected no firewall")
 			}
@@ -53,14 +59,160 @@ func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
 	t.Cleanup(func() { canLimitExecCaps = orig })
 
 	t.Setenv("ARTEX_EXEC_EGRESS", "off")
-	if remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil); remove != nil || err != nil {
+	if remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil, nil); remove != nil || err != nil {
 		t.Fatalf("mode off without CAP_SETPCAP: %v", err)
 	}
 	for _, mode := range []string{"proxy", "scope"} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)
-		remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil)
+		remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil, nil)
 		if remove != nil || err == nil || !strings.Contains(err.Error(), "CAP_SETPCAP") {
 			t.Errorf("%s without CAP_SETPCAP: err = %v", mode, err)
 		}
+	}
+}
+
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+func newTestChecker(update func() ([]api.EgressRepair, error), events *[]api.EgressFirewallEvent) (*egressChecker, *fakeClock) {
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	c := newEgressChecker(update, func(ev api.EgressFirewallEvent) { *events = append(*events, ev) })
+	c.now = clock.now
+	c.delay = 0
+	return c, clock
+}
+
+func kinds(events []api.EgressFirewallEvent) []string {
+	var out []string
+	for _, ev := range events {
+		out = append(out, fmt.Sprintf("%s:%d", ev.Kind, ev.Count))
+	}
+	return out
+}
+
+func TestEgressChecker(t *testing.T) {
+	unconfined := fmt.Errorf("%w: iptables: failed", api.ErrEgressUnconfined)
+	unverified := fmt.Errorf("%w: iptables: failed", api.ErrEgressUnverified)
+	restored := []api.EgressRepair{{Kind: api.EgressRestored, Detail: "iptables: the jump to the chain was missing"}}
+	type check struct {
+		results []error
+		ok      bool
+	}
+	for _, tc := range []struct {
+		name   string
+		checks []check
+		events []string
+	}{
+		{"intact", []check{{[]error{nil}, true}}, []string{"restored:1"}},
+		{"scope change failed", []check{{[]error{errors.New("restore failed")}, true}}, nil},
+		{"put back on a retry", []check{{[]error{unconfined, nil}, true}}, []string{"restored:1"}},
+		{"cannot be put back", []check{{[]error{unconfined, unconfined, unconfined}, false}}, []string{"lost:1"}},
+		{"unverified three checks in a row", []check{{[]error{unverified}, true}, {[]error{unverified}, true}, {[]error{unverified}, false}}, []string{"unverified:1", "lost:1"}},
+		{"unverified streak broken", []check{{[]error{unverified}, true}, {[]error{unverified}, true}, {[]error{nil}, true}, {[]error{unverified}, true}, {[]error{unverified}, true}}, []string{"unverified:1", "restored:1"}},
+		{"unconfined and unverified at once", []check{{[]error{errors.Join(unverified, unconfined), errors.Join(unverified, unconfined), errors.Join(unverified, unconfined)}, false}}, []string{"lost:1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []api.EgressFirewallEvent
+			var results []error
+			calls := 0
+			c, _ := newTestChecker(func() ([]api.EgressRepair, error) {
+				err := results[calls]
+				calls++
+				if err == nil {
+					return restored, nil
+				}
+				return nil, err
+			}, &events)
+			for i, ch := range tc.checks {
+				results, calls = ch.results, 0
+				if ok := c.check(context.Background()); ok != ch.ok || calls != len(ch.results) {
+					t.Errorf("check %d: ok %v after %d updates, want %v after %d", i, ok, calls, ch.ok, len(ch.results))
+				}
+			}
+			if got := kinds(events); !slices.Equal(got, tc.events) {
+				t.Errorf("events %v, want %v", got, tc.events)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var events []api.EgressFirewallEvent
+	calls := 0
+	c, _ := newTestChecker(func() ([]api.EgressRepair, error) { calls++; return nil, unconfined }, &events)
+	c.delay = time.Hour
+	if !c.check(ctx) || calls != 1 || len(events) != 0 {
+		t.Errorf("a canceled check kept retrying or failed closed: %d calls, %v", calls, kinds(events))
+	}
+}
+
+func TestEgressCheckerThrottlesAlerts(t *testing.T) {
+	var events []api.EgressFirewallEvent
+	var repairs []api.EgressRepair
+	c, clock := newTestChecker(func() ([]api.EgressRepair, error) { return repairs, nil }, &events)
+	missing := []api.EgressRepair{{Kind: api.EgressRestored, Detail: "iptables: the jump to the chain was missing"}}
+	changed := []api.EgressRepair{{Kind: api.EgressRestored, Detail: "iptables: the chain's rules were changed"}}
+
+	for i := range execEgressContested - 1 {
+		repairs = missing
+		if i == 2 {
+			repairs = changed
+		}
+		c.check(context.Background())
+		clock.t = clock.t.Add(execEgressCheck)
+	}
+	if got := kinds(events); !slices.Equal(got, []string{"restored:1", "restored:1"}) {
+		t.Fatalf("within a minute: %v", got)
+	}
+	repairs = missing
+	c.check(context.Background())
+	want := []string{"restored:1", "restored:1", fmt.Sprintf("contested:%d", execEgressContested)}
+	if got := kinds(events); !slices.Equal(got, want) {
+		t.Fatalf("after %d restores in a minute: %v", execEgressContested, got)
+	}
+	for range 7 {
+		clock.t = clock.t.Add(execEgressCheck)
+		c.check(context.Background())
+	}
+	if got := kinds(events); !slices.Equal(got, want) {
+		t.Fatalf("more restores within the same minute: %v", got)
+	}
+	repairs = nil
+	clock.t = clock.t.Add(execEgressAlertEvery)
+	c.check(context.Background())
+	if got := kinds(events); !slices.Equal(got[3:], []string{fmt.Sprintf("restored:%d", execEgressContested-2+7)}) {
+		t.Fatalf("after the minute: %v", got)
+	}
+	clock.t = clock.t.Add(execEgressAlertEvery)
+	c.check(context.Background())
+	repairs = missing
+	c.check(context.Background())
+	if got := kinds(events); len(got) != 5 || got[4] != "restored:1" || len(c.throttled) != 1 {
+		t.Fatalf("a quiet minute later: %v, %d held", got, len(c.throttled))
+	}
+}
+
+func TestRunEgressLoopsChecksWhileRefreshBlocks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	var once sync.Once
+	checks := 0
+	ok := runEgressLoops(ctx, time.Millisecond, time.Millisecond, func() bool {
+		checks++
+		if checks == 1 {
+			select {
+			case <-started:
+			case <-ctx.Done():
+			}
+		}
+		return checks < 50
+	}, func(ctx context.Context) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+	})
+	if ok || checks != 50 || ctx.Err() != nil {
+		t.Errorf("ok %v after %d checks with the refresh blocked (%v)", ok, checks, ctx.Err())
 	}
 }

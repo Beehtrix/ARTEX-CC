@@ -700,3 +700,30 @@ func TestUsageGate(t *testing.T) {
 		t.Errorf("unknown conversation = %q", msg)
 	}
 }
+
+func TestRunnerKillAllSkipsTheGrace(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.r.now = time.Now
+	ignoring := writeFakeClaude(t, "trap '' INT TERM\nwhile read -r line; do printf '%s\\n' \"$line\" >> '"+h.received+"'; done\n")
+	h.r.claudeBin = ignoring
+	id := h.startBusy(t)
+
+	start := time.Now()
+	h.r.KillAll()
+	if took := time.Since(start); took >= stopGracePeriod {
+		t.Fatalf("KillAll took %s", took)
+	}
+	if h.r.Running(id) {
+		t.Fatal("still running after KillAll")
+	}
+	if h.linesContaining("shutting down") != 0 {
+		t.Error("KillAll gave a wrap-up")
+	}
+	conv, err := h.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Start(context.Background(), conv.ID, "", "", ""); err == nil {
+		t.Error("a start after KillAll was accepted")
+	}
+}

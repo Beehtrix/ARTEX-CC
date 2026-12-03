@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -42,11 +43,11 @@ func TestEgressRules(t *testing.T) {
 	allow := []netip.Prefix{netip.MustParsePrefix("10.10.0.0/24"), netip.MustParsePrefix("2001:db8:1::/64")}
 	want4 := `*filter
 :ARTEX-EXEC - [0:0]
--A ARTEX-EXEC -o lo -j ACCEPT
--A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
--A ARTEX-EXEC -d 192.0.2.53/32 -p udp --dport 53 -j ACCEPT
--A ARTEX-EXEC -d 192.0.2.53/32 -p tcp --dport 53 -j ACCEPT
--A ARTEX-EXEC -d 10.10.0.0/24 -j ACCEPT
+-A ARTEX-EXEC -o lo -j RETURN
+-A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A ARTEX-EXEC -d 192.0.2.53/32 -p udp --dport 53 -j RETURN
+-A ARTEX-EXEC -d 192.0.2.53/32 -p tcp --dport 53 -j RETURN
+-A ARTEX-EXEC -d 10.10.0.0/24 -j RETURN
 -A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
 COMMIT
@@ -56,17 +57,22 @@ COMMIT
 	}
 	want6 := `*filter
 :ARTEX-EXEC - [0:0]
--A ARTEX-EXEC -o lo -j ACCEPT
--A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
--A ARTEX-EXEC -d 2001:db8::53/128 -p udp --dport 53 -j ACCEPT
--A ARTEX-EXEC -d 2001:db8::53/128 -p tcp --dport 53 -j ACCEPT
--A ARTEX-EXEC -d 2001:db8:1::/64 -j ACCEPT
+-A ARTEX-EXEC -o lo -j RETURN
+-A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A ARTEX-EXEC -d 2001:db8::53/128 -p udp --dport 53 -j RETURN
+-A ARTEX-EXEC -d 2001:db8::53/128 -p tcp --dport 53 -j RETURN
+-A ARTEX-EXEC -d 2001:db8:1::/64 -j RETURN
 -A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -j REJECT --reject-with icmp6-port-unreachable
 COMMIT
 `
 	if got := egressRules(true, "ARTEX-EXEC", ns, nil, allow); got != want6 {
 		t.Errorf("IPv6 rules:\n%s\nwant:\n%s", got, want6)
+	}
+	for _, v6 := range []bool{false, true} {
+		if got := egressRules(v6, "ARTEX-EXEC", ns, []netip.AddrPort{netip.MustParseAddrPort("192.0.2.80:8788"), netip.MustParseAddrPort("[2001:db8::80]:8788")}, allow); strings.Contains(got, "ACCEPT") {
+			t.Errorf("the chain accepts traffic, which would skip the rest of OUTPUT:\n%s", got)
+		}
 	}
 	if got := egressRules(false, "ARTEX-EXEC", nil, nil, nil); strings.Contains(got, " -d ") {
 		t.Errorf("proxy mode without resolvers allows a destination:\n%s", got)
@@ -77,9 +83,9 @@ func TestEgressRulesProxyBeyondLoopback(t *testing.T) {
 	proxies := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.80:8788"), netip.MustParseAddrPort("[2001:db8::80]:8788")}
 	want4 := `*filter
 :ARTEX-EXEC - [0:0]
--A ARTEX-EXEC -o lo -j ACCEPT
--A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
--A ARTEX-EXEC -d 192.0.2.80/32 -p tcp --dport 8788 -j ACCEPT
+-A ARTEX-EXEC -o lo -j RETURN
+-A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A ARTEX-EXEC -d 192.0.2.80/32 -p tcp --dport 8788 -j RETURN
 -A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
 -A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
 COMMIT
@@ -87,7 +93,7 @@ COMMIT
 	if got := egressRules(false, "ARTEX-EXEC", nil, proxies, nil); got != want4 {
 		t.Errorf("IPv4 rules:\n%s\nwant:\n%s", got, want4)
 	}
-	if got := egressRules(true, "ARTEX-EXEC", nil, proxies, nil); !strings.Contains(got, "-A ARTEX-EXEC -d 2001:db8::80/128 -p tcp --dport 8788 -j ACCEPT\n") || strings.Contains(got, "192.0.2.80") {
+	if got := egressRules(true, "ARTEX-EXEC", nil, proxies, nil); !strings.Contains(got, "-A ARTEX-EXEC -d 2001:db8::80/128 -p tcp --dport 8788 -j RETURN\n") || strings.Contains(got, "192.0.2.80") {
 		t.Errorf("IPv6 rules:\n%s", got)
 	}
 }
@@ -377,6 +383,8 @@ type fakeFirewall struct {
 	live     map[int]bool
 	ipv6     bool
 	warnings []string
+	sweeps   [][2]int
+	sweepErr error
 }
 
 func newFakeFirewall() *fakeFirewall {
@@ -388,18 +396,72 @@ func newFakeFirewall() *fakeFirewall {
 			c += " <" + strings.Join(strings.Split(strings.TrimSuffix(stdin, "\n"), "\n"), " | ")
 		}
 		ff.calls = append(ff.calls, c)
-		if ff.failing[args[0]+" "+args[1]] {
+		if ff.failing[args[0]+" "+args[1]] || ff.failing[strings.Join(args, " ")] {
 			return "", errors.New("failed")
 		}
-		if args[1] == "-S" {
+		if args[1] == "-S" && len(args) == 2 {
 			return ff.listing[args[0]], nil
+		}
+		if args[1] == "-S" {
+			return listOneChain(ff.listing[args[0]], args[0], args[2])
 		}
 		return "", nil
 	}
 	ff.alive = func(pid int) bool { return ff.live[pid] }
 	ff.ipv6InUse = func() bool { return ff.ipv6 }
 	ff.warn = func(msg string, _ ...any) { ff.warnings = append(ff.warnings, msg) }
+	ff.sweep = func(from, to int) (int, error) {
+		ff.sweeps = append(ff.sweeps, [2]int{from, to})
+		return 0, ff.sweepErr
+	}
 	return ff
+}
+
+// listOneChain is what iptables -S chain prints, given iptables -S output:
+// the chain's policy or -N line and its rules, or the error for a chain
+// that does not exist.
+func listOneChain(listing, cmd, chain string) (string, error) {
+	var out string
+	found := false
+	for line := range strings.SplitSeq(listing, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == chain {
+			out += line + "\n"
+			found = found || f[0] == "-N" || f[0] == "-P"
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("%s -S %s: exit status 1: %s: No chain/target/match by that name.", cmd, chain, cmd)
+	}
+	return out, nil
+}
+
+// listInstalled makes iptables -S and ip6tables -S list the firewall as
+// installed with allow, written the way iptables prints it, after a Docker
+// rule already in OUTPUT.
+func (ff *fakeFirewall) listInstalled(allow []netip.Prefix) {
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, allow, ff.jumpLine())
+	}
+}
+
+func (ff *fakeFirewall) jumpLine() string {
+	return `-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=100:pidns=4026531836" -j ` + ff.chain
+}
+
+func (ff *fakeFirewall) listingWith(v6 bool, allow []netip.Prefix, output ...string) string {
+	out := "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n-N DOCKER\n-N " + ff.chain + "\n"
+	for _, l := range output {
+		out += l + "\n"
+	}
+	out += "-A OUTPUT -d 127.0.0.11/32 -j DOCKER\n"
+	r := strings.NewReplacer("-p udp --dport", "-p udp -m udp --dport", "-p tcp --dport", "-p tcp -m tcp --dport", "ESTABLISHED,RELATED", "RELATED,ESTABLISHED")
+	for line := range strings.SplitSeq(egressRules(v6, ff.chain, ff.nameservers, ff.proxies, allow), "\n") {
+		if strings.HasPrefix(line, "-A ") {
+			out += r.Replace(line) + "\n"
+		}
+	}
+	return out
 }
 
 func (ff *fakeFirewall) restores(cmd string) []string {
@@ -428,12 +490,14 @@ func TestExecFirewall(t *testing.T) {
 		t.Error("IPv4Only after a full install")
 	}
 
+	ff.listInstalled(nil)
 	ff.calls = nil
-	if err := ff.Update(nil); err != nil || len(ff.calls) != 0 {
-		t.Errorf("unchanged update ran %v, %v", ff.calls, err)
+	if restored, err := ff.Update(nil); err != nil || restored != nil || !slices.Equal(ff.calls, []string{"iptables -S OUTPUT", "iptables -S ARTEX-EXEC-0a1b2c3d", "ip6tables -S OUTPUT", "ip6tables -S ARTEX-EXEC-0a1b2c3d"}) {
+		t.Errorf("unchanged update ran %v, %v, %v", ff.calls, restored, err)
 	}
-	if err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || len(ff.calls) != 2 || strings.Contains(strings.Join(ff.calls, ""), "-I OUTPUT") {
-		t.Errorf("changed update ran %v, %v", ff.calls, err)
+	ff.calls = nil
+	if restored, err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || restored != nil || len(ff.restores("iptables-restore")) != 1 || len(ff.restores("ip6tables-restore")) != 0 || strings.Contains(strings.Join(ff.restores("iptables-restore"), ""), "OUTPUT") {
+		t.Errorf("changed update ran %v, %v, %v", ff.calls, restored, err)
 	}
 
 	ff.calls = nil
@@ -448,6 +512,250 @@ func TestExecFirewall(t *testing.T) {
 	}
 	if !slices.Equal(ff.calls, want) {
 		t.Errorf("remove:\n%s\nwant:\n%s", strings.Join(ff.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func repairDetails(repairs []EgressRepair) []string {
+	var out []string
+	for _, r := range repairs {
+		out = append(out, r.Kind+" "+r.Detail)
+	}
+	return out
+}
+
+func TestExecFirewallUpdatePutsBackWhatWasRemoved(t *testing.T) {
+	allow := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
+	jump := "-m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=100:pidns=4026531836 -j ARTEX-EXEC-0a1b2c3d"
+	acceptChain := "-N ARTEX-EXEC-0f0f0f0f\n-A ARTEX-EXEC-0f0f0f0f -d 10.9.0.0/16 -j ACCEPT\n-A ARTEX-EXEC-0f0f0f0f -j REJECT\n"
+	foreign := `-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=9999" -j ARTEX-EXEC-0f0f0f0f`
+	for _, tc := range []struct {
+		name     string
+		listing  func(ff *fakeFirewall) string
+		hook     bool
+		deletes  int
+		restored string
+	}{
+		{"OUTPUT flushed", func(ff *fakeFirewall) string { return ff.listingWith(false, allow) }, true, 0, "jump to the chain was missing"},
+		{"chain deleted", func(ff *fakeFirewall) string {
+			return strings.ReplaceAll(strings.ReplaceAll(ff.listingWith(false, nil), "-A "+ff.chain, "#"), "-N "+ff.chain, "#")
+		}, true, 0, "jump to the chain was missing"},
+		{"rule inserted above the jump", func(ff *fakeFirewall) string {
+			return ff.listingWith(false, allow, "-A OUTPUT -j ACCEPT", ff.jumpLine())
+		}, true, 1, "a rule above the jump"},
+		{"another serve's chain that accepts above the jump", func(ff *fakeFirewall) string {
+			return ff.listingWith(false, allow, foreign, ff.jumpLine()) + acceptChain
+		}, true, 1, "the egress chain ARTEX-EXEC-0f0f0f0f above the jump could let executors out"},
+		{"another serve's chain that goes to another chain above the jump", func(ff *fakeFirewall) string {
+			return ff.listingWith(false, allow, foreign, ff.jumpLine()) + "-N ARTEX-EXEC-0f0f0f0f\n-A ARTEX-EXEC-0f0f0f0f -g DOCKER\n"
+		}, true, 1, "could let executors out"},
+		{"jump duplicated", func(ff *fakeFirewall) string {
+			return ff.listingWith(false, allow, ff.jumpLine(), ff.jumpLine())
+		}, true, 2, "duplicated"},
+		{"jump on other uids", func(ff *fakeFirewall) string {
+			return ff.listingWith(false, allow, strings.Replace(ff.jumpLine(), "10001-60000", "10001", 1))
+		}, true, 1, "the jump to the chain was changed"},
+		{"chain flushed", func(ff *fakeFirewall) string {
+			return strings.ReplaceAll(ff.listingWith(false, allow, ff.jumpLine()), "-A "+ff.chain, "#")
+		}, false, 0, "chain's rules were changed"},
+		{"chain rule turned to ACCEPT", func(ff *fakeFirewall) string {
+			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-d 10.0.0.0/24 -j RETURN", "-d 10.0.0.0/24 -j ACCEPT", 1)
+		}, false, 0, "chain's rules were changed"},
+		{"loopback rule negated", func(ff *fakeFirewall) string {
+			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-o lo -j RETURN", "! -o lo -j RETURN", 1)
+		}, false, 0, "chain's rules were changed"},
+		{"conntrack states negated", func(ff *fakeFirewall) string {
+			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "--ctstate", "! --ctstate", 1)
+		}, false, 0, "chain's rules were changed"},
+		{"reject narrowed to another uid", func(ff *fakeFirewall) string {
+			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-A "+ff.chain+" -j REJECT", "-A "+ff.chain+" -m owner --uid-owner 1 -j REJECT", 1)
+		}, false, 0, "chain's rules were changed"},
+		{"tcp reject given a port", func(ff *fakeFirewall) string {
+			return strings.Replace(ff.listingWith(false, allow, ff.jumpLine()), "-p tcp -j REJECT", "-p tcp -m tcp --dport 1 -j REJECT", 1)
+		}, false, 0, "chain's rules were changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := newFakeFirewall()
+			if err := ff.Install(allow); err != nil {
+				t.Fatal(err)
+			}
+			ff.listInstalled(allow)
+			ff.listing["iptables"] = tc.listing(ff)
+			ff.calls = nil
+			repairs, err := ff.Update(allow)
+			if err != nil || len(repairs) != 1 || repairs[0].Kind != EgressRestored || !strings.HasPrefix(repairs[0].Detail, "iptables: ") || !strings.Contains(repairs[0].Detail, tc.restored) {
+				t.Fatalf("repairs %q, %v", repairDetails(repairs), err)
+			}
+			got := ff.restores("iptables-restore")
+			if len(got) != 1 || len(ff.restores("ip6tables-restore")) != 0 {
+				t.Fatalf("restores:\n%s", strings.Join(ff.calls, "\n"))
+			}
+			if !strings.Contains(got[0], ":ARTEX-EXEC-0a1b2c3d - [0:0] | -A ARTEX-EXEC-0a1b2c3d -o lo -j RETURN") || !strings.Contains(got[0], "-d 10.0.0.0/24 -j RETURN") {
+				t.Errorf("the chain was not reloaded:\n%s", got[0])
+			}
+			if hooked := strings.HasSuffix(got[0], " | -I OUTPUT 1 "+jump+" | COMMIT"); hooked != tc.hook {
+				t.Errorf("jump reinserted %v, want %v:\n%s", hooked, tc.hook, got[0])
+			}
+			if n := strings.Count(got[0], "| -D OUTPUT "); n != tc.deletes {
+				t.Errorf("%d jumps deleted, want %d:\n%s", n, tc.deletes, got[0])
+			}
+			if i, j := strings.Index(got[0], "-D OUTPUT"), strings.Index(got[0], "-I OUTPUT"); i > j {
+				t.Errorf("a jump is deleted after the new one is inserted:\n%s", got[0])
+			}
+		})
+	}
+}
+
+func TestExecFirewallUpdateFailures(t *testing.T) {
+	setup := func() *fakeFirewall {
+		ff := newFakeFirewall()
+		if err := ff.Install(nil); err != nil {
+			t.Fatal(err)
+		}
+		ff.listInstalled(nil)
+		return ff
+	}
+
+	ff := setup()
+	ff.listing["ip6tables"] = ff.listingWith(true, nil)
+	ff.failing["ip6tables-restore --noflush"] = true
+	repairs, err := ff.Update(nil)
+	if !errors.Is(err, ErrEgressUnconfined) || repairs != nil {
+		t.Errorf("a jump that could not be put back: %q, %v", repairDetails(repairs), err)
+	}
+	ff.failing = map[string]bool{}
+	ff.calls = nil
+	if repairs, err := ff.Update(nil); err != nil || len(repairs) != 1 || len(ff.restores("ip6tables-restore")) != 1 {
+		t.Errorf("the next update did not put the jump back: %q, %v\n%s", repairDetails(repairs), err, strings.Join(ff.calls, "\n"))
+	}
+
+	ff = setup()
+	ff.listing["iptables"] = strings.ReplaceAll(ff.listing["iptables"], "-A "+ff.chain, "#")
+	ff.failing["iptables-restore --noflush"] = true
+	if _, err := ff.Update(nil); !errors.Is(err, ErrEgressUnconfined) {
+		t.Errorf("a flushed chain that could not be reloaded: %v", err)
+	}
+	if _, err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); !errors.Is(err, ErrEgressUnconfined) {
+		t.Errorf("a flushed chain that could not be reloaded on a scope change: %v", err)
+	}
+
+	ff = setup()
+	ff.failing["iptables-restore --noflush"] = true
+	if _, err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err == nil || errors.Is(err, ErrEgressUnconfined) || errors.Is(err, ErrEgressUnverified) {
+		t.Errorf("a failed scope change on an intact chain: %v", err)
+	}
+	if _, err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err == nil || errors.Is(err, ErrEgressUnconfined) {
+		t.Errorf("a second failed scope change on the still intact chain: %v", err)
+	}
+
+	for _, failing := range []string{"iptables -S", "iptables -S ARTEX-EXEC-0a1b2c3d"} {
+		ff = setup()
+		ff.failing[failing] = true
+		if _, err := ff.Update(nil); !errors.Is(err, ErrEgressUnverified) || errors.Is(err, ErrEgressUnconfined) {
+			t.Errorf("a failed %s: %v\n%s", failing, err, strings.Join(ff.calls, "\n"))
+		}
+	}
+
+	ff = setup()
+	other := `-A OUTPUT -m owner --uid-owner 70001-80000 -m comment --comment "artex-cc:pid=300:pidns=9999" -j ARTEX-EXEC-0f0f0f0f`
+	ff.listing["iptables"] = ff.listingWith(false, nil, other, ff.jumpLine()) + "-N ARTEX-EXEC-0f0f0f0f\n-A ARTEX-EXEC-0f0f0f0f -j REJECT\n"
+	ff.failing["iptables -S ARTEX-EXEC-0f0f0f0f"] = true
+	if _, err := ff.Update(nil); !errors.Is(err, ErrEgressUnverified) {
+		t.Errorf("another serve's chain that could not be listed: %v", err)
+	}
+}
+
+func TestExecFirewallUpdateBelowOtherServes(t *testing.T) {
+	ff := newFakeFirewall()
+	ff.live[200] = true
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	other := `-A OUTPUT -m owner --uid-owner 70001-80000 -m comment --comment "artex-cc:pid=200:pidns=4026531836" -j ARTEX-EXEC-0f0f0f0f`
+	foreign := `-A OUTPUT -m owner --uid-owner 90001-99999 -m comment --comment "artex-cc:pid=200:pidns=9999" -j ARTEX-EXEC-0e0e0e0e`
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, nil, other, foreign, ff.jumpLine()) +
+			"-N ARTEX-EXEC-0f0f0f0f\n-A ARTEX-EXEC-0f0f0f0f -o lo -j RETURN\n-A ARTEX-EXEC-0f0f0f0f -p tcp -j REJECT --reject-with tcp-reset\n-N ARTEX-EXEC-0e0e0e0e\n-A ARTEX-EXEC-0e0e0e0e -j DROP\n"
+	}
+	ff.calls = nil
+	if repairs, err := ff.Update(nil); err != nil || repairs != nil || len(ff.restores("iptables-restore")) != 0 {
+		t.Errorf("a jump below other live serves' jumps was put back: %q, %v\n%s", repairDetails(repairs), err, strings.Join(ff.calls, "\n"))
+	}
+	ff.listing["iptables"] = ff.listingWith(false, nil, other, "-A OUTPUT -j ACCEPT", ff.jumpLine()) + "-N ARTEX-EXEC-0f0f0f0f\n-A ARTEX-EXEC-0f0f0f0f -j REJECT\n"
+	if repairs, err := ff.Update(nil); err != nil || len(repairs) != 1 {
+		t.Errorf("a jump below another rule was not put back: %q, %v", repairDetails(repairs), err)
+	}
+}
+
+func TestExecFirewallUpdateRemovesStaleChains(t *testing.T) {
+	ff := newFakeFirewall()
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	dead := `-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-0dead000`
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, nil, dead, "-A OUTPUT -m owner --uid-owner 10001-60000 -j ARTEX-EXEC", ff.jumpLine()) +
+			"-N ARTEX-EXEC-0dead000\n-A ARTEX-EXEC-0dead000 -j ACCEPT\n-N ARTEX-EXEC\n-A ARTEX-EXEC -j ACCEPT\n"
+	}
+	ff.calls = nil
+	repairs, err := ff.Update(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"stale_removed iptables: removed the egress chain ARTEX-EXEC-0dead000, whose serve is gone",
+		"stale_removed iptables: removed the egress chain ARTEX-EXEC, whose serve is gone",
+		"stale_removed ip6tables: removed the egress chain ARTEX-EXEC-0dead000, whose serve is gone",
+		"stale_removed ip6tables: removed the egress chain ARTEX-EXEC, whose serve is gone",
+	}
+	if got := repairDetails(repairs); !slices.Equal(got, want) {
+		t.Errorf("repairs %q, want %q", got, want)
+	}
+	if got := ff.restores("iptables-restore"); len(got) != 2 || !strings.Contains(got[0], "-X ARTEX-EXEC-0dead000") || !strings.Contains(got[1], "-X ARTEX-EXEC |") {
+		t.Errorf("restores:\n%s", strings.Join(ff.calls, "\n"))
+	}
+
+	ff.listing["iptables"] = ff.listingWith(false, nil, "-A OUTPUT -j ARTEX-EXEC", ff.jumpLine()) + "-N ARTEX-EXEC\n-A ARTEX-EXEC -j REJECT\n"
+	ff.failing["iptables-restore --noflush"] = true
+	if _, err := ff.Update(nil); !errors.Is(err, ErrEgressUnconfined) {
+		t.Errorf("a shared chain that could not be removed and sits above the jump: %v", err)
+	}
+}
+
+func TestEgressFirewallAlert(t *testing.T) {
+	rec := &fakeAuditor{}
+	for _, ev := range []EgressFirewallEvent{
+		{Kind: EgressRestored, Details: []string{"iptables: x"}, Count: 3},
+		{Kind: EgressStaleRemoved, Details: []string{"iptables: y"}, Count: 1},
+		{Kind: EgressUnverified, Count: 1, Err: fmt.Errorf("%w: listing", ErrEgressUnverified)},
+		{Kind: EgressContested, Details: []string{"iptables: x"}, Count: 12},
+		{Kind: EgressLost, Count: 1, Err: fmt.Errorf("%w: boom", ErrEgressUnconfined)},
+	} {
+		EgressFirewallAlert(rec, "ARTEX-EXEC-0a1b2c3d", ev)
+	}
+	if len(rec.events) != 5 || slices.ContainsFunc(rec.streams, func(s audit.Stream) bool { return s != audit.StreamAgent }) {
+		t.Fatalf("events %+v", rec.events)
+	}
+	for i, want := range []struct {
+		rule     string
+		sev      audit.Severity
+		severity string
+	}{
+		{"egress.firewall_restored", audit.SeverityWarn, "warning"},
+		{"egress.firewall_stale_removed", audit.SeverityWarn, "warning"},
+		{"egress.firewall_unverified", audit.SeverityWarn, "warning"},
+		{"egress.firewall_contested", audit.SeverityError, "high"},
+		{"egress.firewall_lost", audit.SeverityError, "high"},
+	} {
+		e := rec.events[i]
+		if e.Name != "artex.alert" || e.Severity != want.sev || e.Attrs["security_rule.name"] != want.rule || e.Attrs["artex.alert.severity"] != want.severity || e.Attrs["artex.egress.chain"] != "ARTEX-EXEC-0a1b2c3d" {
+			t.Errorf("alert %d: %+v", i, e)
+		}
+	}
+	if !strings.Contains(rec.events[0].Body, "(3 times)") || rec.events[0].Attrs["artex.egress.occurrences"] != 3 {
+		t.Errorf("restored alert %+v", rec.events[0])
+	}
+	if !strings.Contains(rec.events[4].Body, "boom") || rec.events[4].Attrs["error.message"] == nil {
+		t.Errorf("lost alert %+v", rec.events[4])
 	}
 }
 
@@ -472,8 +780,9 @@ func TestExecFirewallIPv4OnlyWithoutIPv6(t *testing.T) {
 	if !ff.IPv4Only() || len(ff.warnings) != 1 || !strings.Contains(ff.warnings[0], "IPv4 only") {
 		t.Errorf("IPv4Only %v, warnings %q", ff.IPv4Only(), ff.warnings)
 	}
+	ff.listInstalled(nil)
 	ff.calls = nil
-	if err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || len(ff.calls) != 1 || !strings.HasPrefix(ff.calls[0], "iptables-restore") {
+	if _, err := ff.Update([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}); err != nil || len(ff.calls) != 3 || ff.calls[0] != "iptables -S OUTPUT" || !strings.HasPrefix(ff.calls[2], "iptables-restore") {
 		t.Errorf("update ran %v, %v", ff.calls, err)
 	}
 	ff.calls = nil
@@ -588,5 +897,236 @@ func TestProxyEgressLookupTimeout(t *testing.T) {
 	}
 	if left := time.Until(deadline); left <= 0 || left > proxyLookupTimeout {
 		t.Errorf("lookup deadline %v away, want within %v", left, proxyLookupTimeout)
+	}
+}
+
+func TestRuleTokens(t *testing.T) {
+	for line, want := range map[string][]string{
+		`-A OUTPUT -m comment --comment "x -j ARTEX-EXEC-deadbeef y" -j ACCEPT`: {"-A", "OUTPUT", "-m", "comment", "--comment", "x -j ARTEX-EXEC-deadbeef y", "-j", "ACCEPT"},
+		`-A C -m comment --comment "a \"q\" \\ b" -j RETURN`:                    {"-A", "C", "-m", "comment", "--comment", `a "q" \ b`, "-j", "RETURN"},
+		"  -A  OUTPUT\t-j  X ":                 {"-A", "OUTPUT", "-j", "X"},
+		`-A C -m comment --comment "" -j DROP`: {"-A", "C", "-m", "comment", "--comment", "", "-j", "DROP"},
+	} {
+		if got := ruleTokens(line); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+}
+
+func TestServeJump(t *testing.T) {
+	for line, want := range map[string]string{
+		`-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=1:pidns=4026531836" -j ARTEX-EXEC-0f0f0f0f`: "ARTEX-EXEC-0f0f0f0f",
+		`-A OUTPUT -m owner --uid-owner 10001 -m comment --comment artex-cc:pid=1:pidns=2 -j ARTEX-EXEC-0f0f0f0f`:                  "ARTEX-EXEC-0f0f0f0f",
+		`-A OUTPUT -m owner --uid-owner 10001 -m comment --comment artex-cc:pid=1:pidns=2 -j ARTEX-EXEC`:                           "",
+		`-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "x -j ARTEX-EXEC-deadbeef y" -j ACCEPT`:                         "",
+		`-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=1:pidns=2" -j ACCEPT`:                             "",
+		`-A OUTPUT -d 10.0.0.1/32 -m owner --uid-owner 10002 -m comment --comment artex-cc:pid=1:pidns=2 -j ARTEX-EXEC-0f0f0f0f`:   "",
+		`-A OUTPUT -m owner --uid-owner 10002 -m comment --comment artex-cc:pid=1:pidns=2 -g ARTEX-EXEC-0f0f0f0f`:                  "",
+		`-A OUTPUT -m owner --uid-owner x -m comment --comment artex-cc:pid=1:pidns=2 -j ARTEX-EXEC-0f0f0f0f`:                      "",
+	} {
+		if got, ok := serveJump(ruleTokens(line)); got != want || ok != (want != "") {
+			t.Errorf("%s: %q, %v", line, got, ok)
+		}
+	}
+}
+
+func TestExecFirewallUpdateReadsQuotedComments(t *testing.T) {
+	setup := func() *fakeFirewall {
+		ff := newFakeFirewall()
+		ff.live[300] = true
+		if err := ff.Install(nil); err != nil {
+			t.Fatal(err)
+		}
+		ff.listInstalled(nil)
+		return ff
+	}
+	for _, tc := range []struct {
+		name, output, chains, want string
+	}{
+		{"a comment naming a serve's chain on a rule that accepts", `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "x -j ARTEX-EXEC-deadbeef y" -j ACCEPT`, "-N ARTEX-EXEC-deadbeef\n-A ARTEX-EXEC-deadbeef -j RETURN\n", "a rule above the jump"},
+		{"a serve's chain accepting under a comment naming RETURN", `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-cafebabe`, "-N ARTEX-EXEC-cafebabe\n" + `-A ARTEX-EXEC-cafebabe -m comment --comment "x -j RETURN y" -j ACCEPT` + "\n", "ARTEX-EXEC-cafebabe above the jump could let executors out"},
+		{"a serve's chain with a bare -j comment", `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-cafebabe`, "-N ARTEX-EXEC-cafebabe\n-A ARTEX-EXEC-cafebabe -m comment --comment -j -j RETURN\n", "could let executors out"},
+		{"a serve's chain that does not exist", `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-cafebabe`, "", "could let executors out"},
+		{"a serve's chain with a rule iptables prints without a target", `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-cafebabe`, "-N ARTEX-EXEC-cafebabe\n-A ARTEX-EXEC-cafebabe\n", "could let executors out"},
+		{"a serve's chain with an unknown target", `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-cafebabe`, "-N ARTEX-EXEC-cafebabe\n-A ARTEX-EXEC-cafebabe -j LOG\n", "could let executors out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := setup()
+			ff.listing["iptables"] = ff.listingWith(false, nil, tc.output, ff.jumpLine()) + tc.chains
+			repairs, err := ff.Update(nil)
+			if err != nil || len(repairs) != 1 || !strings.Contains(repairs[0].Detail, tc.want) {
+				t.Fatalf("repairs %q, %v", repairDetails(repairs), err)
+			}
+			if got := ff.restores("iptables-restore"); len(got) != 2 || !strings.Contains(got[1], "-I OUTPUT 1 ") {
+				t.Errorf("the jump was not put back first:\n%s", strings.Join(ff.calls, "\n"))
+			}
+		})
+	}
+
+	unlistable := `-A OUTPUT -m owner --uid-owner 10002 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-cafebabe`
+	for _, tc := range []struct {
+		name   string
+		output []string
+		want   string
+	}{
+		{"above a missing jump", []string{unlistable}, "the jump to the chain was missing"},
+		{"above the jump", []string{unlistable, ownJumpPlaceholder}, "ARTEX-EXEC-cafebabe above the jump could not be listed"},
+	} {
+		ff := setup()
+		output := slices.Clone(tc.output)
+		for i, l := range output {
+			if l == ownJumpPlaceholder {
+				output[i] = ff.jumpLine()
+			}
+		}
+		ff.listing["iptables"] = ff.listingWith(false, nil, output...) + "-N ARTEX-EXEC-cafebabe\n-A ARTEX-EXEC-cafebabe -j REJECT\n"
+		ff.failing["iptables -S ARTEX-EXEC-cafebabe"] = true
+		repairs, err := ff.Update(nil)
+		if !errors.Is(err, ErrEgressUnverified) || errors.Is(err, ErrEgressUnconfined) || len(repairs) != 1 || !strings.Contains(repairs[0].Detail, tc.want) {
+			t.Errorf("an unlistable chain %s: %q, %v", tc.name, repairDetails(repairs), err)
+		}
+		if got := ff.restores("iptables-restore"); len(got) != 2 || !strings.Contains(got[1], "-I OUTPUT 1 ") {
+			t.Errorf("an unlistable chain %s: the jump was not put back first:\n%s", tc.name, strings.Join(ff.calls, "\n"))
+		}
+	}
+}
+
+const ownJumpPlaceholder = "own jump"
+
+func TestListChainMissing(t *testing.T) {
+	ff := newFakeFirewall()
+	fam := egressFamilies[0]
+	for msg, missing := range map[string]bool{
+		"iptables -S X: exit status 1: iptables: No chain/target/match by that name.":                                              true,
+		"iptables -S X: exit status 1: iptables v1.8.11 (nf_tables): Chain 'X' does not exist":                                     true,
+		"iptables -S X: exit status 1: iptables v1.8.11 (nf_tables): Chain 'Y' does not exist":                                     false,
+		"iptables -S X: exit status 4: iptables: No chain/target/match by that name.":                                              false,
+		"iptables -S X: exit status 1: iptables v1.8.11 (nf_tables): chain `X' in table `filter' is incompatible, use 'nft' tool.": false,
+		"iptables -S Y: exit status 1: iptables: No chain/target/match by that name.":                                              false,
+	} {
+		ff.run = func(string, ...string) (string, error) { return "", errors.New(msg) }
+		listing, err := ff.listChain(fam, "X")
+		if (err == nil) != missing || listing != "" {
+			t.Errorf("%s: %q, %v", msg, listing, err)
+		}
+	}
+
+	incompatible := "iptables -S X: exit status 1: iptables v1.8.9 (nf_tables): chain `X' in table `filter' is incompatible, use 'nft' tool."
+	for all, missing := range map[string]bool{
+		"-P OUTPUT ACCEPT\n-N XY\n-A OUTPUT -j XY\n": true,
+		"-P OUTPUT ACCEPT\n-N X\n":                   false,
+	} {
+		ff.run = func(_ string, args ...string) (string, error) {
+			if len(args) == 2 {
+				return all, nil
+			}
+			return "", errors.New(incompatible)
+		}
+		if listing, err := ff.listChain(fam, "X"); (err == nil) != missing || listing != "" {
+			t.Errorf("incompatible with a full listing of %q: %q, %v", all, listing, err)
+		}
+	}
+}
+
+func TestEgressRuleKeyNormalizesAddresses(t *testing.T) {
+	for a, b := range map[string]string{
+		"-A C -d ::1.2.3.4/128 -j RETURN":    "-A C -d ::102:304/128 -j RETURN",
+		"-A C -d 2001:DB8::1/128 -j RETURN":  "-A C -d 2001:db8::1/128 -j RETURN",
+		"-A C -s ::ffff:1.2.3.4/128 -j DROP": "-A C -s ::ffff:1.2.3.4/128 -j DROP",
+	} {
+		if ka, kb := egressRuleKey(ruleTokens(a)), egressRuleKey(ruleTokens(b)); ka != kb {
+			t.Errorf("%s: %s, %s: %s", a, ka, b, kb)
+		}
+	}
+	if egressRuleKey(ruleTokens("-A C ! -d ::1.2.3.4/128 -j RETURN")) == egressRuleKey(ruleTokens("-A C -d ::102:304/128 -j RETURN")) {
+		t.Error("a negated address matched")
+	}
+}
+
+func TestExecFirewallSweepsStaleChains(t *testing.T) {
+	other := `-A OUTPUT -m owner --uid-owner 70001-80000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-0dead000`
+	overlap := `-A OUTPUT -m owner --uid-owner 5001-15000 -m comment --comment "artex-cc:pid=301:pidns=4026531836" -j ARTEX-EXEC-0dead001`
+	chains := "-N ARTEX-EXEC-0dead000\n-A ARTEX-EXEC-0dead000 -j ACCEPT\n-N ARTEX-EXEC-0dead001\n-A ARTEX-EXEC-0dead001 -j ACCEPT\n-N ARTEX-EXEC-0dead002\n"
+
+	ff := newFakeFirewall()
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, nil, other, overlap) + chains
+	}
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]int{{70001, 80000}, {5001, 15000}, {70001, 80000}, {5001, 15000}}
+	if !slices.Equal(ff.sweeps, want) {
+		t.Errorf("startup sweeps %v, want %v", ff.sweeps, want)
+	}
+
+	ff = newFakeFirewall()
+	ff.sweepErr = errors.New("left")
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, nil, other) + chains
+	}
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range ff.calls {
+		if strings.Contains(c, "-X ARTEX-EXEC-0dead000") {
+			t.Errorf("a chain whose executors survived was removed: %s", c)
+		}
+	}
+
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ff.now = func() time.Time { return clock }
+	ff.sweepErr, ff.sweeps, ff.calls, ff.sweepFailed = nil, nil, nil, nil
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, nil, ff.jumpLine(), other, overlap) + chains
+	}
+	ff.sweepErr = errors.New("left")
+	if _, err := ff.Update(nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][2]int{{70001, 80000}, {5001, 10000}}; !slices.Equal(ff.sweeps, want) {
+		t.Errorf("sweeps while running %v, want %v, leaving out its own uids", ff.sweeps, want)
+	}
+	if len(ff.restores("iptables-restore")) != 0 {
+		t.Errorf("chains whose executors survived were removed:\n%s", strings.Join(ff.calls, "\n"))
+	}
+	ff.sweeps = nil
+	clock = clock.Add(30 * time.Second)
+	if _, err := ff.Update(nil); err != nil || len(ff.sweeps) != 0 {
+		t.Errorf("swept again within the minute: %v, %v", ff.sweeps, err)
+	}
+	ff.sweepErr = nil
+	clock = clock.Add(time.Minute)
+	repairs, err := ff.Update(nil)
+	if err != nil || len(repairs) != 4 {
+		t.Errorf("after the minute: %q, %v", repairDetails(repairs), err)
+	}
+}
+
+func TestExecFirewallThrottlesStaleRemovalWarnings(t *testing.T) {
+	ff := newFakeFirewall()
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ff.now = func() time.Time { return clock }
+	dead := `-A OUTPUT -m owner --uid-owner 70001-80000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-0dead000`
+	for _, fam := range egressFamilies {
+		ff.listing[fam.iptables] = ff.listingWith(fam.v6, nil, ff.jumpLine(), dead) + "-N ARTEX-EXEC-0dead000\n-A ARTEX-EXEC-0dead000 -j ACCEPT\n"
+	}
+	ff.failing["iptables-restore --noflush"] = true
+	ff.failing["ip6tables-restore --noflush"] = true
+	ff.warnings = nil
+	for range 12 {
+		if _, err := ff.Update(nil); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(5 * time.Second)
+	}
+	if len(ff.warnings) != 2 {
+		t.Errorf("%d warnings in a minute, want one per family", len(ff.warnings))
+	}
+	if _, err := ff.Update(nil); err != nil || len(ff.warnings) != 4 {
+		t.Errorf("%d warnings after the minute, %v", len(ff.warnings), err)
 	}
 }

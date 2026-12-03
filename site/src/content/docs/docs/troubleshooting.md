@@ -104,6 +104,14 @@ When the error comes from `ip6tables-restore` while `iptables-restore` worked, t
 
 In Docker, [executor egress](/docs/web-ui/#executor-egress) is `scope` by default, so chat agents' commands reach directly only the in-scope IPs and CIDRs and the addresses in-scope domain names themselves resolve to. With no scope rules nothing is reachable beyond the proxy, and a `*.example.com` rule covers `example.com` alone. Add the target's IP or a CIDR to the scope; it takes effect within 30 seconds. HTTP and HTTPS through the proxy reach any host regardless. To lift the restriction, set `ARTEX_EXEC_EGRESS=off` in `.env`.
 
+## Agents' commands fail behind a VPN, or a firewall rule of yours blocks them
+
+[Executor egress](/docs/web-ui/#executor-egress) returns the traffic it allows to the rest of `OUTPUT` instead of accepting it, so a rule of yours or of a VPN container whose network namespace `artex` shares (`network_mode: "container:<vpn>"`) can still block it. That is intended: a VPN kill switch keeps covering executors' traffic while the tunnel is down. When commands fail with the tunnel up, check that the VPN container's rules let out the container's traffic to the targets and to the nameservers in `/etc/resolv.conf` (`iptables -S OUTPUT` in the VPN container), and that `artex` was restarted after the VPN container was last recreated. A VPN on the host needs nothing of this.
+
+## `serve` stops with `executors' egress can no longer be restricted`
+
+Something in the container's network namespace removed or changed the [executor egress](/docs/web-ui/#executor-egress) firewall and `serve` could not put it back within three attempts, usually because `iptables-restore` itself failed, or `iptables -S` failed in three checks in a row (the error names why). `serve` stops rather than let executors out unrestricted, and the agent audit stream has an `egress.firewall_lost` alert. Find what rewrites the firewall, such as a VPN container sharing the namespace, and check that `iptables -S` and `iptables-restore` work in the container, in version 1.6.2 or later. A warning `the executor egress firewall was changed ... and has been put back` means the same happened but the repair worked; it is worth finding the cause, since executors may be unrestricted for up to about 5 seconds each time, and an `egress.firewall_contested` alert means it happens over and over, so executors are unrestricted for part of every check interval until you stop the cause.
+
 ## Agents cannot reach a lab on the Docker host
 
 From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.
