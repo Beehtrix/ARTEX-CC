@@ -650,6 +650,27 @@ func (r *Runner) StopAll(ctx context.Context) {
 	r.endShutdownRow(ctx)
 }
 
+// KillAll kills every conversation's process group at once, without the
+// wrap-up and interrupt grace StopAll gives, for when their commands must
+// stop now, and refuses new starts from then on. A later StopAll still
+// ends the shutdown.
+func (r *Runner) KillAll() {
+	r.shuttingDown.Store(true)
+	r.mu.Lock()
+	rcs := make([]*runningConv, 0, len(r.processes))
+	for _, rc := range r.processes {
+		rcs = append(rcs, rc)
+	}
+	r.mu.Unlock()
+	for _, rc := range rcs {
+		rc.stopping.Store(true)
+		rc.cancel()
+	}
+	for _, rc := range rcs {
+		<-rc.done
+	}
+}
+
 func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(nil, 16<<20)

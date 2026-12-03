@@ -37,7 +37,7 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 | `artex.tunnel` | `target` | `server.address`, `artex.tunnel.reason` | `server.port`, `artex.registered_domain`, `artex.duration_ns`, `error.type` |
 | `artex.tool_call` | `agent` | `gen_ai.operation.name` (`execute_tool`), `gen_ai.tool.name`, `artex.tool.mutating`, `artex.duration_ns` | `gen_ai.tool.call.id`, `artex.tool.args_hmac`, `artex.task_id`, `artex.exploration_id`, `artex.intent_id`, `artex.identity`, `session.id`, `mcp.session.id`, `error.type` |
 | `artex.model_request` | `anthropic` | `gen_ai.provider.name`, `http.request.method`, `server.address`, `artex.exchange_id` | `gen_ai.operation.name` (`chat`), `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`, `artex.time_to_first_token_ns`, `artex.prompt.hmac`, `artex.anthropic.request_id`, `http.response.status_code`, `error.type` |
-| `artex.alert` | any | `security_rule.name`, `security_rule.description`, `security_rule.category`, `artex.alert.severity` | the detector's own fields, see below |
+| `artex.alert` | any | `security_rule.name`, `security_rule.description`, `security_rule.category`, `artex.alert.severity` | `artex.alert.count`, `artex.alert.first_seen`, `artex.alert.last_seen`, `artex.identity`, `artex.registered_domain`, `artex.subject_event_id`, `artex.exchange_id`, `artex.alert.correlation`, `artex.alert.related_event_ids`, and the detector's own fields, see below |
 | `artex.heartbeat` | any | `artex.heartbeat.interval_s`, `.uptime_s`, `.events_total`, `.dropped_total`, `.write_errors_total` | |
 | `artex.audit_config` | any | `artex.audit_config.hash`, `.retention_s`, `.max_bytes` | |
 | `artex.audit_pruned` | any | `artex.audit_pruned.files`, `.bytes` | `artex.audit_pruned.oldest_kept` |
@@ -48,12 +48,22 @@ The [audit log](/docs/configuration/#audit-log) section describes what each fiel
 
 ### Alerts
 
-An alert's `artex.alert.severity` is one of `info`, `notice`, `warning`, `high` or `critical`, and it decides the record's own severity: `info` and `notice` are `INFO`, `warning` is `WARN`, `high` and `critical` are `ERROR`. Route on `artex.alert.severity`, which keeps the five levels. The detectors today:
+An alert's `artex.alert.severity` is one of `info`, `notice`, `warning`, `high` or `critical`, and it decides the record's own severity: `info` and `notice` are `INFO`, `warning` is `WARN`, `high` and `critical` are `ERROR`. Route on `artex.alert.severity`, which keeps the five levels: `info` is for the audit record only, `notice` and up are meant for an operator. The record's `body` is the human-readable reason. Alerts never carry a secret or request content, only rule names, hosts, sizes and keyed digests.
+
+An alert raised by a record names it: `artex.subject_event_id` is that record's `log.record.uid`, and `artex.exchange_id` the exchange it recorded, if any. `artex.identity` and `artex.registered_domain` are the identity and registrable domain (eTLD+1) the alert is about, taken from that record when the detector does not set them.
+
+**Deduplication.** Alerts are deduplicated on the key (`security_rule.name`, `artex.identity` with its `artex.attribution.identity_trust`, or none, `artex.registered_domain`), so a `claimed` label and a `verified` identity of the same name stay apart. The first alert for a key is written, and for an hour after each record written for it, a repeat only adds to its count. When the hour ends, or `serve` stops, one record reports the repeats not yet written, with the last one's reason and fields. A repeat at a higher severity than the last one written is written at once. The alerts in the table below are never deduplicated: every occurrence is written in full, still with its count, since they are either rare or already rate-limited where they are raised. While more than 4096 keys are tracked, an alert with a new key is written without being tracked. Every alert record carries `artex.alert.count`, how many times its key has been raised so far, this one included, and `artex.alert.first_seen` and `artex.alert.last_seen`, the times of the first and latest. A key idle for an hour starts its count again. Treat the records of one key as one alert whose count rises, not as separate detections.
+
+**Correlation.** A correlation names a set of detectors and a window: when one identity, at one trust level, raises all of them within the window, the alert that completes the set is raised to the correlation's severity (for example, an out-of-scope request followed by a large outbound body from the same identity within five minutes becomes `high`). Alerts without an identity are never correlated. The record names the correlation in `artex.alert.correlation` and lists the `artex.subject_event_id` of the other alerts in `artex.alert.related_event_ids`. A raised severity counts as a higher one for deduplication, so it is written at once. No correlation is defined yet; each ships with the detectors it combines.
+
+The detectors today:
 
 | `security_rule.name` | Severity | Fields |
 |----------------------|----------|--------|
 | `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.identity`, `error.type` and `error.message` on failure |
-| `egress.scope_dns_moved` | `warning` | `server.address`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
+| `egress.scope_dns_moved` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
+| `egress.firewall_restored`, `egress.firewall_stale_removed`, `egress.firewall_unverified` | `warning` | `artex.egress.chain`, `artex.egress.details`, `artex.egress.occurrences`, `error.message` when unverified |
+| `egress.firewall_contested`, `egress.firewall_lost` | `high` | `artex.egress.chain`, `artex.egress.details`, `artex.egress.occurrences`, `error.message` when lost |
 
 ## Gap detection
 

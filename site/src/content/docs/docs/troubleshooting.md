@@ -100,13 +100,44 @@ When the error comes from `ip6tables-restore` while `iptables-restore` worked, t
 
 `serve` runs as root but without `CAP_SETPCAP`, as under a runtime that drops it while keeping the rest, so it cannot take capabilities out of the bounding set of chat agents' commands and `capture_command_output`. They still run as unprivileged uids, but a setuid or file-capability program could hand them any capability `serve` holds. With `ARTEX_EXEC_EGRESS` off, `serve` warns and runs them with the full bounding set; with it on, `serve` refuses to start, since `CAP_NET_ADMIN` regained that way would undo the restriction. Grant the capability back (`cap_add: [SETPCAP]`, or remove it from `cap_drop`); Docker's default set includes it.
 
+## `serve` refuses to start: `capture_command_output cannot use the base executor uid`
+
+When `serve` runs as root on Linux, `capture_command_output` runs its commands as the base executor uid (`ARTEX_EXEC_UID`, default `10001`) and, when the last one running ends, kills every process running as that uid that it can signal, in its pid namespace and those below it, so a command's background children cannot outlive it for long, even in namespaces of their own. A child that left the command's process group survives until then, while another capture is still running. `serve` therefore claims the uid at startup and refuses to start when something else might be using it:
+
+- `another serve on this host runs commands as uid 10001; set ARTEX_EXEC_UID to a range of its own for this one`: another `serve` sharing `/run` holds the uid. This is what the [Docker stdio config](/docs/getting-started/#docker) hits without its `-e ARTEX_EXEC_UID=70001 -e ARTEX_EXEC_GID=70001`, since the container's main `serve` holds the default. Give each `serve` a range of its own, such as `ARTEX_EXEC_UID=70001` and `ARTEX_EXEC_GID=70001`, clear of the other's 50000 ids (`10001` to `60000` for the default).
+- `uid ... belongs to the account ...`: a user or system account has the uid, in `/etc/passwd` or, where `serve` is built with cgo, any name service such as LDAP. Pick a range no account uses.
+- `processes already run as uid ...`: something already runs as the uid. When it is what an earlier `serve` left behind after a crash, kill it (`pkill -KILL -U 10001`, as root, once you have checked the uid is ARTEX's; restarting the container does the same in Docker); otherwise pick another range.
+- `locking uid ...: ... read-only file system`: `/run` is not writable, as in a container started with `--read-only`. Mount a tmpfs there (`--tmpfs /run`, or `tmpfs: [/run]` in compose).
+
+Without user namespaces, uids are the same on the host and in every container: the kernel counts the executors' process limit per uid across all of them, and processes in other containers can run as the same uid. Keep the executor range of every `serve` unused host-wide, by accounts, other services and other containers, and give each ARTEX container on a host its own `ARTEX_EXEC_UID`. A `serve` on the host sees containers' processes too, so its sweep kills any process in another container that runs as its base uid, after logging a warning that names one; that is why the range must be unique host-wide.
+
 ## Agents' `nmap` or `ssh` fails with `connection refused` or `Operation not permitted`
 
 In Docker, [executor egress](/docs/web-ui/#executor-egress) is `scope` by default, so chat agents' commands reach directly only the in-scope IPs and CIDRs and the addresses in-scope domain names themselves resolve to. With no scope rules nothing is reachable beyond the proxy, and a `*.example.com` rule covers `example.com` alone. Add the target's IP or a CIDR to the scope; it takes effect within 30 seconds. HTTP and HTTPS through the proxy reach any host regardless. To lift the restriction, set `ARTEX_EXEC_EGRESS=off` in `.env`.
 
+## Agents' commands fail behind a VPN, or a firewall rule of yours blocks them
+
+[Executor egress](/docs/web-ui/#executor-egress) returns the traffic it allows to the rest of `OUTPUT` instead of accepting it, so a rule of yours or of a VPN container whose network namespace `artex` shares (`network_mode: "container:<vpn>"`) can still block it. That is intended: a VPN kill switch keeps covering executors' traffic while the tunnel is down. When commands fail with the tunnel up, check that the VPN container's rules let out the container's traffic to the targets and to the nameservers in `/etc/resolv.conf` (`iptables -S OUTPUT` in the VPN container), and that `artex` was restarted after the VPN container was last recreated. A VPN on the host needs nothing of this.
+
+## `serve` stops with `executors' egress can no longer be restricted`
+
+Something in the container's network namespace removed or changed the [executor egress](/docs/web-ui/#executor-egress) firewall and `serve` could not put it back within three attempts, usually because `iptables-restore` itself failed, or `iptables -S` failed in three checks in a row (the error names why). `serve` stops rather than let executors out unrestricted, and the agent audit stream has an `egress.firewall_lost` alert. Find what rewrites the firewall, such as a VPN container sharing the namespace, and check that `iptables -S` and `iptables-restore` work in the container, in version 1.6.2 or later. A warning `the executor egress firewall was changed ... and has been put back` means the same happened but the repair worked; it is worth finding the cause, since executors may be unrestricted for up to about 5 seconds each time, and an `egress.firewall_contested` alert means it happens over and over, so executors are unrestricted for part of every check interval until you stop the cause.
+
+## Agents' `nmap` SYN scans fail with `requires root privileges`, or ARP discovery misses hosts
+
+With [executor egress](/docs/web-ui/#executor-egress) on, the Docker default, chat agents' commands and `capture_command_output` run with `no_new_privs`, so `nmap` never gets its raw-socket capability: packet sockets bypass the firewall, and raw scans need one to read replies. SYN (`-sS`), UDP (`-sU`) and OS (`-O`) scans are refused with "You requested a scan type which requires root privileges"; `--send-ip` does not help, and `--privileged` fails opening a raw or packet socket. ARP discovery of a LAN is not refused but skipped: `-sn` and `-PR` fall back to TCP connects to ports 80 and 443, which find a host only when it answers on one of them, open or closed, so hosts that drop both are missed. Use a connect scan (`-sT`) and `-sn` against in-scope addresses, or `ping`, which uses an unprivileged ICMP socket where `net.ipv4.ping_group_range` allows it, as in Docker. For raw scans and ARP discovery, set `ARTEX_EXEC_EGRESS=off` in `.env`, which lifts the egress restriction as well.
+
 ## Agents cannot reach a lab on the Docker host
 
 From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.
+
+## `[artex] WARNING: stale image` at start
+
+The checkout was updated but the `artex` image was not rebuilt, so the container still runs the binary built from the older checkout. `docker-compose.yml` compares the release in the checkout's `docker/image-stamp.env` with the copy baked into the image, and an image built before the stamp existed shows `an unknown version`. An older binary can silently ignore settings the compose file passes, for example `ARTEX_EXEC_EGRESS`, which binaries older than 0.11.0 do not know, so chat agents' commands would run unrestricted. Rebuild the image:
+
+```sh
+docker compose up --build
+```
 
 ## Docker starts with an empty engagement after upgrading
 

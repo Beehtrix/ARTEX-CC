@@ -21,6 +21,21 @@ services:
   artex:
     image: artex-cc:local
     build: .
+    # Warns when the image was built from an older checkout, which happens
+    # after an upgrade without --build. The check runs from this file rather
+    # than the image so that images built before it existed are caught too.
+    env_file: docker/image-stamp.env
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        built=$$(sed -n 's/^ARTEX_IMAGE_STAMP=//p' /app/image-stamp.env 2>/dev/null)
+        if [ "$$built" != "$$ARTEX_IMAGE_STAMP" ]; then
+          echo "[artex] WARNING: stale image, built for $${built:-an unknown version} but the checkout is $$ARTEX_IMAGE_STAMP." >&2
+          echo "[artex] WARNING: it may ignore settings this compose file relies on. Rebuild it: docker compose up --build" >&2
+        fi
+        exec /app/docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
     depends_on:
       postgres:
         condition: service_healthy

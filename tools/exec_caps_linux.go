@@ -1,12 +1,10 @@
 package tools
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -56,6 +54,15 @@ func execCapsToDrop() ([]int, error) {
 	}
 }
 
+// SetNoNewPrivs sets no_new_privs on the calling thread, so no program it
+// starts gains privileges through a setuid or file-capability binary, such
+// as the CAP_NET_RAW on nmap that lets it open packet sockets, which bypass
+// the executor firewall. The caller must hold the thread with
+// runtime.LockOSThread.
+func SetNoNewPrivs() error {
+	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+}
+
 func holdsSetpcap() bool {
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var data [2]unix.CapUserData
@@ -63,16 +70,17 @@ func holdsSetpcap() bool {
 }
 
 // runDropped runs cmd as uid and gid with the bounding set LimitExecCaps
-// leaves, in a process group of its own that is killed when cmd's context
-// ends, and returns its combined output. It starts cmd from a thread of
-// its own that is never unlocked, so the runtime discards the thread and
-// its reduced bounding set once the goroutine ends.
-func runDropped(cmd *exec.Cmd, uid, gid int) ([]byte, error) {
+// leaves, and with no_new_privs and UnprivilegedEnv when noNewPrivs is
+// set, in a process group of its own that is killed when cmd's context
+// ends and once cmd has exited. It starts cmd from a thread of its own
+// that is never unlocked, so the runtime discards the thread, its reduced
+// bounding set and no_new_privs once the goroutine ends.
+func runDropped(cmd *exec.Cmd, uid, gid int, noNewPrivs bool) error {
 	setCredential(cmd, uid, gid)
-	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	if noNewPrivs {
+		cmd.Env = UnprivilegedEnv(cmd.Env)
+	}
+	setProcessGroup(cmd)
 	started := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
@@ -80,11 +88,18 @@ func runDropped(cmd *exec.Cmd, uid, gid int) ([]byte, error) {
 			started <- err
 			return
 		}
+		if noNewPrivs {
+			if err := SetNoNewPrivs(); err != nil {
+				started <- err
+				return
+			}
+		}
 		started <- cmd.Start()
 	}()
 	if err := <-started; err != nil {
-		return nil, err
+		return err
 	}
 	err := cmd.Wait()
-	return out.Bytes(), err
+	killProcessGroup(cmd)
+	return err
 }

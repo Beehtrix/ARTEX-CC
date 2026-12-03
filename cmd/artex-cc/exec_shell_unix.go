@@ -14,12 +14,14 @@ import (
 )
 
 // cmdExecShell is Claude Code's shell prefix for chat agents:
-// exec-shell [--drop UID GID] [--env FILE] COMMAND runs COMMAND with bash,
-// keeping only the allowlisted environment plus FILE's variables, with HOME
-// set to the working directory, and with --drop as UID and GID without
-// supplementary groups and with only CAP_NET_RAW left in the bounding set.
+// exec-shell [--drop UID GID] [--no-new-privs] [--env FILE] COMMAND runs
+// COMMAND with bash, keeping only the allowlisted environment plus FILE's
+// variables, with HOME set to the working directory, with --drop as UID and
+// GID without supplementary groups and with only CAP_NET_RAW left in the
+// bounding set, and with --no-new-privs under no_new_privs and without
+// NMAP_PRIVILEGED.
 func cmdExecShell(args []string) {
-	uid, gid, drop, envFile := 0, 0, false, ""
+	uid, gid, drop, noNewPrivs, envFile := 0, 0, false, false, ""
 	for len(args) > 1 {
 		switch {
 		case args[0] == "--drop" && len(args) > 3:
@@ -30,14 +32,16 @@ func cmdExecShell(args []string) {
 				execShellFail(2, fmt.Errorf("--drop takes unprivileged ids"))
 			}
 			drop, args = true, args[3:]
+		case args[0] == "--no-new-privs":
+			noNewPrivs, args = true, args[1:]
 		case args[0] == "--env":
 			envFile, args = args[1], args[2:]
 		default:
-			execShellFail(2, fmt.Errorf("usage: artex-cc exec-shell [--drop UID GID] [--env FILE] COMMAND"))
+			execShellFail(2, fmt.Errorf("usage: artex-cc exec-shell [--drop UID GID] [--no-new-privs] [--env FILE] COMMAND"))
 		}
 	}
 	if len(args) != 1 {
-		execShellFail(2, fmt.Errorf("usage: artex-cc exec-shell [--drop UID GID] [--env FILE] COMMAND"))
+		execShellFail(2, fmt.Errorf("usage: artex-cc exec-shell [--drop UID GID] [--no-new-privs] [--env FILE] COMMAND"))
 	}
 	shell, err := exec.LookPath("bash")
 	if err != nil {
@@ -51,8 +55,11 @@ func cmdExecShell(args []string) {
 	if wd, err := os.Getwd(); err == nil {
 		env = append(env, "HOME="+wd)
 	}
+	if noNewPrivs {
+		env = tools.UnprivilegedEnv(env)
+	}
+	runtime.LockOSThread()
 	if drop {
-		runtime.LockOSThread()
 		if err := tools.LimitExecCaps(); err != nil {
 			execShellFail(126, err)
 		}
@@ -71,6 +78,11 @@ func cmdExecShell(args []string) {
 		// Each conversation has its own uid, so what one writes to a shared
 		// place such as /tmp stays out of the others' reach.
 		syscall.Umask(0o077)
+	}
+	if noNewPrivs {
+		if err := tools.SetNoNewPrivs(); err != nil {
+			execShellFail(126, err)
+		}
 	}
 	execShellFail(126, syscall.Exec(shell, []string{"bash", "-c", args[0]}, env)) //nolint:gosec // the command is the agent's Bash call
 }

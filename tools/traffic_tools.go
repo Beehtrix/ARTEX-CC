@@ -6,15 +6,16 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
-// AuditEmitter writes events to the audit streams; *audit.Log satisfies it.
+// AuditEmitter writes events and alerts to the audit streams; *audit.Log
+// satisfies it.
 type AuditEmitter interface {
 	Emit(stream audit.Stream, ev audit.Event) error
+	Alert(stream audit.Stream, a audit.Alert) error
 }
 
 func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID, explorationID int64, auditor AuditEmitter) {
@@ -599,19 +600,20 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		return
 	}
 	body := fmt.Sprintf("traffic_clear %q: deleted %d exchanges, kept %d cited by findings", host, deleted, kept)
+	a := audit.Alert{
+		Rule:     audit.Rule{Name: "audit.tamper", Description: "Tool call removed recorded traffic", Category: "audit"},
+		Severity: audit.AlertHigh,
+		Identity: IdentityName(ctx),
+		NoDedup:  true,
+	}
 	attrs := map[string]any{
-		"security_rule.name":               "audit.tamper",
-		"security_rule.description":        "Tool call removed recorded traffic",
-		"security_rule.category":           "audit",
-		"artex.alert.severity":             "high",
 		"gen_ai.tool.name":                 "traffic_clear",
 		"artex.traffic.host":               host,
 		"artex.traffic.deleted":            deleted,
 		"artex.traffic.kept":               kept,
 		"artex.attribution.identity_trust": "none",
 	}
-	if name := IdentityName(ctx); name != "" {
-		attrs["artex.identity"] = name
+	if a.Identity != "" {
 		attrs["artex.attribution.identity_trust"] = "verified"
 	}
 	if clearErr != nil {
@@ -619,8 +621,8 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		attrs["error.type"] = "_OTHER"
 		attrs["error.message"] = clearErr.Error()
 	}
-	ev := audit.Event{Time: time.Now(), Severity: audit.SeverityError, Name: audit.EventAlert, Body: body, Attrs: attrs}
-	if err := auditor.Emit(audit.StreamAgent, ev); err != nil {
+	a.Reason, a.Attrs = body, attrs
+	if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
 }

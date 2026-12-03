@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -595,6 +596,13 @@ func cmdServe(args []string) {
 
 	evStore := evidence.NewStore(*dataDir)
 	execCfg := evidenceExecConfig()
+	if execCfg.Drop {
+		if err := tools.ClaimExecUID(execCfg.UID); err != nil {
+			slog.Error("capture_command_output cannot use the base executor uid", "err", err)
+			os.Exit(1)
+		}
+	}
+	execCfg.NoNewPrivs = execCfg.Drop && execEgressOn()
 	execCfg.Gate = api.CaptureGate(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
@@ -764,9 +772,17 @@ func cmdServe(args []string) {
 	if t != nil {
 		proxyListen = t.Addr()
 	}
+	var egressFailed atomic.Bool
 	removeEgress, err := setupExecEgress(ctx, execCfg, proxyListen, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
-	}, auditLog)
+	}, auditLog, func() {
+		egressFailed.Store(true)
+		tools.StopExecs()
+		if runner != nil {
+			runner.KillAll()
+		}
+		cancel()
+	})
 	if err != nil {
 		slog.Error("restricting executors' egress failed; to run them unrestricted, set ARTEX_EXEC_EGRESS=off in the environment (for Docker Compose, in .env next to docker-compose.yml)", "err", err)
 		os.Exit(1)
@@ -876,10 +892,10 @@ func cmdServe(args []string) {
 
 	tools.StopExecs()
 	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
-	if removeEgress != nil {
-		removeEgress()
+	if removeEgress != nil && !removeEgress() {
+		failed = true
 	}
-	if failed || proxyFailed.Load() {
+	if failed || proxyFailed.Load() || egressFailed.Load() {
 		os.Exit(1)
 	}
 }
@@ -1327,13 +1343,45 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 		slog.Info("chat agents have no shell (ARTEX_CHAT_SHELL); they use ARTEX tools only")
 		return nil
 	}
-	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "uids_from", cfg.UID, "gids_from", cfg.GID)
+	cfg.NoNewPrivs = cfg.Drop && execEgressOn()
+	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "no_new_privs", cfg.NoNewPrivs, "uids_from", cfg.UID, "gids_from", cfg.GID)
 	return runner.SetShell(cfg)
 }
 
+// execEgressOn reports whether ARTEX_EXEC_EGRESS confines executors, or is
+// invalid, in which case setupExecEgress stops serve. Confined executors
+// run with no_new_privs: nmap's file capability would otherwise give them
+// CAP_NET_RAW and with it packet sockets, which netfilter never sees.
+func execEgressOn() bool {
+	mode, err := api.ResolveEgress(os.Getenv)
+	return err != nil || mode != api.EgressOff
+}
+
 // execEgressRefresh is how often scope mode re-reads the scope and
-// re-resolves its domain names.
-const execEgressRefresh = 30 * time.Second
+// re-resolves its domain names, and execEgressCheck how often the executor
+// firewall is checked and put back where something removed it.
+const (
+	execEgressRefresh = 30 * time.Second
+	execEgressCheck   = 5 * time.Second
+)
+
+// execEgressRepairAttempts and execEgressRepairDelay bound how long a check
+// keeps trying to put back a firewall it found changed, and
+// execEgressMaxUnverified how many checks in a row may fail to list the
+// rules, before serve stops. execEgressScopeTimeout bounds a scope read.
+const (
+	execEgressRepairAttempts = 3
+	execEgressRepairDelay    = time.Second
+	execEgressMaxUnverified  = 3
+	execEgressScopeTimeout   = 20 * time.Second
+)
+
+// execEgressAlertEvery is how often the same firewall alert may repeat;
+// execEgressContested restores within that time raise a contested alert.
+const (
+	execEgressAlertEvery = time.Minute
+	execEgressContested  = 5
+)
 
 var canLimitExecCaps = tools.CanLimitExecCaps
 
@@ -1347,8 +1395,16 @@ var canLimitExecCaps = tools.CanLimitExecCaps
 // setuid or file-capability program hand one of them CAP_NET_ADMIN and
 // undo the restriction, so that fails too; with the mode off it is only
 // warned about, since executors ran with the full bounding set before it
-// was limited.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter) (func(), error) {
+// was limited. Once installed, the firewall is checked every
+// execEgressCheck and put back where something else in the network
+// namespace changed it; when it cannot be put back or checked, failClosed
+// is called, which must stop the executors at once and then serve, as it
+// would have refused to start. Any executor process still running is then
+// killed, as it is again before the firewall is removed; when some survive
+// that, the firewall stays installed and what lifts it reports false.
+// Reading the scope runs apart from
+// the checks, so a stalled database or resolver never delays them.
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter, failClosed func()) (func() bool, error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -1380,8 +1436,10 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
 	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)
 	pins := api.NewScopeEgress(pin, api.EgressMoveAlert(auditor))
-	scopeEgress := func() ([]netip.Prefix, error) {
-		rules, err := scope(ctx)
+	scopeEgress := func(ctx context.Context) ([]netip.Prefix, error) {
+		sctx, cancel := context.WithTimeout(ctx, execEgressScopeTimeout)
+		defer cancel()
+		rules, err := scope(sctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1391,7 +1449,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	}
 	var allow []netip.Prefix
 	if mode == api.EgressScope {
-		if allow, err = scopeEgress(); err != nil {
+		if allow, err = scopeEgress(ctx); err != nil {
 			slog.Warn("reading the scope for executor egress failed; only the proxy is reachable until the next refresh", "err", err)
 		}
 	}
@@ -1401,9 +1459,80 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "chain", fw.Chain(), "uids", fw.UIDRange(), "ipv4_only", fw.IPv4Only(), "direct_prefixes", len(allow))
 	var mu sync.Mutex
 	removed := false
+	update := func() ([]api.EgressRepair, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if removed {
+			return nil, nil
+		}
+		return fw.Update(allow)
+	}
+	checker := newEgressChecker(update, func(ev api.EgressFirewallEvent) {
+		api.EgressFirewallAlert(auditor, fw.Chain(), ev)
+	})
+	var refresh func(context.Context)
 	if mode == api.EgressScope {
+		refresh = func(ctx context.Context) {
+			next, err := scopeEgress(ctx)
+			if err != nil {
+				slog.Warn("reading the scope for executor egress failed; keeping the current scope's rules", "err", err)
+				return
+			}
+			mu.Lock()
+			allow = next
+			mu.Unlock()
+		}
+	}
+	go func() {
+		if !runEgressLoops(ctx, execEgressCheck, execEgressRefresh, func() bool { return checker.check(ctx) }, refresh) {
+			slog.Error("stopping serve, since executors' egress can no longer be restricted; to run them unrestricted, set ARTEX_EXEC_EGRESS=off")
+			failClosed()
+			killExecutors(fw, false)
+		}
+	}()
+	return func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		removed = true
+		if !killExecutors(fw, true) {
+			return false
+		}
+		fw.Remove()
+		return true
+	}, nil
+}
+
+// killExecutors kills the executor processes still running, such as
+// commands that left their process group, and logs it. It reports whether
+// none is left, so the firewall may be removed; removing says it is about
+// to be.
+func killExecutors(fw *api.ExecFirewall, removing bool) bool {
+	n, err := fw.KillExecutors()
+	if n > 0 {
+		slog.Warn("killed executor processes that outlived their conversation or command", "count", n, "uids", fw.UIDRange())
+	}
+	if err == nil {
+		return true
+	}
+	const find = "find them as root with ps -eo pid,ruid,euid,suid,args and kill -9 each, or pkill -KILL -u <uid> and pkill -KILL -U <uid> for each uid named"
+	if removing {
+		slog.Error("executor processes may still be running, so the executor egress chain stays installed to keep them confined; "+find+", and the next serve start removes the chain", "chain", fw.Chain(), "err", err)
+	} else {
+		slog.Error("executor processes may still be running after the executor egress firewall was lost; "+find, "chain", fw.Chain(), "err", err)
+	}
+	return false
+}
+
+// runEgressLoops calls check every checkEvery and, when refresh is not
+// nil, refresh every refreshEvery in a goroutine of its own, so a refresh
+// waiting on the database or DNS never holds up a check. It returns false
+// as soon as check does, and true once ctx ends.
+func runEgressLoops(ctx context.Context, checkEvery, refreshEvery time.Duration, check func() bool, refresh func(context.Context)) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if refresh != nil {
 		go func() {
-			tick := time.NewTicker(execEgressRefresh)
+			tick := time.NewTicker(refreshEvery)
 			defer tick.Stop()
 			for {
 				select {
@@ -1411,29 +1540,169 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 					return
 				case <-tick.C:
 				}
-				allow, err := scopeEgress()
-				if err != nil {
-					slog.Warn("reading the scope for executor egress failed; keeping the current rules", "err", err)
-					continue
-				}
-				mu.Lock()
-				if removed {
-					mu.Unlock()
-					return
-				}
-				if err := fw.Update(allow); err != nil {
-					slog.Warn("updating executor egress rules failed; keeping the current rules", "err", err)
-				}
-				mu.Unlock()
+				refresh(ctx)
 			}
 		}()
 	}
-	return func() {
-		mu.Lock()
-		defer mu.Unlock()
-		removed = true
-		fw.Remove()
-	}, nil
+	tick := time.NewTicker(checkEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return true
+		case <-tick.C:
+		}
+		if !check() {
+			return false
+		}
+	}
+}
+
+// egressChecker runs the executor firewall's checks, decides when
+// executors' egress can no longer be trusted to be restricted, and keeps
+// the alerts about repairs to one per kind and details per
+// execEgressAlertEvery, with a count, plus a contested alert when
+// execEgressContested checks within that time had to restore the firewall.
+type egressChecker struct {
+	update        func() ([]api.EgressRepair, error)
+	report        func(api.EgressFirewallEvent)
+	now           func() time.Time
+	attempts      int
+	delay         time.Duration
+	maxUnverified int
+	unverified    int
+	throttled     map[string]*throttledEgressEvent
+	restores      []time.Time
+	contestedAt   time.Time
+	scopeWarnedAt time.Time
+	scopeFailures int
+}
+
+type throttledEgressEvent struct {
+	ev      api.EgressFirewallEvent
+	last    time.Time
+	pending int
+}
+
+func newEgressChecker(update func() ([]api.EgressRepair, error), report func(api.EgressFirewallEvent)) *egressChecker {
+	return &egressChecker{
+		update:        update,
+		report:        report,
+		now:           time.Now,
+		attempts:      execEgressRepairAttempts,
+		delay:         execEgressRepairDelay,
+		maxUnverified: execEgressMaxUnverified,
+		throttled:     map[string]*throttledEgressEvent{},
+	}
+}
+
+// check runs one check and reports what it put right. When the firewall
+// was found changed and cannot be put back, it retries up to attempts
+// times, delay apart, then reports it lost and returns false. When the
+// rules cannot be listed, it reports that and returns false once
+// maxUnverified checks in a row could not list them. A failure to apply a
+// new scope to an intact chain leaves the previous scope's rules in force
+// and is only logged, at most once per execEgressAlertEvery.
+func (c *egressChecker) check(ctx context.Context) bool {
+	c.flush()
+	for attempt := 1; ; attempt++ {
+		repairs, err := c.update()
+		c.record(repairs)
+		switch {
+		case err == nil:
+			c.unverified = 0
+			c.scopeFailures = 0
+			return true
+		case errors.Is(err, api.ErrEgressUnconfined):
+			if attempt >= c.attempts {
+				c.report(api.EgressFirewallEvent{Kind: api.EgressLost, Count: 1, Err: err})
+				return false
+			}
+			select {
+			case <-ctx.Done():
+				return true
+			case <-time.After(c.delay):
+			}
+		case errors.Is(err, api.ErrEgressUnverified):
+			c.unverified++
+			if c.unverified >= c.maxUnverified {
+				c.report(api.EgressFirewallEvent{Kind: api.EgressLost, Count: 1, Err: err})
+				return false
+			}
+			c.emit(api.EgressFirewallEvent{Kind: api.EgressUnverified, Err: err})
+			return true
+		default:
+			c.unverified = 0
+			c.scopeFailures++
+			if now := c.now(); now.Sub(c.scopeWarnedAt) >= execEgressAlertEvery {
+				slog.Warn("applying the new scope to executor egress rules failed; the chain keeps the previous scope's rules", "failures", c.scopeFailures, "err", err)
+				c.scopeWarnedAt = now
+				c.scopeFailures = 0
+			}
+			return true
+		}
+	}
+}
+
+// record reports repairs, one event per kind, and raises the contested
+// alert when the firewall keeps needing to be restored.
+func (c *egressChecker) record(repairs []api.EgressRepair) {
+	byKind := map[string][]string{}
+	var kinds []string
+	for _, r := range repairs {
+		if _, ok := byKind[r.Kind]; !ok {
+			kinds = append(kinds, r.Kind)
+		}
+		byKind[r.Kind] = append(byKind[r.Kind], r.Detail)
+	}
+	for _, k := range kinds {
+		c.emit(api.EgressFirewallEvent{Kind: k, Details: byKind[k]})
+	}
+	if len(byKind[api.EgressRestored]) == 0 {
+		return
+	}
+	now := c.now()
+	c.restores = append(slices.DeleteFunc(c.restores, func(t time.Time) bool { return now.Sub(t) >= execEgressAlertEvery }), now)
+	if len(c.restores) >= execEgressContested && now.Sub(c.contestedAt) >= execEgressAlertEvery {
+		c.contestedAt = now
+		c.report(api.EgressFirewallEvent{Kind: api.EgressContested, Details: byKind[api.EgressRestored], Count: len(c.restores)})
+	}
+}
+
+// emit reports ev unless an event of the same kind and details was
+// reported within execEgressAlertEvery, in which case flush reports it
+// later with a count.
+func (c *egressChecker) emit(ev api.EgressFirewallEvent) {
+	key := ev.Kind + "\x00" + strings.Join(ev.Details, "\x00")
+	now := c.now()
+	t := c.throttled[key]
+	if t != nil && now.Sub(t.last) < execEgressAlertEvery {
+		t.pending++
+		t.ev = ev
+		return
+	}
+	ev.Count = 1
+	c.report(ev)
+	c.throttled[key] = &throttledEgressEvent{ev: ev, last: now}
+}
+
+// flush reports the events held back for longer than execEgressAlertEvery,
+// and forgets those with nothing held back.
+func (c *egressChecker) flush() {
+	now := c.now()
+	for key, t := range c.throttled {
+		if now.Sub(t.last) < execEgressAlertEvery {
+			continue
+		}
+		if t.pending == 0 {
+			delete(c.throttled, key)
+			continue
+		}
+		ev := t.ev
+		ev.Count = t.pending
+		c.report(ev)
+		t.last, t.pending = now, 0
+	}
 }
 
 // durationEnv reads a duration such as 5m from name, def when unset.

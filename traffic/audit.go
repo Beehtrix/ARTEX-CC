@@ -12,7 +12,6 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
-	"golang.org/x/net/publicsuffix"
 )
 
 // AuditEmitter writes events to the audit streams; *audit.Log satisfies it.
@@ -177,7 +176,7 @@ func serverAttrs(attrs map[string]any, host string, port int) {
 	if port > 0 {
 		attrs["server.port"] = port
 	}
-	if d := registeredDomain(host); d != "" {
+	if d := audit.RegisteredDomain(host); d != "" {
 		attrs["artex.registered_domain"] = d
 	}
 }
@@ -194,20 +193,6 @@ func portOf(u *url.URL) int {
 		return 443
 	}
 	return 0
-}
-
-// registeredDomain is host's eTLD+1, "" for an IP address or a host that has
-// none. store.RootDomain derives the same, but store imports traffic.
-func registeredDomain(host string) string {
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
-	if h == "" || net.ParseIP(h) != nil {
-		return ""
-	}
-	d, err := publicsuffix.EffectiveTLDPlusOne(h)
-	if err != nil {
-		return ""
-	}
-	return d
 }
 
 func connectErrorType(err error) string {

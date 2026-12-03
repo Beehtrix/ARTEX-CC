@@ -505,6 +505,10 @@ func (r *recordingAuditor) Emit(stream audit.Stream, ev audit.Event) error {
 	return nil
 }
 
+func (r *recordingAuditor) Alert(stream audit.Stream, a audit.Alert) error {
+	return r.Emit(stream, a.Event())
+}
+
 func TestTrafficClearKeepsEvidenceAndLogs(t *testing.T) {
 	t.Parallel()
 	tr := openClearTraffic(t)
