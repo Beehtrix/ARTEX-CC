@@ -127,6 +127,14 @@ Something in the container's network namespace removed or changed the [executor 
 
 From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.
 
+## `[artex] WARNING: stale image` at start
+
+The checkout was updated but the `artex` image was not rebuilt, so the container still runs the binary built from the older checkout. `docker-compose.yml` compares the release in the checkout's `docker/image-stamp.env` with the copy baked into the image, and an image built before the stamp existed shows `an unknown version`. An older binary can silently ignore settings the compose file passes, for example `ARTEX_EXEC_EGRESS`, which binaries older than 0.11.0 do not know, so chat agents' commands would run unrestricted. Rebuild the image:
+
+```sh
+docker compose up --build
+```
+
 ## Docker starts with an empty engagement after upgrading
 
 `docker-compose.yml` now names its project `artex-cc`. Earlier versions took the project name from the checkout's folder, so an existing stack kept its database and data in volumes named after that folder (for example `cc-artex_pgdata` and `cc-artex_data`), and the new `artex-cc_*` volumes start empty. The old volumes are still there: `docker volume ls`. Either keep using them by starting with the old project name:

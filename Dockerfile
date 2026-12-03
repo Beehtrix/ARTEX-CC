@@ -103,6 +103,7 @@ RUN set -eux; \
 WORKDIR /app
 COPY --from=build /out/artex-cc /app/artex-cc
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+COPY docker/image-stamp.env /app/image-stamp.env
 COPY LICENSE NOTICE /app/
 RUN chmod +x /app/artex-cc /app/docker-entrypoint.sh \
     && ln -s /app/artex-cc /usr/local/bin/artex-cc
