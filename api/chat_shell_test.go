@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -15,6 +18,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 // TestMain keeps the shell gate from reading the ssh config of the account
@@ -1426,44 +1432,157 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 	}
 }
 
-func TestRunnerShellProxy(t *testing.T) {
+// A conversation's claude, unless the agent proxy is off, and its Bash
+// commands get the recording proxy tagged with the conversation's identity,
+// loopback exempt, and CA trust through files executors can read.
+func TestRunnerProxy(t *testing.T) {
+	key := []byte("proxy-tag-key")
+	tagged := func(label string) (string, error) {
+		mac, err := traffic.MintProxyTag(key, label)
+		if err != nil {
+			return "", err
+		}
+		return (&url.URL{Scheme: "http", User: url.UserPassword(label, mac), Host: "127.0.0.1:8788"}).String(), nil
+	}
+	for _, tc := range []struct {
+		name         string
+		shell, agent bool
+	}{
+		{"shell and agent", true, true},
+		{"shell only", true, false},
+		{"agent without shell", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ca := filepath.Join(dir, "ca.pem")
+			if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\nARTEX\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			proxyEnv, err := tools.ProxyEnv(dir, "http://127.0.0.1:8788", ca)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "env")
+			bin := writeFakeClaude(t, `env > '`+out+`.tmp'; mv '`+out+`.tmp' '`+out+`'; cat >/dev/null`+"\n")
+			r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
+			if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.SetShell(ShellConfig{Enabled: tc.shell}); err != nil {
+				t.Fatal(err)
+			}
+			r.SetProxy(RunnerProxy{Env: proxyEnv, TaggedURL: tagged, Agent: tc.agent})
+
+			a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
+			conv, err := a.chat.Create(CreateConversationRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { r.StopAll(context.Background()) })
+			waitFor(t, func() bool { b, _ := os.ReadFile(out); return len(b) > 0 })
+			b, _ := os.ReadFile(out)
+			claudeEnv := strings.Split(string(b), "\n")
+
+			want, err := tagged("chat/" + conv.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle := filepath.Join(dir, "runner-proxy-ca-bundle.pem")
+			wantVars := []string{
+				"HTTPS_PROXY=" + want, "HTTP_PROXY=" + want, "https_proxy=" + want, "http_proxy=" + want,
+				"NO_PROXY=localhost,127.0.0.1,::1",
+				"NODE_EXTRA_CA_CERTS=" + filepath.Join(dir, "runner-proxy-ca.pem"),
+				"SSL_CERT_FILE=" + bundle, "CURL_CA_BUNDLE=" + bundle, "REQUESTS_CA_BUNDLE=" + bundle,
+			}
+			for _, kv := range append(wantVars, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+				if got := slices.Contains(claudeEnv, kv); got != tc.agent {
+					t.Errorf("claude has %s: %v, want %v", kv, got, tc.agent)
+				}
+			}
+
+			script, err := os.ReadFile(filepath.Join(dir, "chat-mcp", conv.ID+".shell.sh"))
+			if !tc.shell {
+				if err == nil {
+					t.Errorf("shell wrapper written without the shell: %s", script)
+				}
+				return
+			}
+			envPath := filepath.Join(dir, "chat-mcp", conv.ID+".shell-env")
+			if !strings.Contains(string(script), "exec-shell --env '"+envPath+"'") || strings.Contains(string(script), "--drop") {
+				t.Errorf("script without the drop = %s, %v", script, err)
+			}
+			if !slices.Contains(claudeEnv, "CLAUDE_CODE_SHELL_PREFIX="+r.shellScriptPath(conv.ID)) {
+				t.Error("claude lacks the shell prefix")
+			}
+			envFile, _ := os.ReadFile(envPath)
+			shellEnv := strings.Split(string(envFile), "\n")
+			for _, kv := range wantVars {
+				if !slices.Contains(shellEnv, kv) {
+					t.Errorf("shell env lacks %s: %q", kv, envFile)
+				}
+			}
+			for _, f := range []string{bundle, filepath.Join(dir, "runner-proxy-ca.pem")} {
+				if info, err := os.Stat(f); err != nil || info.Mode().Perm()&0o004 == 0 {
+					t.Errorf("%s is not readable by executors: %v, %v", f, info, err)
+				}
+			}
+			if info, err := os.Stat(envPath); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("shell env mode = %v, %v", info, err)
+			}
+			if slices.Contains(shellEnv, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+				t.Error("Bash commands got claude's own setting")
+			}
+			r.StopAll(context.Background())
+			r.Forget(conv.ID)
+			for _, f := range []string{envPath, r.shellScriptPath(conv.ID)} {
+				if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s left after Forget: %v", f, err)
+				}
+			}
+		})
+	}
+}
+
+// Turning the shell on removes the env file and wrapper every conversation
+// shared before they got their own.
+func TestSetShellRemovesLegacyFiles(t *testing.T) {
 	dir := t.TempDir()
-	out := filepath.Join(dir, "env")
-	bin := writeFakeClaude(t, `env > '`+out+`.tmp'; mv '`+out+`.tmp' '`+out+`'; cat >/dev/null`+"\n")
-	r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
+	mcp := filepath.Join(dir, "chat-mcp")
+	if err := os.MkdirAll(mcp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"shell-env", "shell-prefix.sh"} {
+		if err := os.WriteFile(filepath.Join(mcp, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewRunner("claude", "/tmp/mcp.json", dir, 1)
 	if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetProxy([]string{"HTTPS_PROXY=http://127.0.0.1:8788", "SSL_CERT_FILE=/data/bundle.pem"}); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"shell-env", "shell-prefix.sh"} {
+		if _, err := os.Stat(filepath.Join(mcp, f)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("legacy %s left: %v", f, err)
+		}
 	}
-	script, _ := os.ReadFile(r.shellScript)
-	if !strings.Contains(string(script), "exec-shell --env") || strings.Contains(string(script), "--drop") {
-		t.Errorf("script without the drop = %s", script)
-	}
-	if envFile, _ := os.ReadFile(r.shellEnvPath); string(envFile) != "HTTPS_PROXY=http://127.0.0.1:8788\nSSL_CERT_FILE=/data/bundle.pem\n" {
-		t.Errorf("shell env = %q", envFile)
-	}
+}
 
-	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
-	conv, err := a.chat.Create(CreateConversationRequest{})
-	if err != nil {
-		t.Fatal(err)
+// Without a tag key the conversation keeps the proxy URL it was given.
+func TestRunnerProxyUntagged(t *testing.T) {
+	r := NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+	if env := r.proxyEnv("c"); env != nil {
+		t.Errorf("proxy env without a proxy = %v", env)
 	}
-	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { r.StopAll(context.Background()) })
-	waitFor(t, func() bool { b, _ := os.ReadFile(out); return len(b) > 0 })
-	env, _ := os.ReadFile(out)
-	if !strings.Contains(string(env), "CLAUDE_CODE_SHELL_PREFIX="+r.shellScript) {
-		t.Error("claude lacks the shell prefix")
-	}
-	if strings.Contains(string(env), "HTTPS_PROXY=http://127.0.0.1:8788") {
-		t.Error("claude itself was routed through the recording proxy")
+	base := []string{"HTTPS_PROXY=http://127.0.0.1:8788", "SSL_CERT_FILE=/b.pem"}
+	r.SetProxy(RunnerProxy{Env: base, TaggedURL: func(string) (string, error) { return "", errors.New("no key") }, Agent: true})
+	if env := r.agentEnv("c"); !slices.Equal(env, append(slices.Clone(base), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")) || len(base) != 2 {
+		t.Errorf("untagged env = %v", env)
 	}
 }
 

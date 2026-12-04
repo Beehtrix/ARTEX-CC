@@ -327,9 +327,13 @@ type Traffic struct {
 	tunnels sync.Map
 	// conns holds the attribution of each client connection until it closes:
 	// *mproxy.ClientConn -> *connAttr (attribution.go).
-	conns      sync.Map
-	tagKey     atomic.Pointer[[]byte]
-	requireTag atomic.Bool
+	conns sync.Map
+	// upstreamTLS holds the certificate check of each client connection's
+	// upstream to an Anthropic host: *mproxy.ClientConn -> upstreamCheck
+	// (anthropic_tls.go).
+	upstreamTLS sync.Map
+	tagKey      atomic.Pointer[[]byte]
+	requireTag  atomic.Bool
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -771,6 +775,9 @@ type sink struct {
 	t       *Traffic
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
+	// connHeader holds an Anthropic request's Connection values while
+	// upstream gets it without close (anthropic_tls.go): *mproxy.Flow -> []string.
+	connHeader sync.Map
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next

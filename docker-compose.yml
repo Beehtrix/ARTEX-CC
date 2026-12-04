@@ -60,6 +60,9 @@ services:
       ARTEX_CHAT_SHELL: ${ARTEX_CHAT_SHELL:-}
       ARTEX_APPROVAL_TIMEOUT: ${ARTEX_APPROVAL_TIMEOUT:-}
       ARTEX_CHAT_USER_CONFIG: ${ARTEX_CHAT_USER_CONFIG:-}
+      # Route chat agents' own claude through the recording proxy (default
+      # on); 0 keeps it off, while their shell commands still use the proxy.
+      ARTEX_AGENT_PROXY: ${ARTEX_AGENT_PROXY:-}
       # Pace traffic to targets: off (default), quiet, balanced or aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       # Limit chat agents' shell commands to the recording proxy, DNS and

@@ -30,7 +30,7 @@ func TestModelRequestEventsMatchSchema(t *testing.T) {
 
 	tr := startProxy(t)
 	data := t.TempDir()
-	if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{apiURL.Host, dead}, Dir: filepath.Join(data, "traffic-anthropic"), Key: []byte("audit-key")}); err != nil {
+	if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{apiURL.Host, dead}, Dir: filepath.Join(data, "traffic-anthropic"), Key: []byte("audit-key"), Roots: httptestRoots(t)}); err != nil {
 		t.Fatal(err)
 	}
 	log, err := audit.Open(audit.Options{

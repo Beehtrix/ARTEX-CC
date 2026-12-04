@@ -19,7 +19,6 @@ func execRunner(t *testing.T, dataDir string, base int) *Runner {
 	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
 	r.shell = ShellConfig{Enabled: true, Drop: true, UID: base, GID: base + 1000}
 	r.shellExe = "/app/artex-cc"
-	r.shellEnvPath = filepath.Join(dataDir, "chat-mcp", shellEnvFile)
 	return r
 }
 
@@ -156,8 +155,30 @@ func TestChownWorkspaceMovesTheSharedExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "exec-shell --drop " + strconv.Itoa(base+1) + " " + strconv.Itoa(base+1001) + " --env"; !strings.Contains(string(script), want) {
+	envPath := filepath.Join(dir, "chat-mcp", "conv.shell-env")
+	if want := "exec-shell --drop " + strconv.Itoa(base+1) + " " + strconv.Itoa(base+1001) + " --env '" + envPath + "'"; !strings.Contains(string(script), want) {
 		t.Errorf("script = %s, want %q", script, want)
+	}
+	r.SetProxy(RunnerProxy{Env: []string{"HTTPS_PROXY=http://127.0.0.1:8788"}})
+	if err := r.prepareShell("conv"); err != nil {
+		t.Fatal(err)
+	}
+	// exec-shell reads the env file before it drops privileges, so it stays
+	// the server's own, out of the executor's reach.
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner, ok := fileOwner(info); info.Mode().Perm() != 0o600 || !ok || owner != os.Getuid() {
+		t.Errorf("env file mode %v owner %d, want 0600 and the server's uid %d", info.Mode().Perm(), owner, os.Getuid())
+	}
+	if b, _ := os.ReadFile(envPath); string(b) != "HTTPS_PROXY=http://127.0.0.1:8788\n" {
+		t.Errorf("env file = %q", b)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c.path, filepath.Join(dir, "chat-mcp")) {
+			t.Errorf("%s handed to the executor", c.path)
+		}
 	}
 	if env := r.shellEnv("conv"); len(env) != 1 || env[0] != "CLAUDE_CODE_SHELL_PREFIX="+filepath.Join(dir, "chat-mcp", "conv.shell.sh") {
 		t.Errorf("shell env = %v", env)

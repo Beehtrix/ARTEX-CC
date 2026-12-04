@@ -124,6 +124,9 @@ func (a *API) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, err)
 		return
 	}
+	if a.runner != nil {
+		a.runner.Forget(id)
+	}
 	a.Broadcast("conversation_deleted", map[string]string{"id": id})
 	w.WriteHeader(http.StatusNoContent)
 }

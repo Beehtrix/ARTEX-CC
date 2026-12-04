@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -104,13 +105,24 @@ func TestParseTraceparent(t *testing.T) {
 	}
 }
 
+// httptestRoots trusts the certificate every httptest TLS server presents,
+// as the test CA of the Anthropic hosts' upstream check.
+func httptestRoots(t *testing.T) *x509.CertPool {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return pool
+}
+
 // anthropicSetup starts the proxy with an anthropic stream for host and an
 // audit log, all in one data directory.
 func anthropicSetup(t *testing.T, host string, bodies bool) (tr *Traffic, data string, log *audit.Log) {
 	t.Helper()
 	tr = startProxy(t)
 	data = t.TempDir()
-	if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{host}, Dir: filepath.Join(data, "traffic-anthropic"), Key: []byte("audit-key"), Bodies: bodies}); err != nil {
+	if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{host}, Dir: filepath.Join(data, "traffic-anthropic"), Key: []byte("audit-key"), Bodies: bodies, Roots: httptestRoots(t)}); err != nil {
 		t.Fatal(err)
 	}
 	log, err := audit.Open(audit.Options{Dir: filepath.Join(data, "audit"), Heartbeat: time.Hour})
