@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,18 +106,15 @@ func ResolveShell(getenv func(string) string, euid int) (ShellConfig, string, er
 
 const (
 	scopeTokenFile  = "runner-scope-token"
-	shellScriptFile = "shell-prefix.sh"
 	execIDsFile     = "exec-ids.json"
-	shellEnvFile    = "shell-env"
 	scopeTokenHdr   = "X-Artex-Runner-Token"
 	maxScopeTargets = 64
 )
 
 // SetShell turns on the Bash tool for the runner's conversations. It writes
 // the scope hook's token, which only answers scope questions and so may be
-// readable by every executor. Without Drop it writes the wrapper Claude Code
-// runs every Bash command and hook through; with Drop each conversation gets
-// its own when its workspace is set up.
+// readable by every executor. Each conversation gets its own wrapper for
+// Claude Code to run every Bash command and hook through when it starts.
 func (r *Runner) SetShell(cfg ShellConfig) error {
 	if !cfg.Enabled {
 		r.shell = ShellConfig{}
@@ -128,46 +127,112 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	r.shellEnvPath = filepath.Join(dir, shellEnvFile)
-	r.shellScript = filepath.Join(dir, shellScriptFile)
+	for _, legacy := range []string{"shell-env", "shell-prefix.sh"} {
+		if err := os.Remove(filepath.Join(dir, legacy)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	if cfg.Drop {
 		if err := r.prepareDrop(r.scopeTokenPath); err != nil {
 			return err
 		}
-	} else if err := r.writeShellScript(r.shellScript, ""); err != nil {
-		return err
 	}
 	r.shell = cfg
 	return nil
 }
 
-// writeShellScript writes a wrapper Claude Code runs every Bash command and
-// hook through: artex-cc exec-shell, which keeps only an allowlisted
-// environment, adds the runner's shell env file, and applies drop, its
-// --drop option or empty.
-func (r *Runner) writeShellScript(path, drop string) error {
-	script := fmt.Sprintf("#!/bin/sh\nexec %s exec-shell %s--env %s \"$1\"\n", shellQuote(r.shellExe), drop, shellQuote(r.shellEnvPath))
-	return os.WriteFile(path, []byte(script), 0o700) //nolint:gosec // the server's user runs it as Claude Code's shell prefix
+// writeShellScript writes the wrapper conversation id's claude runs every
+// Bash command and hook through: artex-cc exec-shell, which keeps only an
+// allowlisted environment, adds the conversation's shell env file, and
+// applies drop, its --drop option or empty.
+func (r *Runner) writeShellScript(id, drop string) error {
+	script := fmt.Sprintf("#!/bin/sh\nexec %s exec-shell %s--env %s \"$1\"\n", shellQuote(r.shellExe), drop, shellQuote(r.shellEnvPath(id)))
+	return os.WriteFile(r.shellScriptPath(id), []byte(script), 0o700) //nolint:gosec // the server's user runs it as Claude Code's shell prefix
 }
 
-// shellScriptPath is the wrapper conversation id's claude runs commands
-// through.
 func (r *Runner) shellScriptPath(id string) string {
-	if r.shell.Drop {
-		return filepath.Join(r.dataDir, "chat-mcp", id+".shell.sh")
-	}
-	return r.shellScript
+	return filepath.Join(r.dataDir, "chat-mcp", id+".shell.sh")
 }
 
-// SetProxy routes the chat shell's traffic through the recording proxy:
-// Bash commands get proxyEnv, from tools.ProxyEnv. Only the commands get
-// it, through the shell env file, not claude itself, whose own API traffic
-// must not pass the MITM proxy. Without the shell it does nothing.
-func (r *Runner) SetProxy(proxyEnv []string) error {
-	if !r.shell.Enabled || len(proxyEnv) == 0 {
+func (r *Runner) shellEnvPath(id string) string {
+	return filepath.Join(r.dataDir, "chat-mcp", id+".shell-env")
+}
+
+// Forget removes what the runner keeps for conversation id outside its
+// workspace once the conversation is deleted: its shell wrapper and env file.
+func (r *Runner) Forget(id string) {
+	for _, p := range []string{r.shellScriptPath(id), r.shellEnvPath(id)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // id is a UUID-validated conversation id
+			slog.Warn("removing a deleted conversation's shell file", "path", p, "err", err)
+		}
+	}
+}
+
+// prepareShell writes conversation id's shell env file, and its wrapper
+// when commands keep the server's user; with Drop, chownWorkspace writes it.
+func (r *Runner) prepareShell(id string) error {
+	if !r.shell.Enabled {
 		return nil
 	}
-	return os.WriteFile(r.shellEnvPath, []byte(strings.Join(proxyEnv, "\n")+"\n"), 0o600)
+	env := strings.Join(r.proxyEnv(id), "\n")
+	if env != "" {
+		env += "\n"
+	}
+	if err := os.WriteFile(r.shellEnvPath(id), []byte(env), 0o600); err != nil { //nolint:gosec // id is a UUID-validated conversation id
+		return err
+	}
+	if r.shell.Drop {
+		return nil
+	}
+	return r.writeShellScript(id, "")
+}
+
+// RunnerProxy routes conversations through the recording proxy.
+type RunnerProxy struct {
+	// Env is the proxy and CA variables from tools.ProxyEnv.
+	Env []string
+	// TaggedURL is the proxy URL carrying label's attribution tag.
+	TaggedURL func(label string) (string, error)
+	// Agent gives claude itself the variables, not only its Bash commands.
+	Agent bool
+}
+
+// SetProxy routes conversations' traffic through the recording proxy, each
+// tagged with its chat/<id> identity: Bash commands through the shell env
+// file and, with p.Agent, claude itself and every process it starts, so its
+// web tools are recorded and its Anthropic API traffic goes to the anthropic
+// stream.
+func (r *Runner) SetProxy(p RunnerProxy) {
+	r.proxy = p
+}
+
+// proxyEnv is conversation id's proxy and CA variables, or nil without a
+// proxy. Without a tag key the URL stays untagged.
+func (r *Runner) proxyEnv(id string) []string {
+	if len(r.proxy.Env) == 0 {
+		return nil
+	}
+	if r.proxy.TaggedURL != nil {
+		if u, err := r.proxy.TaggedURL(conversationIdentity(id)); err == nil {
+			return tools.WithProxyURL(r.proxy.Env, u)
+		}
+	}
+	return r.proxy.Env
+}
+
+// agentEnv is what Start adds to claude's own environment for the proxy.
+// Claude Code's telemetry, error reporting and update checks are turned off,
+// so they do not land in the target store under the conversation's tag with
+// their API keys.
+func (r *Runner) agentEnv(id string) []string {
+	if !r.proxy.Agent {
+		return nil
+	}
+	env := r.proxyEnv(id)
+	if env == nil {
+		return nil
+	}
+	return append(slices.Clone(env), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
 }
 
 // SetHooks gives every conversation a PreToolUse hook on all tools that asks
@@ -342,7 +407,7 @@ func (r *Runner) chownWorkspace(id, dir string) error {
 	if r.shell.NoNewPrivs {
 		drop += "--no-new-privs "
 	}
-	return r.writeShellScript(r.shellScriptPath(id), drop)
+	return r.writeShellScript(id, drop)
 }
 
 // execIDTable records each conversation's offset from the executor base

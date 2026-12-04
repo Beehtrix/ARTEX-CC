@@ -43,6 +43,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		f.UseSeparateClient = true
 	}
 	if s.t.anthropicOwns(f) {
+		if err := s.t.anthropicUpstreamErr(f); err != nil {
+			s.t.refuseAnthropic(f, err)
+		}
 		return
 	}
 	pace(f)
@@ -74,6 +77,7 @@ func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
 		s.t.snaps.requestSweep()
 		s.t.closeTunnel(cc, nil)
 		s.t.conns.Delete(cc)
+		s.t.upstreamTLS.Delete(cc)
 	}
 }
 

@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -98,6 +99,9 @@ type AnthropicConfig struct {
 	// Bodies keeps request and response bodies in the store. Off, the store
 	// holds metadata and masked headers only.
 	Bodies bool
+	// Roots verify the Anthropic hosts' upstream certificates; nil uses the
+	// system roots.
+	Roots *x509.CertPool
 }
 
 type anthropicStream struct {
@@ -105,6 +109,7 @@ type anthropicStream struct {
 	dir    string
 	key    []byte
 	bodies bool
+	roots  *x509.CertPool
 	mu     sync.Mutex
 }
 
@@ -112,7 +117,7 @@ type anthropicStream struct {
 // called the default hosts are still kept out of the target store, but
 // nothing of them is written.
 func (t *Traffic) SetAnthropic(c AnthropicConfig) error {
-	a := &anthropicStream{match: newHostMatcher(c.Hosts), key: c.Key, bodies: c.Bodies}
+	a := &anthropicStream{match: newHostMatcher(c.Hosts), key: c.Key, bodies: c.Bodies, roots: c.Roots}
 	if c.Dir != "" {
 		dir, err := filepath.Abs(c.Dir)
 		if err != nil {

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -37,7 +38,9 @@ func TestTrafficToolsExcludeAnthropicStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := filepath.Join(data, "traffic-anthropic")
-	if err := tr.SetAnthropic(traffic.AnthropicConfig{Hosts: []string{apiURL.Host}, Dir: store}); err != nil {
+	roots := x509.NewCertPool()
+	roots.AddCert(api.Certificate())
+	if err := tr.SetAnthropic(traffic.AnthropicConfig{Hosts: []string{apiURL.Host}, Dir: store, Roots: roots}); err != nil {
 		t.Fatal(err)
 	}
 	go tr.Start()

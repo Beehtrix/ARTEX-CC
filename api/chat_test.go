@@ -263,6 +263,8 @@ func (m *mockRunner) Send(id, msg string) error {
 	emitChatEvent(m.store, m.hub, id, ChatEvent{Kind: ChatKindText, Text: "echo " + msg})
 	return nil
 }
+func (m *mockRunner) Forget(string) {}
+
 func (m *mockRunner) Stop(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

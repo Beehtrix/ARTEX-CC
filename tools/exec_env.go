@@ -85,7 +85,7 @@ func ProxyEnv(dir, proxyURL, caCert string) ([]string, error) {
 		return nil, err
 	}
 	var env []string
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
+	for _, name := range proxyURLNames {
 		env = append(env, name+"="+proxyURL)
 	}
 	env = append(env, "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1", "NODE_USE_ENV_PROXY=1")
@@ -93,4 +93,20 @@ func ProxyEnv(dir, proxyURL, caCert string) ([]string, error) {
 		env = append(env, name+"="+bundlePath)
 	}
 	return append(env, "NODE_EXTRA_CA_CERTS="+caPath), nil
+}
+
+var proxyURLNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"}
+
+// WithProxyURL is env, from ProxyEnv, with its proxy URL replaced by
+// proxyURL, such as one carrying another client's tag.
+func WithProxyURL(env []string, proxyURL string) []string {
+	out := make([]string, len(env))
+	for i, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(proxyURLNames, name) {
+			kv = name + "=" + proxyURL
+		}
+		out[i] = kv
+	}
+	return out
 }

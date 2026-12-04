@@ -67,3 +67,14 @@ func TestProxyRequireTag(t *testing.T) {
 		t.Error("typo accepted")
 	}
 }
+
+func TestAgentProxyEnv(t *testing.T) {
+	for env, want := range map[string]bool{"": true, "1": true, "0": false, "false": false} {
+		if got, err := boolEnv("ARTEX_AGENT_PROXY", env, true); err != nil || got != want {
+			t.Errorf("ARTEX_AGENT_PROXY=%q = %v, %v; want %v", env, got, err, want)
+		}
+	}
+	if _, err := boolEnv("ARTEX_AGENT_PROXY", "off", true); err == nil {
+		t.Error("typo accepted")
+	}
+}

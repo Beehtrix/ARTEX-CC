@@ -642,6 +642,9 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // not the interception, may be at fault. Its log names the host, the error class
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	if f != nil {
+		s.restoreConnection(f)
+	}
 	if s.t.anthropicOwns(f) {
 		s.t.failAnthropic(f, err)
 	}

@@ -49,6 +49,22 @@ func TestProxyEnv(t *testing.T) {
 	if _, err := ProxyEnv(dir, "http://127.0.0.1:8788", filepath.Join(dir, "missing.pem")); err == nil {
 		t.Error("a missing CA was accepted")
 	}
+
+	tagged := "http://chat%2Fc1:mac@127.0.0.1:8788"
+	got := WithProxyURL(env, tagged)
+	for i, kv := range got {
+		name, value, _ := strings.Cut(kv, "=")
+		if slices.Contains(proxyURLNames, name) {
+			if value != tagged {
+				t.Errorf("%s = %q, want the tagged URL", name, value)
+			}
+		} else if kv != env[i] {
+			t.Errorf("WithProxyURL changed %q to %q", env[i], kv)
+		}
+	}
+	if !slices.Contains(env, "HTTPS_PROXY=http://127.0.0.1:8788") {
+		t.Error("WithProxyURL changed its input")
+	}
 }
 
 func TestCaptureCommandOutputEnv(t *testing.T) {

@@ -137,13 +137,19 @@ func requireIdentity(flagSet, stdio bool, env string) (bool, error) {
 // proxyRequireTag resolves ARTEX_PROXY_REQUIRE_TAG. An unparsable value is an
 // error so a typo cannot silently leave untagged traffic admitted.
 func proxyRequireTag(env string) (bool, error) {
-	v := strings.TrimSpace(env)
+	return boolEnv("ARTEX_PROXY_REQUIRE_TAG", env, false)
+}
+
+// boolEnv parses the value of the variable name, def when it is empty. An
+// unparsable value is an error, so a typo cannot silently pick a side.
+func boolEnv(name, value string, def bool) (bool, error) {
+	v := strings.TrimSpace(value)
 	if v == "" {
-		return false, nil
+		return def, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf("ARTEX_PROXY_REQUIRE_TAG=%q is not a boolean (use 1/true or 0/false)", env)
+		return false, fmt.Errorf("%s=%q is not a boolean (use 1/true or 0/false)", name, value)
 	}
 	return b, nil
 }
@@ -756,9 +762,16 @@ func cmdServe(args []string) {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)
 		}
-		if err := runner.SetProxy(execCfg.Env); err != nil {
-			slog.Error("routing the chat shell through the recording proxy failed", "err", err)
-			os.Exit(1)
+		if t != nil {
+			agentProxy, err := boolEnv("ARTEX_AGENT_PROXY", os.Getenv("ARTEX_AGENT_PROXY"), true)
+			if err != nil {
+				slog.Error("invalid ARTEX_AGENT_PROXY", "err", err)
+				os.Exit(1)
+			}
+			if !agentProxy {
+				slog.Info("chat agents' own traffic bypasses the recording proxy (ARTEX_AGENT_PROXY); their Bash commands still use it")
+			}
+			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy})
 		}
 		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
